@@ -1440,6 +1440,17 @@ describe("paid transaction check", () => {
     expect(facilitator.settleCalls).toBe(1);
   });
 
+  it("refuses a Quick payment settled on the token route when replayed on the Deep route", async () => {
+    const app = make();
+    const both = { ...TOKEN, ...BODY };
+    const header = await payFor(app, { body: both });
+    expect((await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(both)).status).toBe(200);
+    const res = await request(app).post(PATH).set("PAYMENT-SIGNATURE", header).send(both);
+    expect(res.status).toBe(402);
+    expect(runs).toHaveLength(0);
+    expect(facilitator.settleCalls).toBe(1);
+  });
+
   it("answers 503 without settling when every LLM is down, and offers no Quick tier it does not sell", async () => {
     txCheck = async () => ({ kind: "llm_down" });
     const app = make();

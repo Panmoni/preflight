@@ -259,7 +259,10 @@ export function createApp(deps: AppDeps): Express {
   app.use(express.json({ limit: "16kb" }));
 
   const settledPayment = db.prepare("SELECT 1 FROM consumed_payments WHERE payment_id = ? AND status = 'settled'");
-  const takenPayment = db.prepare("SELECT amount_atomic, asset FROM consumed_payments WHERE payment_id = ? AND status <> 'released'");
+  // Pinned to the route, so a payment taken at one route's price is never quoted at another's.
+  const takenPayment = db.prepare(
+    "SELECT amount_atomic, asset FROM consumed_payments WHERE payment_id = ? AND status <> 'released' AND (route = ? OR route = ?)",
+  );
   /** The payment ID a header names, or null when there is none or it does not decode. */
   const paymentIdIn = (header: string | undefined): string | null => {
     if (!header) return null;
@@ -349,7 +352,10 @@ export function createApp(deps: AppDeps): Express {
               price: (ctx: { adapter: unknown; paymentHeader?: string }) => {
                 const tier = tierOf(route, (ctx.adapter as { getBody(): unknown }).getBody());
                 const paymentId = paymentIdIn(ctx.paymentHeader);
-                const taken = paymentId === null ? undefined : (takenPayment.get(paymentId) as { amount_atomic: string; asset: string } | undefined);
+                const taken =
+                  paymentId === null
+                    ? undefined
+                    : (takenPayment.get(paymentId, route.path, `POST ${route.path}`) as { amount_atomic: string; asset: string } | undefined);
                 return taken ? { amount: taken.amount_atomic, asset: taken.asset } : priceOf(tier);
               },
             },

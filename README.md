@@ -220,7 +220,7 @@ the Hedera Agent Kit returns in `RETURN_BYTES` mode. Deep is the only tier, at $
 - **Explanation.** The model's first reason says what the transaction does; every scored finding
   keeps the rules' own wording. The decoded transaction and the payer's recent transactions go to
   the LLM provider, as an address check's do. If the model's answer will not parse, the rules' reasons
-  are served with `llm: "unavailable"`. If every model is down or the spend cap refuses, the
+  are served with `llm: "unavailable"`, charged at the Deep price as Standard is. If every model is down or the spend cap refuses, the
   route answers 503 and does not settle. No Quick tier is offered, since none exists for this check.
 - **Binding.** The signed result carries `transaction.bytesSha256`, the SHA-256 of the exact
   unsigned bytes submitted. Hash the bytes you are about to sign and compare, before signing:
@@ -300,7 +300,8 @@ purpose and evidence.
   `SPEND_CAP_USD_PER_HOUR` sets it; the default is $0.50. Every spend path calls `debit()`
   before it pays. Every LLM call goes through `spendWithCap`: it reserves its worst case on
   the cap before the call, then books the billed tokens as a cost row with the provider,
-  request ID and token counts. A cap refusal answers 503 offering Quick and does not settle.
+  request ID and token counts. A cap refusal answers 503 and does not settle; it offers Quick
+  where the route sells it.
   A debit is never refunded. A cost row that cannot be written is logged (`cost_row_failed`)
   for manual repair; cost rows have no automatic backfill. A call whose token counts are
   missing is booked at its reserve with `estimated: true`. Other repair events:
@@ -394,7 +395,7 @@ burn is zero or negative, runway is unlimited. The runway sets the mode:
 | Mode | Enter | Leave | Effect |
 | --- | --- | --- | --- |
 | Healthy | runway > 16 days | < 14 days | normal prices |
-| Lean | 3–14 days | > 16 or < 3 | Standard price +25%; Quick unchanged |
+| Lean | 3–14 days | > 16 or < 3 | Standard and Deep prices +25%; Quick unchanged |
 | Survival | < 3 days | > 4 days | Quick checks only |
 | Hibernate | balance < 1 day of `DAILY_FIXED_COST_USD` | > 2 days | no new work |
 
