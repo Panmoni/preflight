@@ -46,7 +46,9 @@ data, and the buyer accepts nothing else. Each purchase:
    it. The public row names the product and check, not the token or account looked up.
 
 A buy that may have settled without a row is logged as `x402_purchase_unbooked` with its
-transaction ID.
+transaction ID. Booking trusts the seller's receipt that the transaction settled; the mirror
+node is not checked yet, so a lying seller can only make the books overstate a cost. The
+buyer also refuses terms that would make the agent pay the network fee.
 
 ## The first purchase
 

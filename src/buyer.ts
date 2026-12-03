@@ -15,9 +15,13 @@
 //      once the seller's settle receipt names that same transaction. The row is written
 //      before the body is parsed: the money moved whether or not the data is usable.
 //
-// A purchase that may have settled but cannot be booked (no receipt, a receipt for
-// another transaction, a failed write) is logged as x402_purchase_unbooked with the
-// signed transaction ID, and returned with booked: false.
+// Every outcome after the signed transfer is sent that leaves no cost row (a timeout,
+// a refusal, a failed or missing receipt, a receipt for another transaction, a failed
+// write) is logged as x402_purchase_unbooked with the signed transaction ID: it may
+// have settled. Delivered data comes back with booked: false and the reason.
+//
+// Booking trusts the seller's receipt that the transaction settled; the mirror node is
+// not checked yet, so a lying seller can make the books overstate a cost, never hide one.
 //
 // The public ledger row names the product and the check it feeds, never the token or
 // account looked up: that would publish what a paying customer asked about.
@@ -81,6 +85,8 @@ export interface Purchase {
   hashscanUrl: string;
   /** True when the ledger holds the cost row. False means the cost must be booked by hand. */
   booked: boolean;
+  /** Why the cost is not booked, when it is not. */
+  unbookedReason?: string;
 }
 
 export interface BuyerDeps {
@@ -124,7 +130,12 @@ function signedTransfer(payload: PaymentPayload, term: PaymentRequirements, paye
   const tx = inspectHederaTransaction(extractTransactionFromPayload(payload.payload as unknown as ExactHederaPayloadV2));
   const legs = tx.tokenTransfers[term.asset] ?? [];
   const amount = BigInt(term.amount);
+  // The fee payer in the transaction ID must be the facilitator the terms named, never
+  // the agent: a transaction the agent's key fully signs can be submitted by anyone,
+  // with the network fee charged to the agent outside the spend cap.
   const ok =
+    tx.transactionIdAccountId === term.extra?.feePayer &&
+    tx.transactionIdAccountId !== payer &&
     !tx.hasNonTransferOperations &&
     tx.hbarTransfers.length === 0 &&
     Object.keys(tx.tokenTransfers).length === 1 &&
@@ -152,6 +163,10 @@ export function createBuyer(deps: BuyerDeps): Buyer {
     const term = accepts.find((a) => a.scheme === "exact" && a.network === deps.network && a.asset === USDC[deps.network]);
     if (!term) throw new PurchaseError(id, "terms", `no exact USDC term on ${deps.network}`);
     if (term.payTo !== product.payTo) throw new PurchaseError(id, "terms", `terms pay ${term.payTo}, not the seller's pinned ${product.payTo}`);
+    const feePayer = term.extra?.feePayer;
+    if (typeof feePayer !== "string" || feePayer === deps.payer) {
+      throw new PurchaseError(id, "terms", `terms need a facilitator fee payer other than the agent, got ${String(feePayer)}`);
+    }
     if (!/^\d+$/.test(term.amount)) throw new PurchaseError(id, "price", `price "${term.amount}" is not an atomic amount`);
     const cost = Number(term.amount);
     if (cost <= 0 || !Number.isSafeInteger(cost)) throw new PurchaseError(id, "price", `price ${term.amount} is not a positive amount`);
@@ -209,7 +224,7 @@ export function createBuyer(deps: BuyerDeps): Buyer {
       try {
         paid = await fetchFn(url, { redirect: "error", headers, signal: AbortSignal.timeout(PAID_TIMEOUT_MS) });
       } catch (err) {
-        log("error", "x402_purchase_failed", { ...ctx, error: String(err) });
+        log("error", "x402_purchase_unbooked", { ...ctx, reason: `paid call failed: ${String(err)}` });
         throw new PurchaseError(id, "deliver", `paid call failed, check ${txId} on HashScan: ${String(err)}`, txId);
       }
       if (paid.status !== 200) {
@@ -220,7 +235,7 @@ export function createBuyer(deps: BuyerDeps): Buyer {
         } catch (err) {
           reason = `unreadable refusal: ${String(err)}`;
         }
-        log("error", "x402_purchase_failed", { ...ctx, status: paid.status, reason });
+        log("error", "x402_purchase_unbooked", { ...ctx, status: paid.status, reason: `paid call returned ${paid.status}: ${reason ?? "no reason"}` });
         throw new PurchaseError(id, "deliver", `paid call returned ${paid.status}${reason ? `: ${reason}` : ""}`, txId);
       }
 
@@ -231,13 +246,21 @@ export function createBuyer(deps: BuyerDeps): Buyer {
       } catch (err) {
         unbookedReason = `no settle receipt: ${String(err)}`;
       }
-      if (settle && !settle.success) {
-        log("error", "x402_purchase_failed", { ...ctx, settle });
-        throw new PurchaseError(id, "deliver", `settle failed: ${settle.errorReason ?? "unknown reason"}`, txId);
+      if (settle && settle.success !== true) {
+        const reason = `settle failed: ${typeof settle.errorReason === "string" ? settle.errorReason : "unknown reason"}`;
+        log("error", "x402_purchase_unbooked", { ...ctx, reason });
+        throw new PurchaseError(id, "deliver", reason, txId);
       }
-      if (settle && txKey(settle.transaction ?? "") !== txKey(txId)) {
-        unbookedReason = `receipt names transaction ${String(settle.transaction)}, not the signed ${txId}`;
+      // The receipt is seller-supplied JSON with no schema check: test every field used.
+      if (settle && unbookedReason === null) {
+        if (typeof settle.transaction !== "string") unbookedReason = "receipt has no transaction ID";
+        else if (txKey(settle.transaction) !== txKey(txId)) {
+          unbookedReason = `receipt names transaction ${settle.transaction}, not the signed ${txId}`;
+        }
       }
+      if (settle === null && unbookedReason === null) unbookedReason = "no settle receipt";
+      // A caller's later rollback would erase a row for money that already moved.
+      if (unbookedReason === null && deps.db.isTransaction) unbookedReason = "ledger write refused inside an open transaction";
 
       let booked = false;
       if (unbookedReason === null) {
@@ -250,11 +273,20 @@ export function createBuyer(deps: BuyerDeps): Buyer {
           usdMicro: costUsdMicro,
           purpose,
           txId,
-          evidence: { product: id, seller: product.seller, feeds: product.feeds, payer: deps.payer },
+          evidence: {
+            product: id,
+            seller: product.seller,
+            feeds: product.feeds,
+            payer: deps.payer,
+            network: deps.network,
+            feePayer: term.extra?.feePayer,
+            settledBy: "seller receipt",
+          },
           dedupeKey: `x402-buy:${txKey(txId)}`,
         };
         try {
-          recordLedgerRow(deps.db, entry); // false means already booked, which still counts
+          // Our signed ID never repeats, so an existing row is unexpected: still booked, but say so.
+          if (!recordLedgerRow(deps.db, entry)) log("error", "x402_purchase_dedupe_hit", { ...ctx, dedupeKey: entry.dedupeKey });
           booked = true;
         } catch (err) {
           unbookedReason = `ledger write failed: ${String(err)}`;
@@ -270,7 +302,7 @@ export function createBuyer(deps: BuyerDeps): Buyer {
         const status = booked ? `paid and booked as ${txId}` : `paid as ${txId}, NOT booked`;
         throw new PurchaseError(id, "deliver", `${status}, but the data is unusable: ${String(err)}`, txId, booked);
       }
-      return { data, costUsdMicro, txId, hashscanUrl: ctx.hashscan, booked };
+      return { data, costUsdMicro, txId, hashscanUrl: ctx.hashscan, booked, ...(unbookedReason === null ? {} : { unbookedReason }) };
     },
   };
 }

@@ -154,6 +154,46 @@ describe("buyer", () => {
     }
   });
 
+  it("refuses terms that make the agent pay the network fee, or name no fee payer, before any debit", async () => {
+    for (const extra of [{ feePayer: PAYER }, {}, { feePayer: 42 }]) {
+      const { spendCap, buyer } = setup([paymentRequired([term({ extra })])]);
+      await expect(buy(buyer)).rejects.toMatchObject({ stage: "terms" });
+      expect(spendCap.status().spentUsdMicro).toBe(0);
+    }
+  });
+
+  it("logs every failure after sending as unbooked, with the signed transaction", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const failures: Reply[] = [
+      () => {
+        throw new Error("timeout");
+      },
+      () => new Response("boom", { status: 500 }),
+      delivered("failed"),
+    ];
+    for (const failure of failures) {
+      const err = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { buyer } = setup([paymentRequired([term()]), failure]);
+      await expect(buy(buyer)).rejects.toMatchObject({ stage: "deliver" });
+      const logged = err.mock.calls.map((c) => String(c[0])).join("\n");
+      expect(logged).toMatch(/"event":"x402_purchase_unbooked".*"txId":"0\.0\.9185802@/);
+      err.mockRestore();
+    }
+  });
+
+  it("treats a receipt with a non-text transaction ID as unbooked instead of crashing", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const odd: Reply = () =>
+      new Response(JSON.stringify(DATA), {
+        status: 200,
+        headers: { "PAYMENT-RESPONSE": Buffer.from(JSON.stringify({ success: true, transaction: 123 })).toString("base64") },
+      });
+    const { db, buyer } = setup([paymentRequired([term()]), odd]);
+    await expect(buy(buyer)).resolves.toMatchObject({ booked: false, unbookedReason: "receipt has no transaction ID" });
+    expect(readLedger(db, "hedera:testnet").rowCount).toBe(0);
+  });
+
   it("refuses a price above the per-purchase maximum, before any debit", async () => {
     const { spendCap, buyer } = setup([paymentRequired([term({ amount: "10001" })])]);
     await expect(buy(buyer)).rejects.toMatchObject({ stage: "price" });
@@ -182,8 +222,9 @@ describe("buyer", () => {
 
   it("logs and reports a signing failure after the debit, sending nothing", async () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
-    const broken = createAgentPaymentClient("hedera:testnet", PAYER, PrivateKey.generateECDSA(), 10_000);
-    const { spendCap, buyer, calls } = setup([paymentRequired([term({ extra: {} })])], { http: broken });
+    // The library's own cap is lower than the buyer's, so the library refuses to sign.
+    const broken = createAgentPaymentClient("hedera:testnet", PAYER, PrivateKey.generateECDSA(), 1000);
+    const { spendCap, buyer, calls } = setup([paymentRequired([term()])], { http: broken });
     await expect(buy(buyer)).rejects.toMatchObject({ stage: "pay" });
     expect(calls).toHaveLength(1);
     expect(spendCap.status().spentUsdMicro).toBe(3000);
