@@ -433,7 +433,7 @@ describe("paid token check", () => {
     expect(checkRuns).toBe(1);
   });
 
-  it("never backfills revenue for a settled row naming another transaction", async () => {
+  it("never backfills revenue for a settled row naming another transaction, and hands it to reconcile", async () => {
     const app = make();
     db.exec("CREATE TRIGGER fail_ledger BEFORE INSERT ON ledger BEGIN SELECT RAISE(ABORT, 'ledger down'); END");
     const errors: string[] = [];
@@ -445,12 +445,15 @@ describe("paid token check", () => {
       // A row settled before settle transactions were checked.
       db.prepare("UPDATE consumed_payments SET settle_tx = '0.0.8001@1600000000.1'").run();
       const ledger = (await request(make()).get("/v1/ledger")).body;
-      expect(ledger.unbookedPayments).toBe(1);
       expect(ledger.rowCount).toBe(0);
     } finally {
       console.error = orig;
     }
     expect(errors.some((l) => JSON.parse(l).event === "ledger_backfill_refused")).toBe(true);
+    // Unsure again: the reconcile sweep checks the payment's own transaction on-chain.
+    expect(db.prepare("SELECT status FROM consumed_payments").get()).toEqual({ status: "settle_failed" });
+    const last = db.prepare("SELECT from_status, to_status, reason FROM payment_events ORDER BY id DESC LIMIT 1").get();
+    expect(last).toEqual({ from_status: "settled", to_status: "settle_failed", reason: "settle_tx_unverified" });
   });
 
   it("writes no revenue row when settlement fails", async () => {

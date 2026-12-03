@@ -456,12 +456,15 @@ export function registerPaymentHooks(
       let written = 0;
       for (const r of unbooked.all() as Record<string, string>[]) {
         const id = r.payment_id!;
-        // Only a payment's own transaction is booked; the row stays counted as unbooked.
-        if (r.settle_tx !== id) {
-          log("error", { event: "ledger_backfill_refused", paymentId: id, transaction: r.settle_tx, reason: "settle_tx_mismatch" });
-          continue;
-        }
         try {
+          // Only a payment's own transaction is booked. A row settled on another transaction's word
+          // (before settles were checked) goes back to unsure, for reconcile to check on-chain.
+          const settleTx = r.settle_tx ?? null;
+          if (settleTx === null || txKey(settleTx) !== txKey(id)) {
+            log("error", { event: "ledger_backfill_refused", paymentId: id, transaction: settleTx, reason: "settle_tx_mismatch" });
+            transition(id, ["settled"], "settle_failed", "settle_tx_unverified", {}, { expected: id, facilitatorReported: settleTx });
+            continue;
+          }
           inTransaction(() => {
             onSettled({
               paymentId: id,
