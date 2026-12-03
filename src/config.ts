@@ -53,18 +53,24 @@ function optional(env: NodeJS.ProcessEnv, key: string): string | null {
   return raw === undefined || raw.trim() === "" ? null : raw.trim();
 }
 
-function publicBaseUrl(raw: string | null, port: number): string {
-  if (raw === null) return `http://localhost:${port}`;
+/** An absolute https URL (http only for localhost). `shown` is how errors quote the raw value. */
+function httpsUrl(key: string, raw: string, shown: string): URL {
   let url: URL;
   try {
     url = new URL(raw);
   } catch {
-    throw new Error(`PUBLIC_BASE_URL must be an absolute URL like https://preflight.example, got "${raw}"`);
+    throw new Error(`${key} must be an absolute URL, got ${shown}`);
   }
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
   if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) {
-    throw new Error("PUBLIC_BASE_URL must use https (http only for localhost)");
+    throw new Error(`${key} must use https (http only for localhost)`);
   }
+  return url;
+}
+
+function publicBaseUrl(raw: string | null, port: number): string {
+  if (raw === null) return `http://localhost:${port}`;
+  const url = httpsUrl("PUBLIC_BASE_URL", raw, `"${raw}" (e.g. https://preflight.example)`);
   if (url.pathname !== "/" || url.search || url.hash || url.username || url.password) {
     throw new Error("PUBLIC_BASE_URL must be an origin only, with no path, query or credentials");
   }
@@ -87,11 +93,11 @@ function uaid(raw: string | null): string | null {
   return raw;
 }
 
-// Lowercase ASCII labels only: the name goes into a response header, and a
-// normalised ENS name of this shape needs no further ENSIP-15 processing.
+// Lowercase ASCII labels only, so the name is safe in a response header. ENSIP-15
+// also rejects "--" in a label's third and fourth places.
 function ensName(raw: string | null): string | null {
   if (raw === null) return null;
-  if (!/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+eth$/.test(raw)) {
+  if (!/^(?:(?!..--)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+eth$/.test(raw)) {
     throw new Error(`ENS_NAME must be a lowercase .eth name like preflight.eth, got "${raw}"`);
   }
   return raw;
@@ -100,19 +106,10 @@ function ensName(raw: string | null): string | null {
 // Hosted RPC URLs carry an API key in the path or query, so errors never echo the value.
 function ensLookup(env: NodeJS.ProcessEnv): Config["ensLookup"] {
   const rpcUrl = optional(env, "ENS_RPC_URL");
+  if (rpcUrl === null) return null;
   const network = optional(env, "ENS_NETWORK") ?? "mainnet";
   if (network !== "mainnet" && network !== "sepolia") throw new Error(`ENS_NETWORK must be mainnet or sepolia, got "${network}"`);
-  if (rpcUrl === null) return null;
-  let url: URL;
-  try {
-    url = new URL(rpcUrl);
-  } catch {
-    throw new Error("ENS_RPC_URL must be an absolute URL (value not shown: it may hold an API key)");
-  }
-  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) {
-    throw new Error("ENS_RPC_URL must use https (http only for localhost)");
-  }
+  httpsUrl("ENS_RPC_URL", rpcUrl, "a value not shown here (it may hold an API key)");
   return { rpcUrl, network };
 }
 

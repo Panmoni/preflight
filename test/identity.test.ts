@@ -83,6 +83,7 @@ describe("identity config", () => {
     ["ENS_NAME", "Preflight.eth"],
     ["ENS_NAME", "preflight"],
     ["ENS_NAME", "-preflight.eth"],
+    ["ENS_NAME", "ab--cd.eth"],
     ["ENS_NAME", "preflight.eth\r\nX-Evil: 1"],
     ["PREFLIGHT_SIGNING_PUBLIC_KEY", "not-hex"],
     ["PREFLIGHT_SIGNING_PUBLIC_KEY", "abc"],
