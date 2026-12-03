@@ -61,8 +61,16 @@ describe("ledger", () => {
 
   it("refuses an off-chain row with no usage evidence or invoice line", () => {
     const db = openDb(":memory:");
-    expect(() => recordLedgerRow(db, inference({ evidence: { provider: "anthropic" } }))).toThrow(/off-chain/);
+    expect(() => recordLedgerRow(db, inference({ evidence: { provider: "anthropic" } }))).toThrow(/no txId needs usage evidence/);
     expect(() => recordLedgerRow(db, inference({ evidence: { invoiceLine: "VPS, Dec 2026" } }))).not.toThrow();
+  });
+
+  it("accepts a row summing many transactions only when it names the first and last", () => {
+    const db = openDb(":memory:");
+    const range = { messages: 3, firstTransactionId: "0.0.7002@1700000001.5", lastTransactionId: "0.0.7002@1700000009.5" };
+    expect(() => recordLedgerRow(db, inference({ evidence: range }))).not.toThrow();
+    expect(() => recordLedgerRow(db, inference({ evidence: { ...range, messages: 0 } }))).toThrow(/transaction range/);
+    expect(() => recordLedgerRow(db, inference({ evidence: { ...range, lastTransactionId: "" } }))).toThrow(/transaction range/);
   });
 
   it("refuses a row whose direction contradicts its kind", () => {
