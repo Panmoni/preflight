@@ -174,6 +174,11 @@ describe.skipIf(!ANVIL)("Bloxchain-governed treasury", { timeout: 30_000 }, () =
     expect(await balance(account)).toBe(before);
   });
 
+  it("refuses a zero-value payment", async () => {
+    const res = await agentPay({ publicClient: pub, account, guard, vendor: VENDOR, amountWei: 0n, agent, broadcaster });
+    expect(res).toMatchObject({ ok: false, reason: "ZeroAmount" });
+  });
+
   it("refuses a payment that takes the day over the cap", async () => {
     const before = await balance(account);
     const res = await agentPay({ publicClient: pub, account, guard, vendor: VENDOR, amountWei: parseEther("0.7"), agent, broadcaster });
