@@ -16,6 +16,7 @@ import { assertDbNetwork, openDb } from "./db.js";
 import { createHcsWorker } from "./hcs.js";
 import { accrueHcsFees } from "./hcsFees.js";
 import { checkHcsKeysNotPayingKey, createHieroPublisher } from "./hcsHiero.js";
+import { assertHcsKeysNotPayingKey, parsePrivateKey } from "./hederaKey.js";
 import { accrueHosting } from "./hosting.js";
 import { anthropicWriter, capWriter, deepInfraWriter, type LlmUsage, type ReasonWriter, type WriteOutcome } from "./llm.js";
 import { createMirrorNode, createTxReader, DEFAULT_MIRROR_URLS } from "./mirrorNode.js";
@@ -29,11 +30,16 @@ const log = (level: "info" | "warn", fields: Record<string, unknown>) =>
 
 const config = loadConfig();
 // The paying key holds the float and must never sit on the VPS as an HCS key (PAN-581).
-// A match throws and the service does not start; an unreadable mirror node skips the check,
-// which is logged here and alerted once ntfy is up.
+// When PREFLIGHT_PRIVATE_KEY shares this env, it is compared directly; the mirror node check runs
+// either way. A match throws and the service does not start; a mirror node that is down skips the
+// mirror check, which is logged here and alerted once ntfy is up.
+const payingKeyText = process.env.PREFLIGHT_PRIVATE_KEY?.trim();
+if (config.hcs && payingKeyText) assertHcsKeysNotPayingKey(parsePrivateKey("PREFLIGHT_PRIVATE_KEY", payingKeyText));
 const hcsKeyCheck = config.hcs ? await checkHcsKeysNotPayingKey(config.mirrorNodeUrl, config.payTo) : null;
 if (hcsKeyCheck?.checked === false) {
   console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "hcs_paying_key_check_skipped", reason: hcsKeyCheck.reason }));
+} else if (hcsKeyCheck) {
+  log("info", { event: "hcs_paying_key_check_passed", account: config.payTo, mirror: config.mirrorNodeUrl });
 }
 const db = openDb(config.databasePath);
 assertDbNetwork(db, config.network);
