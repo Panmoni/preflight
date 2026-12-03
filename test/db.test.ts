@@ -5,13 +5,13 @@ import { describe, expect, it } from "vitest";
 import { openDb } from "../src/db.js";
 
 describe("openDb", () => {
-  it("creates the five tables", () => {
+  it("creates the tables", () => {
     const db = openDb(":memory:");
     const names = db
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
       .all()
       .map((r) => r.name);
-    expect(names).toEqual(["consumed_payments", "hcs_outbox", "ledger", "spend_cap", "verdict_cache"]);
+    expect(names).toEqual(["consumed_payments", "hcs_outbox", "ledger", "payment_events", "spend_cap", "verdict_cache"]);
   });
 
   it("reopens an existing database without error", () => {
@@ -20,10 +20,22 @@ describe("openDb", () => {
     expect(() => openDb(path).close()).not.toThrow();
   });
 
+  it("refuses to open a database from another schema version", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "preflight-db-")), "p.sqlite");
+    const db = openDb(path);
+    db.exec("PRAGMA user_version = 99");
+    db.close();
+    expect(() => openDb(path)).toThrow(/schema version 99/);
+  });
+
+  it("refuses an empty path", () => {
+    expect(() => openDb("")).toThrow(/empty/);
+  });
+
   it("rejects a second claim of the same payment ID", () => {
     const db = openDb(":memory:");
     const insert = db.prepare(
-      "INSERT INTO consumed_payments (payment_id, route, network, asset, amount_atomic, status) VALUES (?, 'r', 'hedera:testnet', '0.0.1', '1', 'claimed')",
+      "INSERT INTO consumed_payments (payment_id, payload_sha256, request_sha256, payer, route, network, asset, amount_atomic, status) VALUES (?, 'p', 'q', '0.0.8', 'r', 'hedera:testnet', '0.0.1', '1', 'claimed')",
     );
     insert.run("0.0.5@1.2");
     expect(() => insert.run("0.0.5@1.2")).toThrow(/UNIQUE/);

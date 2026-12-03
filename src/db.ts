@@ -22,22 +22,40 @@ CREATE TABLE IF NOT EXISTS ledger (
 );
 
 -- One row per x402 payment. The primary key is the payment's Hedera transaction ID,
--- claimed before any work, so a replayed payment can never buy a second run.
+-- claimed before any work. payload_sha256 pins the exact signed payment: the
+-- transaction ID alone is not secret, so a cached result is served only to a
+-- byte-identical replay of the same request.
 CREATE TABLE IF NOT EXISTS consumed_payments (
   payment_id            TEXT PRIMARY KEY,
-  payer                 TEXT,
+  payload_sha256        TEXT NOT NULL,
+  request_sha256        TEXT NOT NULL,
+  payer                 TEXT NOT NULL,
   route                 TEXT NOT NULL,
   network               TEXT NOT NULL,
   asset                 TEXT NOT NULL,
   amount_atomic         TEXT NOT NULL,
-  status                TEXT NOT NULL CHECK (status IN ('claimed', 'worked', 'settled', 'settle_failed')),
+  status                TEXT NOT NULL CHECK (status IN ('claimed', 'worked', 'settled', 'settle_failed', 'released')),
   result_json           TEXT,
   settle_response_json  TEXT,
   settle_tx             TEXT,
+  settle_error          TEXT,
   created_at            TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   updated_at            TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 CREATE INDEX IF NOT EXISTS consumed_payments_payer ON consumed_payments (payer);
+
+-- Append-only history: one row per consumed_payments transition, written in the
+-- same transaction as the status change.
+CREATE TABLE IF NOT EXISTS payment_events (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  payment_id   TEXT NOT NULL,
+  from_status  TEXT,
+  to_status    TEXT NOT NULL,
+  reason       TEXT,
+  detail_json  TEXT NOT NULL DEFAULT '{}',
+  at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS payment_events_payment ON payment_events (payment_id);
 
 -- Messages waiting to go to HCS. A worker posts them and records the sequence number.
 CREATE TABLE IF NOT EXISTS hcs_outbox (
@@ -72,10 +90,25 @@ CREATE TABLE IF NOT EXISTS verdict_cache (
 
 export type Db = DatabaseSync;
 
+/** Bump on any schema change. There are no migrations yet, so a mismatch refuses to boot. */
+export const SCHEMA_VERSION = 1;
+
 export function openDb(path: string): Db {
+  if (path === "") throw new Error("Database path is empty; give a file path or :memory:");
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
-  db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
-  db.exec(SCHEMA);
-  return db;
+  try {
+    db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
+    const version = (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+    const hasTables = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").get() !== undefined;
+    if (hasTables && version !== SCHEMA_VERSION) {
+      throw new Error(`Database ${path} has schema version ${version}, this build needs ${SCHEMA_VERSION}`);
+    }
+    db.exec(SCHEMA);
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    return db;
+  } catch (err) {
+    db.close();
+    throw err;
+  }
 }
