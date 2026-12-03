@@ -433,6 +433,8 @@ PREFLIGHT_INSTANCE=demo
 MAIN_AGENT_ACCOUNT_ID=0.0.<real agent>   # the demo refuses to start on this account or with its paying key
 ```
 
+Run the demo on the real agent's network: it reads `MAIN_AGENT_ACCOUNT_ID` from its own mirror node.
+
 Every HCS message carries `instance`, so the demo's changes are labelled as the demo's.
 
 ## Economic model

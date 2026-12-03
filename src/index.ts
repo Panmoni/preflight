@@ -36,22 +36,27 @@ const config = loadConfig();
 // start; a mirror node that is down skips that account's check, which is logged here and alerted
 // once ntfy is up.
 const payingKeyText = process.env.PREFLIGHT_PRIVATE_KEY?.trim();
-if (payingKeyText) {
-  const payingKey = parsePrivateKey("PREFLIGHT_PRIVATE_KEY", payingKeyText);
+const payingKey = payingKeyText ? parsePrivateKey("PREFLIGHT_PRIVATE_KEY", payingKeyText) : null;
+if (payingKey) {
   if (config.hcs) assertHcsKeysNotPayingKey(payingKey);
   assertSigningKeyNotPayingKey(payingKey);
 }
 const serverKeys = [...(config.hcs ? hcsKeyList() : []), ...(config.signingPrivateKey ? [signingKeyForCheck(config.signingPrivateKey)] : [])];
-const serverKeyNames = serverKeys.map(([name]) => name);
-// A demo instance checks the same keys against MAIN_AGENT_ACCOUNT_ID as well (PAN-586).
-const keyChecks = await checkServerKeysNotPayingKeys(config.mirrorNodeUrl, config.payTo, config.policy.mainAgentAccountId, serverKeys);
+// A demo instance checks the same keys, plus PREFLIGHT_PRIVATE_KEY when present, against MAIN_AGENT_ACCOUNT_ID (PAN-586).
+const keyChecks = await checkServerKeysNotPayingKeys(
+  config.mirrorNodeUrl,
+  config.payTo,
+  config.policy.mainAgentAccountId,
+  serverKeys,
+  payingKey ? ["PREFLIGHT_PRIVATE_KEY", payingKey] : null,
+);
 const skippedKeyChecks: string[] = [];
 for (const check of keyChecks) {
-  const fields = { keys: serverKeyNames, accountVar: check.accountVar, account: check.account };
+  const fields = { keys: check.keys, accountVar: check.accountVar, account: check.account };
   if (check.checked) {
     log("info", { event: "paying_key_check_passed", ...fields, mirror: config.mirrorNodeUrl });
   } else {
-    skippedKeyChecks.push(`${check.accountVar}: ${check.reason}`);
+    skippedKeyChecks.push(`${check.keys.join(", ")} against ${check.accountVar}: ${check.reason}`);
     console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "paying_key_check_skipped", ...fields, reason: check.reason }));
   }
 }
@@ -69,7 +74,7 @@ const ntfy = ntfyNotifier(alertConfig.ntfy);
 // Testnet and mainnet may share one ntfy topic, so every alert title names its network.
 const notify: typeof ntfy = (title, message) => ntfy(`${title} [${config.network}]`, message);
 if (skippedKeyChecks.length > 0) {
-  notify("Preflight: paying key check skipped", `Started without checking that ${serverKeyNames.join(", ")} is not the paying key: ${skippedKeyChecks.join("; ")}`).catch((err: unknown) => {
+  notify("Preflight: paying key check skipped", `Started without checking that these keys are not a paying key: ${skippedKeyChecks.join("; ")}`).catch((err: unknown) => {
     console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "alert_send_failed", alert: "paying_key_check_skipped", error: String(err) }));
   });
 }

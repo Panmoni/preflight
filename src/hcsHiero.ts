@@ -130,28 +130,30 @@ export async function checkKeysNotPayingKey(
   return { checked: true };
 }
 
-export type AccountKeyCheck = { accountVar: string; account: string } & PayingKeyCheck;
+export type AccountKeyCheck = { accountVar: string; account: string; keys: string[] } & PayingKeyCheck;
 
 /**
  * Runs checkKeysNotPayingKey against PREFLIGHT_ACCOUNT_ID and, on a demo instance, against
  * MAIN_AGENT_ACCOUNT_ID too: a demo key that is the main agent's paying key would drain the real
  * agent, not the demo's stage float (PAN-586). Each account keeps the same fail-closed rules, so a
- * match or a definite mirror answer on either throws. Returns one result per account checked, none
- * when there are no keys.
+ * match or a definite mirror answer on either throws. payingKey is PREFLIGHT_PRIVATE_KEY when it
+ * shares this env: it is this instance's own paying key, so it is checked against
+ * MAIN_AGENT_ACCOUNT_ID only. Returns one result per account read, none when there is nothing to check.
  */
 export async function checkServerKeysNotPayingKeys(
   mirrorUrl: string,
   payTo: string,
   mainAgentAccountId: string | null,
   keys: readonly NamedKey[],
+  payingKey: NamedKey | null,
   fetchImpl: typeof fetch = fetch,
 ): Promise<AccountKeyCheck[]> {
-  if (keys.length === 0) return [];
-  const accounts: Array<[accountVar: string, account: string]> = [["PREFLIGHT_ACCOUNT_ID", payTo]];
-  if (mainAgentAccountId) accounts.push(["MAIN_AGENT_ACCOUNT_ID", mainAgentAccountId]);
+  const checks: Array<[accountVar: string, account: string, keys: readonly NamedKey[]]> = [["PREFLIGHT_ACCOUNT_ID", payTo, keys]];
+  if (mainAgentAccountId) checks.push(["MAIN_AGENT_ACCOUNT_ID", mainAgentAccountId, payingKey ? [...keys, payingKey] : keys]);
   const results: AccountKeyCheck[] = [];
-  for (const [accountVar, account] of accounts) {
-    results.push({ accountVar, account, ...(await checkKeysNotPayingKey(mirrorUrl, account, keys, fetchImpl, undefined, accountVar)) });
+  for (const [accountVar, account, accountKeys] of checks) {
+    if (accountKeys.length === 0) continue;
+    results.push({ accountVar, account, keys: accountKeys.map(([name]) => name), ...(await checkKeysNotPayingKey(mirrorUrl, account, accountKeys, fetchImpl, undefined, accountVar)) });
   }
   return results;
 }

@@ -206,37 +206,37 @@ describe("checkServerKeysNotPayingKeys", () => {
   it("refuses a demo key that is the main agent's paying key, though the demo's own account passes it", async () => {
     const { asked, fetchImpl } = mirrorFor();
     const keys = [...hcsKeyList({ HCS_OPERATOR_KEY: mainPaying.toStringDer() })];
-    await expect(checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, keys, fetchImpl)).rejects.toThrow(
+    await expect(checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, keys, null, fetchImpl)).rejects.toThrow(
       /HCS_OPERATOR_KEY is the paying key of 0\.0\.7007 \(MAIN_AGENT_ACCOUNT_ID\)/,
     );
     expect(asked).toEqual([demoAccount, mainAccount]);
     // The same seed reused as the response-signing key is refused too.
     await expect(
-      checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, [signingKeyForCheck(PrivateKey.fromBytesED25519(mainPaying.toBytesRaw()).toStringDer())], fetchImpl),
+      checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, [signingKeyForCheck(PrivateKey.fromBytesED25519(mainPaying.toBytesRaw()).toStringDer())], null, fetchImpl),
     ).rejects.toThrow(/SIGNING_PRIVATE_KEY is the paying key of 0\.0\.7007/);
   });
 
   it("checks both accounts on a demo instance and only its own on the main instance", async () => {
     const demo = mirrorFor();
-    await expect(checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, distinctKeys(), demo.fetchImpl)).resolves.toEqual([
-      { accountVar: "PREFLIGHT_ACCOUNT_ID", account: demoAccount, checked: true },
-      { accountVar: "MAIN_AGENT_ACCOUNT_ID", account: mainAccount, checked: true },
+    await expect(checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, distinctKeys(), null, demo.fetchImpl)).resolves.toEqual([
+      { accountVar: "PREFLIGHT_ACCOUNT_ID", account: demoAccount, keys: ["SIGNING_PRIVATE_KEY"], checked: true },
+      { accountVar: "MAIN_AGENT_ACCOUNT_ID", account: mainAccount, keys: ["SIGNING_PRIVATE_KEY"], checked: true },
     ]);
     const main = mirrorFor();
-    await expect(checkServerKeysNotPayingKeys(mirror, demoAccount, null, distinctKeys(), main.fetchImpl)).resolves.toEqual([
-      { accountVar: "PREFLIGHT_ACCOUNT_ID", account: demoAccount, checked: true },
+    await expect(checkServerKeysNotPayingKeys(mirror, demoAccount, null, distinctKeys(), null, main.fetchImpl)).resolves.toEqual([
+      { accountVar: "PREFLIGHT_ACCOUNT_ID", account: demoAccount, keys: ["SIGNING_PRIVATE_KEY"], checked: true },
     ]);
     expect(main.asked).toEqual([demoAccount]);
   });
 
   it("skips only the account the mirror node could not answer for, and still refuses on the other", async () => {
     const { fetchImpl } = mirrorFor([demoAccount]);
-    const results = await checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, distinctKeys(), fetchImpl);
+    const results = await checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, distinctKeys(), null, fetchImpl);
     expect(results).toEqual([
-      { accountVar: "PREFLIGHT_ACCOUNT_ID", account: demoAccount, checked: false, reason: `mirror node returned 503 for ${demoAccount}` },
-      { accountVar: "MAIN_AGENT_ACCOUNT_ID", account: mainAccount, checked: true },
+      { accountVar: "PREFLIGHT_ACCOUNT_ID", account: demoAccount, keys: ["SIGNING_PRIVATE_KEY"], checked: false, reason: `mirror node returned 503 for ${demoAccount}` },
+      { accountVar: "MAIN_AGENT_ACCOUNT_ID", account: mainAccount, keys: ["SIGNING_PRIVATE_KEY"], checked: true },
     ]);
-    await expect(checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, hcsKeyList({ HCS_OPERATOR_KEY: mainPaying.toStringDer() }), fetchImpl)).rejects.toThrow(
+    await expect(checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, hcsKeyList({ HCS_OPERATOR_KEY: mainPaying.toStringDer() }), null, fetchImpl)).rejects.toThrow(
       /MAIN_AGENT_ACCOUNT_ID/,
     );
   });
@@ -247,20 +247,36 @@ describe("checkServerKeysNotPayingKeys", () => {
       const key = account === mainAccount ? null : { _type: "ED25519", key: demoPaying.publicKey.toStringRaw() };
       return new Response(JSON.stringify({ account, key }));
     }) as typeof fetch;
-    await expect(checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, distinctKeys(), hollowMain)).rejects.toThrow(
+    await expect(checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, distinctKeys(), null, hollowMain)).rejects.toThrow(
       /shows no key for MAIN_AGENT_ACCOUNT_ID 0\.0\.7007/,
     );
     const { fetchImpl } = mirrorFor([demoAccount, mainAccount]);
-    const results = await checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, distinctKeys(), fetchImpl);
+    const results = await checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, distinctKeys(), null, fetchImpl);
     expect(results.map((r) => [r.accountVar, r.checked])).toEqual([
       ["PREFLIGHT_ACCOUNT_ID", false],
       ["MAIN_AGENT_ACCOUNT_ID", false],
     ]);
   });
 
+  it("refuses a demo PREFLIGHT_PRIVATE_KEY that is the main agent's paying key, checked against the main account only", async () => {
+    const { asked, fetchImpl } = mirrorFor();
+    // The demo's own paying key is its own account's key: checked against MAIN_AGENT_ACCOUNT_ID only, it passes.
+    await expect(checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, [], ["PREFLIGHT_PRIVATE_KEY", demoPaying], fetchImpl)).resolves.toEqual([
+      { accountVar: "MAIN_AGENT_ACCOUNT_ID", account: mainAccount, keys: ["PREFLIGHT_PRIVATE_KEY"], checked: true },
+    ]);
+    expect(asked).toEqual([mainAccount]);
+    await expect(checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, distinctKeys(), ["PREFLIGHT_PRIVATE_KEY", mainPaying], fetchImpl)).rejects.toThrow(
+      /PREFLIGHT_PRIVATE_KEY is the paying key of 0\.0\.7007 \(MAIN_AGENT_ACCOUNT_ID\)/,
+    );
+    // On the main instance it is the paying key itself, compared directly elsewhere, never read here.
+    const main = mirrorFor();
+    await expect(checkServerKeysNotPayingKeys(mirror, demoAccount, null, [], ["PREFLIGHT_PRIVATE_KEY", demoPaying], main.fetchImpl)).resolves.toEqual([]);
+    expect(main.asked).toEqual([]);
+  });
+
   it("reads nothing when the instance holds no keys", async () => {
     const { asked, fetchImpl } = mirrorFor();
-    await expect(checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, [], fetchImpl)).resolves.toEqual([]);
+    await expect(checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, [], null, fetchImpl)).resolves.toEqual([]);
     expect(asked).toEqual([]);
   });
 });
