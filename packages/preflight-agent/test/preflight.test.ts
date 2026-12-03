@@ -2,9 +2,10 @@ import { Client, PrivateKey, Transaction, TransferTransaction } from "@hiero-led
 import { decodePaymentSignatureHeader, encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
 import type { PaymentRequirements } from "@x402/core/types";
 import { HEDERA_TESTNET_USDC } from "@x402/hedera";
+import { readFile } from "node:fs/promises";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { createPreflight } from "../src/fetch.js";
-import { operatorSigner, preflightPlugin } from "../src/index.js";
+import { operatorSigner, PreflightError, preflightPlugin } from "../src/index.js";
 
 const PAYER = "0.0.5005";
 const PAY_TO = "0.0.9841120";
@@ -191,5 +192,66 @@ describe("createPreflight (no Agent Kit)", () => {
     } catch (err) {
       expect(String(err)).not.toContain("not-a-key-secret");
     }
+  });
+});
+
+describe("money safety", () => {
+  it.each(["5005", "0.0.05005", "0.0.5005-abcde"])("refuses fee payer %s, another spelling of the payer", async (feePayer) => {
+    const { fetchFn, requests } = fakePreflight([terms({ extra: { feePayer } })]);
+    const out = await tools({ fetch: fetchFn }).check_token!.execute(kitClient, {}, { tokenId: "0.0.456858" });
+    expect(out.raw).toMatchObject({ status: "ERROR", paymentTx: null });
+    expect(requests).toHaveLength(1);
+  });
+
+  it("names the sent payment when Preflight answers an error after it", async () => {
+    let tx = "";
+    const down = (req: Request) => {
+      tx = signedTransfer(req).transactionId!.toString();
+      return new Response(JSON.stringify({ error: "internal_error" }), { status: 500 });
+    };
+    const { fetchFn } = fakePreflight([terms()], down);
+    const out = await tools({ fetch: fetchFn }).check_token!.execute(kitClient, {}, { tokenId: "0.0.456858" });
+    expect(out.raw).toMatchObject({ status: "ERROR", error: "internal_error", paymentTx: tx });
+    expect(out.humanMessage).toContain(`Payment ${tx} was sent`);
+  });
+
+  it("names the sent payment when the answer is not a check result", async () => {
+    const { fetchFn } = fakePreflight([terms()], () => new Response(JSON.stringify(["nope"]), { status: 200 }));
+    const preflight = createPreflight({ accountId: PAYER, privateKey: key, baseUrl: BASE, fetch: fetchFn });
+    const err = await preflight.checkToken({ tokenId: "0.0.456858" }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PreflightError);
+    expect(err).toMatchObject({ code: "malformed_result", paymentTx: expect.stringMatching(/^0\.0\.9185802@/) });
+  });
+
+  it("marks a payment settled only when the receipt names the signed transaction", async () => {
+    const withReceipt = (settle: object | null) => (req: Request) => {
+      void signedTransfer(req);
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (settle) headers["PAYMENT-RESPONSE"] = encodePaymentResponseHeader(settle as Parameters<typeof encodePaymentResponseHeader>[0]);
+      return new Response(JSON.stringify(RESULT), { status: 200, headers });
+    };
+    const run = async (reply: (req: Request) => Response) => {
+      const { fetchFn } = fakePreflight([terms()], reply);
+      return createPreflight({ accountId: PAYER, privateKey: key, baseUrl: BASE, fetch: fetchFn }).checkToken({ tokenId: "0.0.456858" });
+    };
+    expect((await run(okResponse)).payment?.settled).toBe(true);
+    expect((await run(withReceipt({ success: false, errorReason: "x", transaction: "", network: "hedera:testnet" }))).payment?.settled).toBe(false);
+    expect((await run(withReceipt({ success: true, transaction: "0.0.1@1.1", network: "hedera:testnet" }))).payment?.settled).toBe(null);
+    expect((await run(withReceipt(null))).payment?.settled).toBe(null);
+  });
+
+  it("asks fetch never to follow a redirect with the payment", async () => {
+    const { fetchFn, requests } = fakePreflight([terms()]);
+    await tools({ fetch: fetchFn }).check_token!.execute(kitClient, {}, { tokenId: "0.0.456858" });
+    expect(requests.map((r) => r.redirect)).toEqual(["error", "error"]);
+  });
+
+  it.each([Number.POSITIVE_INFINITY, 0, -1, 1e-9, Number.NaN])("refuses a cap of %s", (maxPaymentUsd) => {
+    expect(() => createPreflight({ accountId: PAYER, privateKey: key, baseUrl: BASE, maxPaymentUsd })).toThrow(/maxPaymentUsd/);
+  });
+
+  it("reports the package's own version", async () => {
+    const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+    expect(preflightPlugin({ baseUrl: BASE }).version).toBe(pkg.version);
   });
 });

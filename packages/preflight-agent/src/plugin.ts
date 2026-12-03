@@ -21,7 +21,7 @@ export interface PreflightPluginOptions {
 const tier = z
   .enum(["quick", "standard"])
   .optional()
-  .describe('"quick" (default, $0.005): rules only. "standard" ($0.02): rules plus reasons written by an LLM.');
+  .describe('"quick" (default, base price $0.005): rules only. "standard" (base price $0.02): rules plus reasons written by an LLM.');
 
 const tokenParams = z.object({
   tokenId: z
@@ -43,14 +43,15 @@ type Envelope = { raw: Record<string, unknown>; humanMessage: string };
 
 function failure(err: unknown): Envelope {
   if (err instanceof PreflightError) {
-    // Preflight cancels the payment on any error answer, so nothing was charged.
-    return { raw: { status: "ERROR", error: err.code, httpStatus: err.status, body: err.body }, humanMessage: `Preflight refused the check: ${err.message}` };
+    // The message names the payment when one was sent, so the agent can check it before paying again.
+    return {
+      raw: { status: "ERROR", error: err.code, httpStatus: err.status, paymentTx: err.paymentTx ?? null, body: err.body },
+      humanMessage: `Preflight check failed: ${err.message}`,
+    };
   }
+  // Thrown before any request went out (bad options, no operator, refused terms): nothing was paid.
   const message = err instanceof Error ? err.message : String(err);
-  return {
-    raw: { status: "ERROR", error: message },
-    humanMessage: `Preflight check failed: ${message}. If a payment was already sent it may have settled; look up the paying account on HashScan.`,
-  };
+  return { raw: { status: "ERROR", error: message, paymentTx: null }, humanMessage: `Preflight check failed before any payment: ${message}` };
 }
 
 function success(subject: string, result: CheckResult): Envelope {
@@ -90,7 +91,7 @@ export function preflightPlugin(options: PreflightPluginOptions = {}): Plugin {
           method: "check_token",
           name: "Preflight token check",
           description:
-            "Before you buy, accept or pay in a Hedera token, check it for risk: admin, freeze, wipe and supply keys, custom fees, holder concentration and known scam labels. Costs $0.005 (quick) or $0.02 (standard) in USDC, paid from your account. Returns allow, warn or block with reasons and evidence links.",
+            "Before you buy, accept or pay in a Hedera token, check it for risk: admin, freeze, wipe, supply and pause keys, custom fees, holder concentration, token age. Base price $0.005 (quick) or $0.02 (standard) in USDC, paid from your account; busy periods cost more. Returns allow, warn or block with reasons and evidence links.",
           parameters: tokenParams,
           toolType: "other",
           outputParser,
@@ -106,7 +107,7 @@ export function preflightPlugin(options: PreflightPluginOptions = {}): Plugin {
           method: "check_address",
           name: "Preflight address check",
           description:
-            "Before you pay or approve a Hedera account or EVM address, check it for risk: scam and sanction labels, account age, key structure, recent activity, deleted or contract accounts. Costs $0.005 (quick) or $0.02 (standard) in USDC, paid from your account. Returns allow, warn or block with reasons and evidence links.",
+            "Before you pay or approve a Hedera account or EVM address, check it for risk: scam and sanction labels, account age, key structure, recent activity, deleted or contract accounts. Base price $0.005 (quick) or $0.02 (standard) in USDC, paid from your account; busy periods cost more. Returns allow, warn or block with reasons and evidence links.",
           parameters: addressParams,
           toolType: "other",
           outputParser,
