@@ -361,6 +361,18 @@ describe("agent identity in responses", () => {
     expect(res.headers["access-control-allow-origin"]).toBe("*");
     expect(res.body.registrations).toEqual([{ agentRegistry: "eip155:296:0x8004A818BFB912233c491871b3d84c89A494BD9e", agentId: 42 }]);
     expect(res.body.endpoints[0].url).toBe("https://preflight.example/v1/check/token");
+    expect(res.headers["cache-control"]).toBe("public, max-age=300");
+  });
+
+  it("advertises the same price, payTo and network that the paywall charges", async () => {
+    const app = make();
+    const card = (await request(app).get("/.well-known/agent-card.json")).body;
+    const unpaid = await request(app).post("/v1/check/token").send(TOKEN);
+    const accepts = decodePaymentRequiredHeader(unpaid.headers["payment-required"] ?? "").accepts[0]!;
+    const payment = card.endpoints[0].payment;
+    expect(payment).toMatchObject({ network: accepts.network, payTo: accepts.payTo, scheme: accepts.scheme });
+    // USDC has 6 decimals: the paywall's atomic amount is the card's USD price times 10^6.
+    expect(BigInt(accepts.amount)).toBe(BigInt(Math.round(Number(payment.price.amount) * 1e6)));
   });
 
   it("names the agent on 402, 400 and health responses", async () => {

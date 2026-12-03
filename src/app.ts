@@ -105,7 +105,7 @@ export function createApp(deps: AppDeps): Express {
 
   const agentCard = buildAgentCard(config);
   app.get(AGENT_CARD_PATH, (_req, res) => {
-    res.set("Access-Control-Allow-Origin", "*");
+    res.set({ "Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=300" });
     res.json(agentCard);
   });
 

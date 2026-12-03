@@ -40,7 +40,10 @@ function publicBaseUrl(raw: string | null, port: number): string {
   } catch {
     throw new Error(`PUBLIC_BASE_URL must be an absolute URL like https://preflight.example, got "${raw}"`);
   }
-  if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("PUBLIC_BASE_URL must use https (or http locally)");
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) {
+    throw new Error("PUBLIC_BASE_URL must use https (http only for localhost)");
+  }
   if (url.pathname !== "/" || url.search || url.hash || url.username || url.password) {
     throw new Error("PUBLIC_BASE_URL must be an origin only, with no path, query or credentials");
   }
@@ -56,19 +59,30 @@ function agentId(raw: string | null): number | null {
 
 function uaid(raw: string | null): string | null {
   if (raw === null) return null;
-  if (!/^uaid:(aid|did):[1-9A-HJ-NP-Za-km-z]+(;[A-Za-z0-9._:@=-]+)*$/.test(raw)) {
+  // No spaces, CR or LF: the UAID goes into a response header.
+  if (!/^uaid:(aid:[1-9A-HJ-NP-Za-km-z]+|did:[A-Za-z0-9._:%-]+)(;[A-Za-z0-9._:@=%/+-]+)*$/.test(raw)) {
     throw new Error(`HCS14_UAID must be an HCS-14 UAID like uaid:aid:...;uid=0;..., got "${raw}" (run pnpm identity:uaid)`);
   }
   return raw;
 }
 
-function hexKey(raw: string | null): string | null {
+// Only public-key shapes pass, so a pasted private key is never published on the card.
+// A raw 32-byte Ed25519 public key is refused because it looks like a raw private key; use DER.
+const PUBLIC_KEY_SHAPES = [
+  /^302a300506032b6570032100[0-9a-f]{64}$/, // Ed25519, DER SubjectPublicKeyInfo
+  /^302d300706052b8104000a032200[0-9a-f]{66}$/, // ECDSA secp256k1 compressed, DER SubjectPublicKeyInfo
+  /^0[23][0-9a-f]{64}$/, // ECDSA secp256k1 compressed, raw
+];
+
+function publicKey(raw: string | null): string | null {
   if (raw === null) return null;
-  const hex = raw.replace(/^0x/, "");
-  if (!/^[0-9a-fA-F]{64,200}$/.test(hex) || hex.length % 2 !== 0) {
-    throw new Error("PREFLIGHT_SIGNING_PUBLIC_KEY must be the hex public key (raw or DER), never the private key");
+  const hex = raw.replace(/^0x/, "").toLowerCase();
+  if (!PUBLIC_KEY_SHAPES.some((shape) => shape.test(hex))) {
+    throw new Error(
+      "PREFLIGHT_SIGNING_PUBLIC_KEY must be a DER-encoded Ed25519/ECDSA public key or a raw compressed ECDSA public key in hex, never a private key",
+    );
   }
-  return hex.toLowerCase();
+  return hex;
 }
 
 export interface HostingConfig {
@@ -165,6 +179,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     publicBaseUrl: publicBaseUrl(optional(env, "PUBLIC_BASE_URL"), port),
     erc8004AgentId: agentId(optional(env, "ERC8004_AGENT_ID")),
     hcs14Uaid: uaid(optional(env, "HCS14_UAID")),
-    signingPublicKey: hexKey(optional(env, "PREFLIGHT_SIGNING_PUBLIC_KEY")),
+    signingPublicKey: publicKey(optional(env, "PREFLIGHT_SIGNING_PUBLIC_KEY")),
   };
 }

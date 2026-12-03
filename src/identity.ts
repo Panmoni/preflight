@@ -5,7 +5,10 @@
 import { createHash } from "node:crypto";
 import type { Config } from "./config.js";
 
-/** ERC-8004 IdentityRegistry on Hedera testnet (chain 296). ERC-8004 has no Hedera mainnet deployment. */
+/**
+ * ERC-8004 IdentityRegistry on Hedera testnet (chain 296). ERC-8004 has no Hedera mainnet
+ * deployment (deployment list: github.com/erc-8004/erc-8004-contracts README; plan R12).
+ */
 export const ERC8004_CHAIN_ID = 296;
 export const ERC8004_IDENTITY_REGISTRY = "0x8004A818BFB912233c491871b3d84c89A494BD9e";
 export const ERC8004_AGENT_REGISTRY = `eip155:${ERC8004_CHAIN_ID}:${ERC8004_IDENTITY_REGISTRY}`;
@@ -82,7 +85,7 @@ export function buildAgentCard(config: Config) {
       },
     ],
     signingKey: config.signingPublicKey
-      ? { publicKey: config.signingPublicKey, encoding: "hex", use: "Signs check responses. It holds no funds." }
+      ? { publicKey: config.signingPublicKey, encoding: "hex", use: "Response signing. This key holds no funds." }
       : null,
   };
 }

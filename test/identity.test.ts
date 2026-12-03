@@ -44,21 +44,39 @@ describe("identity config", () => {
       PUBLIC_BASE_URL: "https://preflight.example/",
       ERC8004_AGENT_ID: "42",
       HCS14_UAID: uaid,
-      PREFLIGHT_SIGNING_PUBLIC_KEY: "0x" + "AB".repeat(33),
+      PREFLIGHT_SIGNING_PUBLIC_KEY: "0x02" + "AB".repeat(32),
     });
-    expect(c).toMatchObject({ publicBaseUrl: "https://preflight.example", erc8004AgentId: 42, hcs14Uaid: uaid, signingPublicKey: "ab".repeat(33) });
+    expect(c).toMatchObject({ publicBaseUrl: "https://preflight.example", erc8004AgentId: 42, hcs14Uaid: uaid, signingPublicKey: "02" + "ab".repeat(32) });
+  });
+
+  it.each([
+    ["DER Ed25519", "302a300506032b6570032100" + "11".repeat(32)],
+    ["DER secp256k1", "302d300706052b8104000a032200" + "03" + "22".repeat(32)],
+    ["raw compressed secp256k1", "03" + "33".repeat(32)],
+  ])("accepts a %s public key", (_name, key) => {
+    expect(loadConfig({ ...ENV, PREFLIGHT_SIGNING_PUBLIC_KEY: key }).signingPublicKey).toBe(key);
+  });
+
+  it("accepts http only for localhost, and a uaid:did form", () => {
+    expect(loadConfig({ ...ENV, PUBLIC_BASE_URL: "http://127.0.0.1:8402" }).publicBaseUrl).toBe("http://127.0.0.1:8402");
+    const did = "uaid:did:0.0.123456;uid=0;proto=hcs-10;nativeId=hedera:testnet:0.0.123456";
+    expect(loadConfig({ ...ENV, HCS14_UAID: did }).hcs14Uaid).toBe(did);
   });
 
   it.each([
     ["PUBLIC_BASE_URL", "preflight.example"],
     ["PUBLIC_BASE_URL", "https://preflight.example/api"],
     ["PUBLIC_BASE_URL", "ftp://preflight.example"],
+    ["PUBLIC_BASE_URL", "http://preflight.example"],
     ["ERC8004_AGENT_ID", "-1"],
     ["ERC8004_AGENT_ID", "1e3"],
     ["HCS14_UAID", "did:hedera:mainnet:0.0.1"],
     ["HCS14_UAID", "uaid:aid:abc\r\nX-Evil: 1"],
     ["PREFLIGHT_SIGNING_PUBLIC_KEY", "not-hex"],
     ["PREFLIGHT_SIGNING_PUBLIC_KEY", "abc"],
+    ["PREFLIGHT_SIGNING_PUBLIC_KEY", "ab".repeat(32)], // raw 32 bytes: could be a private key
+    ["PREFLIGHT_SIGNING_PUBLIC_KEY", "3030020100300706052b8104000a04220420" + "ab".repeat(32)], // DER private key
+    ["PREFLIGHT_SIGNING_PUBLIC_KEY", "302e020100300506032b657004220420" + "ab".repeat(32)], // DER Ed25519 private key
   ])("rejects %s=%j", (key, value) => {
     expect(() => loadConfig({ ...ENV, [key]: value })).toThrow(new RegExp(key));
   });
@@ -70,7 +88,7 @@ describe("agent card", () => {
     PUBLIC_BASE_URL: "https://preflight.example",
     ERC8004_AGENT_ID: "42",
     HCS14_UAID: deriveUaid(preflightUaidInput("0.0.1234567")),
-    PREFLIGHT_SIGNING_PUBLIC_KEY: "ab".repeat(33),
+    PREFLIGHT_SIGNING_PUBLIC_KEY: "02" + "ab".repeat(32),
     PRICE_CHECK_USD: "0.002",
   });
 
@@ -84,7 +102,7 @@ describe("agent card", () => {
       url: "https://preflight.example/v1/check/token",
       payment: { protocol: "x402", network: "hedera:testnet", price: { amount: "0.002", currency: "USD" }, payTo: "0.0.7001" },
     });
-    expect(card.signingKey?.publicKey).toBe("ab".repeat(33));
+    expect(card.signingKey?.publicKey).toBe("02" + "ab".repeat(32));
     expect(card.services).toContainEqual({ name: "DID", endpoint: config.hcs14Uaid, version: "hcs-14" });
   });
 
