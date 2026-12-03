@@ -23,7 +23,9 @@
     "verify-receipt": "node --env-file-if-exists=.env --import tsx scripts/verifyReceipt.ts",
     "guard": "node --env-file-if-exists=.env.guard --import tsx scripts/guard.ts",
     "build:guard": "scripts/build-guard.sh",
-    "usdc:associate": "node --env-file-if-exists=.env --import tsx scripts/associate-usdc.ts"
+    "usdc:associate": "node --env-file-if-exists=.env --import tsx scripts/associate-usdc.ts",
+    "labels:fetch": "node --import tsx scripts/build-set.ts --fetch",
+    "labels:build": "node --import tsx scripts/build-set.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.16.0",
