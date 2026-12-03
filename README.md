@@ -240,6 +240,26 @@ purpose and evidence.
   balance, read live; it is `null` until the `GUARD_*` variables are set. `pnpm guard local`
   demos it with no keys. See [docs/bloxchain-guard.md](docs/bloxchain-guard.md).
 
+### The public dashboard
+
+`GET /books` is the public dashboard, and `GET /v1/books` is its data. Both are free, and
+`/v1/books` is open to any origin. Each instance serves one network. Set `BOOKS_PEER_URLS` to
+the other network's instance, and the page shows both side by side, mainnet first.
+
+- **Totals and runway:** outside revenue, cost, net, and the current mode, balance and
+  runway. Builder revenue is shown apart and never counted. Settled payments not yet booked
+  are called out.
+- **By day:** outside revenue, cost, net and builder revenue for each UTC day of the period.
+- **Paying agents:** a payer is named only if it is listed in `BOOKS_PUBLIC_PAYERS`
+  (`0.0.8001=Team Alpha,...`), which means it gave permission. Every other outside payer is
+  counted, never named. The same rule holds in the recent checks.
+- **Recent checks:** the last 20 settled checks, with tier, token, verdict, price and a
+  HashScan link.
+- **Runway over time:** the last 50 mode or price changes, each with the balance and runway
+  it was decided on.
+- **HCS posts pending:** how many outbox messages have not gone out yet, the oldest one, and
+  the highest attempt count.
+
 ## Published on HCS
 
 Ledger rows and check receipts go to one public HCS topic (`HCS_TOPIC_ID`), so anyone can
