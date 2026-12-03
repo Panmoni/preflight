@@ -354,6 +354,7 @@ describe("paid token check", () => {
       payers: { outsideCount: 2, named: [{ name: "Team Alpha", accountId: "0.0.8001", checks: 1 }], unnamed: { count: 1, checks: 1 } },
       policy: { mode: "healthy" },
       unbookedPayments: 0,
+      unsurePayments: 0,
       // Each ledger row queues one HCS message, and nothing has been posted.
       hcs: { topicId: null, unposted: 3, pendingReceipts: 3 },
       peers: ["https://mainnet.preflight.example"],
@@ -454,6 +455,22 @@ describe("paid token check", () => {
     expect(db.prepare("SELECT status FROM consumed_payments").get()).toEqual({ status: "settle_failed" });
     const last = db.prepare("SELECT from_status, to_status, reason FROM payment_events ORDER BY id DESC LIMIT 1").get();
     expect(last).toEqual({ from_status: "settled", to_status: "settle_failed", reason: "settle_tx_unverified" });
+  });
+
+  it("counts unsure payments on the ledger and the books: settle_failed, and claims past the x402 timeout", async () => {
+    const insert = db.prepare(
+      `INSERT INTO consumed_payments (payment_id, payload_sha256, request_sha256, payer, route, network, asset, amount_atomic, status, updated_at)
+       VALUES (?, 'p', 'r', '0.0.8001', '/v1/check/token', 'hedera:testnet', '0.0.429274', '5000', ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?))`,
+    );
+    insert.run("0.0.8001@1700000000.1", "settle_failed", "-10 seconds");
+    insert.run("0.0.8001@1700000000.2", "claimed", "-301 seconds");
+    insert.run("0.0.8001@1700000000.3", "worked", "-301 seconds");
+    // Not unsure: a claim still inside the timeout, and finished rows.
+    insert.run("0.0.8001@1700000000.4", "worked", "-10 seconds");
+    insert.run("0.0.8001@1700000000.5", "released", "-301 seconds");
+    const app = make();
+    expect((await request(app).get("/v1/ledger")).body).toMatchObject({ unbookedPayments: 0, unsurePayments: 3 });
+    expect((await request(app).get("/v1/books")).body).toMatchObject({ unbookedPayments: 0, unsurePayments: 3 });
   });
 
   it("writes no revenue row when settlement fails", async () => {

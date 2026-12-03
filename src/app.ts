@@ -205,6 +205,8 @@ export function createApp(deps: AppDeps): Express {
       ...readLedger(db, config.network),
       // Settled payments whose revenue row could not be written: revenue is understated by these.
       unbookedPayments: payments.unbookedCount(),
+      // Payments waiting on the reconcile sweep. Any that landed are missing from revenue too.
+      unsurePayments: payments.unsureCount(),
       spendCap: {
         windowStart: cap.windowStart,
         capUsd: formatUsd(cap.capUsdMicro),
@@ -224,6 +226,7 @@ export function createApp(deps: AppDeps): Express {
       ...readBooks(db, { network: config.network, publicPayers: config.booksPublicPayers, builderAccountIds: config.builderAccountIds }),
       policy: policy.state(),
       unbookedPayments: payments.unbookedCount(),
+      unsurePayments: payments.unsureCount(),
       hcs: hcsStatus(),
       peers: config.booksPeerUrls,
     });

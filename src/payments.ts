@@ -148,6 +148,11 @@ export interface PaymentStore {
   /** Settled payments with no revenue row yet. */
   unbookedCount(): number;
   /**
+   * Payments waiting on the reconcile sweep: settle_failed, plus claimed and worked rows past
+   * the x402 timeout. Their revenue is missing from the books until reconcile settles them.
+   */
+  unsureCount(): number;
+  /**
    * Check every unsure payment against the chain and settle or release it. Returns how
    * many rows it changed. A sweep that starts while another runs does nothing.
    */
@@ -446,12 +451,11 @@ export function registerPaymentHooks(
   // Payments whose outcome is unsure: a settle that reported failure (it may still have
   // landed), and claims that outlived every request that could still settle them. Age
   // counts from the last change, so a released payment reclaimed by a retry is fresh again.
-  const unsure = db.prepare(
-    `SELECT payment_id, updated_at FROM consumed_payments
+  const unsureSql = `FROM consumed_payments
      WHERE status = 'settle_failed'
-        OR (status IN ('claimed', 'worked') AND updated_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${X402_TIMEOUT_SECONDS} seconds'))
-     ORDER BY updated_at`,
-  );
+        OR (status IN ('claimed', 'worked') AND updated_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${X402_TIMEOUT_SECONDS} seconds'))`;
+  const unsure = db.prepare(`SELECT payment_id, updated_at ${unsureSql} ORDER BY updated_at`);
+  const countUnsure = db.prepare(`SELECT COUNT(*) AS n ${unsureSql}`);
   let sweeping = false;
 
   return {
@@ -502,6 +506,9 @@ export function registerPaymentHooks(
     },
     unbookedCount() {
       return (countUnbooked.get() as { n: number }).n;
+    },
+    unsureCount() {
+      return (countUnsure.get() as { n: number }).n;
     },
     async reconcile(reader, payTo, network) {
       if (sweeping) return 0;
