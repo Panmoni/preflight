@@ -39,6 +39,12 @@ export function parseEd25519PrivateKey(hex: string): KeyObject {
   return createPrivateKey({ key: Buffer.from(der, "hex"), format: "der", type: "pkcs8" });
 }
 
+/** The 32-byte Ed25519 seed of SIGNING_PRIVATE_KEY, for comparing it with other keys' secrets. */
+export function ed25519Seed(hex: string): Buffer {
+  const pkcs8 = parseEd25519PrivateKey(hex).export({ format: "der", type: "pkcs8" });
+  return pkcs8.subarray(pkcs8.length - 32);
+}
+
 function rawPublicKeyHex(privateKey: KeyObject): string {
   const spki = createPublicKey(privateKey).export({ format: "der", type: "spki" });
   return spki.subarray(spki.length - 32).toString("hex");

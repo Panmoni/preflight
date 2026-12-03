@@ -1,6 +1,6 @@
 import { PrivateKey } from "@x402/hedera";
 import { describe, expect, it } from "vitest";
-import { assertHcsKeysNotPayingKey, parsePrivateKey } from "../src/hederaKey.js";
+import { assertHcsKeysNotPayingKey, assertSigningKeyNotPayingKey, parsePrivateKey } from "../src/hederaKey.js";
 
 describe("parsePrivateKey", () => {
   const key = PrivateKey.generateECDSA();
@@ -61,5 +61,35 @@ describe("assertHcsKeysNotPayingKey", () => {
     const env = { HCS_OPERATOR_KEY: PrivateKey.generateECDSA().toStringDer(), HCS_SUBMIT_KEY: PrivateKey.generateED25519().toStringDer() };
     expect(() => assertHcsKeysNotPayingKey(paying, env)).not.toThrow();
     expect(() => assertHcsKeysNotPayingKey(paying, { HCS_OPERATOR_KEY: " ", HCS_SUBMIT_KEY: "" })).not.toThrow();
+  });
+});
+
+describe("assertSigningKeyNotPayingKey", () => {
+  it("refuses a SIGNING_PRIVATE_KEY built from the paying key's seed, under either curve, without echoing it", () => {
+    for (const paying of [PrivateKey.generateED25519(), PrivateKey.generateECDSA()]) {
+      const signingDer = PrivateKey.fromBytesED25519(paying.toBytesRaw()).toStringDer();
+      for (const text of [signingDer, `0x${signingDer.toUpperCase()}`, ` ${signingDer} `]) {
+        let message = "";
+        try {
+          assertSigningKeyNotPayingKey(paying, { SIGNING_PRIVATE_KEY: text });
+        } catch (err) {
+          message = String(err);
+        }
+        expect(message).toContain("SIGNING_PRIVATE_KEY is the paying key (PREFLIGHT_PRIVATE_KEY)");
+        expect(message.toLowerCase()).not.toContain(signingDer);
+        expect(message.toLowerCase()).not.toContain(paying.toStringRaw());
+      }
+    }
+  });
+
+  it("passes a distinct signing key, and no signing key at all", () => {
+    const paying = PrivateKey.generateED25519();
+    expect(() => assertSigningKeyNotPayingKey(paying, { SIGNING_PRIVATE_KEY: PrivateKey.generateED25519().toStringDer() })).not.toThrow();
+    expect(() => assertSigningKeyNotPayingKey(paying, { SIGNING_PRIVATE_KEY: " " })).not.toThrow();
+    expect(() => assertSigningKeyNotPayingKey(paying, {})).not.toThrow();
+  });
+
+  it("refuses a malformed signing key rather than skip the check", () => {
+    expect(() => assertSigningKeyNotPayingKey(PrivateKey.generateED25519(), { SIGNING_PRIVATE_KEY: "nope" })).toThrow(/SIGNING_PRIVATE_KEY must be/);
   });
 });
