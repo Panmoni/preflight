@@ -21,7 +21,7 @@ const reading: TokenReading = {
   sources: ["https://mirror.fake/api/v1/tokens/0.0.5001"],
 };
 
-const mirror = (r: TokenReading | null): MirrorNode => ({ readToken: async () => r });
+const mirror = (r: TokenReading | null): Pick<MirrorNode, "readToken"> => ({ readToken: async () => r });
 
 function writer(outcome: WriteOutcome): ReasonWriter & { calls: number } {
   const w = { provider: "deepinfra", model: "deepseek-ai/DeepSeek-V4.1-Flash", maxOutputTokens: 1000, calls: 0, write: async () => (w.calls++, outcome) };

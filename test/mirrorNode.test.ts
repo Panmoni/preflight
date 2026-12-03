@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createMirrorNode } from "../src/mirrorNode.js";
+import { createMirrorNode, longZeroAddress } from "../src/mirrorNode.js";
 
 const BASE = "https://mirror.example";
 
@@ -87,5 +87,66 @@ describe("mirror node", () => {
     const mirror = createMirrorNode(BASE, impl);
     expect(await mirror.readToken("0.0.5001")).toBeNull();
     await expect(mirror.readToken("0.0.7")).rejects.toThrow("mirror node returned 503");
+  });
+});
+
+describe("mirror node account read", () => {
+  const ACCT = `${BASE}/api/v1/accounts/0.0.7001?transactions=true&order=desc&limit=25`;
+  const CONTRACT = `${BASE}/api/v1/contracts/0.0.7001`;
+  const EVM = "0x" + "ab".repeat(20);
+  const account = { account: "0.0.7001", evm_address: EVM, created_timestamp: "1700000000.0", key: { _type: "ED25519", key: "cd" } };
+  const notFound = () => Response.json({ _status: { messages: [{ message: "Not found" }] } }, { status: 404 });
+
+  it("reads the account, its recent transactions and whether it is a contract", async () => {
+    const { impl, calls } = fakeFetch({
+      [ACCT]: json({ ...account, transactions: [{ consensus_timestamp: "1700000100.0" }, { consensus_timestamp: "1700000050.0" }], links: { next: "/next" } }),
+      [CONTRACT]: notFound,
+    });
+    const r = await createMirrorNode(BASE, impl).readAccount("0.0.7001");
+    expect(r).toEqual({
+      account,
+      isContract: false,
+      activity: { timestamps: ["1700000100.0", "1700000050.0"], truncated: true },
+      sources: [ACCT, CONTRACT],
+    });
+    expect(calls).toEqual([ACCT, CONTRACT]);
+  });
+
+  it("marks a contract", async () => {
+    const { impl } = fakeFetch({ [ACCT]: json({ ...account, transactions: [] }), [CONTRACT]: json({ contract_id: "0.0.7001" }) });
+    expect((await createMirrorNode(BASE, impl).readAccount("0.0.7001"))?.isContract).toBe(true);
+  });
+
+  it("leaves contract and activity unknown when those reads fail", async () => {
+    const { impl } = fakeFetch({ [ACCT]: json(account), [CONTRACT]: json({}, 500) });
+    const r = await createMirrorNode(BASE, impl).readAccount("0.0.7001");
+    expect(r).toMatchObject({ isContract: null, activity: null, sources: [ACCT] });
+  });
+
+  it("accepts an EVM alias or long-zero address and checks the answer matches", async () => {
+    const byAlias = fakeFetch({ [`${BASE}/api/v1/accounts/${EVM}`]: json({ ...account, transactions: [] }), [CONTRACT]: notFound });
+    expect((await createMirrorNode(BASE, byAlias.impl).readAccount(EVM))?.account.account).toBe("0.0.7001");
+    const lz = longZeroAddress("0.0.7001")!;
+    expect(lz).toBe("0x0000000000000000000000000000000000001b59");
+    const byLongZero = fakeFetch({ [`${BASE}/api/v1/accounts/${lz}`]: json({ ...account, transactions: [] }), [CONTRACT]: notFound });
+    expect((await createMirrorNode(BASE, byLongZero.impl).readAccount(lz))?.account.account).toBe("0.0.7001");
+  });
+
+  it("throws on a body for another account, so it never scores as clean", async () => {
+    const other = fakeFetch({ [`${BASE}/api/v1/accounts/0x${"ef".repeat(20)}`]: json(account) });
+    await expect(createMirrorNode(BASE, other.impl).readAccount(`0x${"ef".repeat(20)}`)).rejects.toThrow("answered for 0.0.7001");
+    const empty = fakeFetch({ [ACCT]: json({}) });
+    await expect(createMirrorNode(BASE, empty.impl).readAccount("0.0.7001")).rejects.toThrow("answered for undefined");
+  });
+
+  it("returns null for an unknown account and throws on a foreign 404 or an outage", async () => {
+    const { impl } = fakeFetch({
+      [`${BASE}/api/v1/accounts/0.0.8`]: () => new Response("<html>404</html>", { status: 404 }),
+      [`${BASE}/api/v1/accounts/0.0.9`]: json({}, 503),
+    });
+    const mirror = createMirrorNode(BASE, impl);
+    expect(await mirror.readAccount("0.0.7001")).toBeNull();
+    await expect(mirror.readAccount("0.0.8")).rejects.toThrow("check MIRROR_NODE_URL");
+    await expect(mirror.readAccount("0.0.9")).rejects.toThrow("mirror node returned 503");
   });
 });

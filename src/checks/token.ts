@@ -56,7 +56,7 @@ export type TokenCheck = (input: TokenCheckInput) => Promise<TokenCheckOutcome>;
 
 export interface TokenCheckDeps {
   network: HederaNetwork;
-  mirror: MirrorNode;
+  mirror: Pick<MirrorNode, "readToken">;
   /** Standard-tier reason writers, in fallback order. */
   writers: ReasonWriter[];
   labelSetVersion: string;

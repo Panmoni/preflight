@@ -1,5 +1,6 @@
-// Hedera mirror-node reads for the token check. Free, public REST; no key.
+// Hedera mirror-node reads for the token and address checks. Free, public REST; no key.
 
+import type { ActivitySnapshot, MirrorAccount } from "./checks/addressRules.js";
 import { HOLDER_THRESHOLD, type HolderSnapshot, type MirrorToken } from "./checks/tokenRules.js";
 import type { HederaNetwork } from "./config.js";
 
@@ -18,9 +19,40 @@ export interface TokenReading {
   sources: string[];
 }
 
+/** Recent transactions read with the account; at most one page. */
+const ACTIVITY_PAGE = 25;
+
+export interface AccountReading {
+  account: MirrorAccount;
+  /** Null when the contracts query failed. */
+  isContract: boolean | null;
+  /** Null when the account body carried no transaction list. */
+  activity: ActivitySnapshot | null;
+  /** Mirror-node URLs read, for the evidence list. */
+  sources: string[];
+}
+
 export interface MirrorNode {
   /** Null when the mirror node does not know the token. Throws when the mirror node fails. */
   readToken(tokenId: string): Promise<TokenReading | null>;
+  /** Takes a 0.0.N ID or a 0x EVM address. Null when no account has it. Throws when the mirror node fails. */
+  readAccount(address: string): Promise<AccountReading | null>;
+}
+
+/** The long-zero EVM address of a shard.realm.num ID. */
+export function longZeroAddress(id: string): string | null {
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(id);
+  if (!m) return null;
+  const hex = (v: string, width: number) => BigInt(v).toString(16).padStart(width, "0");
+  return `0x${hex(m[1]!, 8)}${hex(m[2]!, 16)}${hex(m[3]!, 16)}`;
+}
+
+/** Whether the body is the account that was asked for, by ID, EVM alias or long-zero address. */
+function isAccountAskedFor(account: MirrorAccount | null, address: string): boolean {
+  if (typeof account?.account !== "string") return false;
+  if (!address.startsWith("0x")) return account.account === address;
+  const want = address.toLowerCase();
+  return account.evm_address?.toLowerCase() === want || longZeroAddress(account.account) === want;
 }
 
 /** The mirror node's own not-found body. Any other 404 (wrong base URL, a proxy) is an error, not an unknown token. */
@@ -79,6 +111,52 @@ export function createMirrorNode(baseUrl: string, fetchImpl: typeof fetch = fetc
         warn({ event: "mirror_holders_failed", tokenId, error: String(err) });
       }
       return { token, holders, sources: holders ? [tokenUrl, holdersUrl] : [tokenUrl] };
+    },
+
+    async readAccount(address) {
+      const accountUrl = `${base}/api/v1/accounts/${address}?transactions=true&order=desc&limit=${ACTIVITY_PAGE}`;
+      const res = await get(accountUrl);
+      if (res.status === 404) {
+        if (isMirrorNotFound(await res.json().catch(() => null))) return null;
+        throw new Error(`mirror node returned a 404 without its not-found body for account ${address}; check MIRROR_NODE_URL`);
+      }
+      if (!res.ok) throw new Error(`mirror node returned ${res.status} for account ${address}`);
+      const body = (await res.json()) as MirrorAccount & {
+        transactions?: Array<{ consensus_timestamp?: string }>;
+        links?: { next?: string | null };
+      };
+      // Fail closed on a body that is not this account: a foreign or empty body would otherwise score as clean.
+      if (!isAccountAskedFor(body, address)) throw new Error(`mirror node answered for ${String(body?.account)} when asked for ${address}`);
+      const { transactions, links, ...account } = body;
+
+      let activity: ActivitySnapshot | null = null;
+      if (Array.isArray(transactions)) {
+        activity = {
+          timestamps: transactions.map((t) => t.consensus_timestamp).filter((t): t is string => typeof t === "string"),
+          truncated: Boolean(links?.next),
+        };
+      } else {
+        warn({ event: "mirror_activity_missing", address });
+      }
+
+      const contractUrl = `${base}/api/v1/contracts/${account.account}`;
+      let isContract: boolean | null = null;
+      try {
+        const cr = await get(contractUrl);
+        if (cr.ok) {
+          const contract = (await cr.json()) as { contract_id?: unknown };
+          if (contract?.contract_id === account.account) isContract = true;
+          else warn({ event: "mirror_contract_mismatch", address, contractId: String(contract?.contract_id) });
+        } else if (cr.status === 404 && isMirrorNotFound(await cr.json().catch(() => null))) {
+          isContract = false;
+        } else {
+          warn({ event: "mirror_contract_failed", address, status: cr.status });
+        }
+      } catch (err) {
+        // The contract read is secondary: the rules run without it at lower confidence.
+        warn({ event: "mirror_contract_failed", address, error: String(err) });
+      }
+      return { account, isContract, activity, sources: isContract === null ? [accountUrl] : [accountUrl, contractUrl] };
     },
   };
 }
