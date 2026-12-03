@@ -6,23 +6,17 @@
 // is written as one policy_events row and one HCS outbox message, in one
 // transaction, so the public topic shows every economic decision the agent makes.
 
+import type { Tier } from "./checks/token.js";
 import type { Config } from "./config.js";
 import type { Db } from "./db.js";
 import { formatUsd } from "./ledger.js";
 import { nextMode, runwayDays, type Mode } from "./runway.js";
 
-export type Tier = "quick" | "standard" | "deep";
-
-export interface PricedRoute {
-  tier: Tier;
-  baseUsdMicro: number;
-}
-
 /** A mode holds this long before it may change again. */
 export const MODE_HOLD_MS = 15 * 60_000;
 /** Demand pricing stays on at least this long once it switches on. */
 export const SURGE_MIN_MS = 5 * 60_000;
-/** Lean raises Standard and Deep prices by this much, in percent. */
+/** Lean raises every tier above Quick by this much, in percent. */
 export const LEAN_UPLIFT_PCT = 25;
 const DAY_MS = 86_400_000;
 
@@ -33,7 +27,7 @@ export interface PolicyState {
   modeSince: string | null;
   demandPricing: boolean;
   requestsPerMinute: number;
-  /** Current price per route, in USD. */
+  /** Current price per tier, in USD. */
   prices: Record<string, string>;
   balanceUsd: string | null;
   netBurn24hUsd: string | null;
@@ -47,8 +41,8 @@ export interface Policy {
   /** Read the balance and books, apply any mode or price change, and return the new state. */
   evaluate(): Promise<PolicyState>;
   state(): PolicyState;
-  /** The route's current price as x402 money, e.g. "$0.001250". */
-  price(route: string): string;
+  /** The tier's current price as x402 money, e.g. "$0.00625". */
+  price(tier: Tier): string;
   /** Whether the current mode accepts new work on this tier. */
   allows(tier: Tier): boolean;
 }
@@ -56,7 +50,8 @@ export interface Policy {
 export interface PolicyDeps {
   db: Db;
   config: Config;
-  routes: Record<string, PricedRoute>;
+  /** Each tier's base price in micro-USD, before the Lean and demand uplifts. */
+  basePrices: Record<Tier, number>;
   /** The agent's spendable balance in micro-USD. */
   fetchBalanceUsdMicro: () => Promise<number>;
   now?: () => number;
@@ -73,11 +68,11 @@ export function netBurnUsdMicro(db: Db, sinceIso: string): number {
   return row.burn;
 }
 
-/** Base price with the Lean uplift (Standard and Deep only) and any demand uplift, rounded up to a micro-USD. */
-export function priceUsdMicro(route: PricedRoute, mode: Mode, demand: boolean, demandUpPct: number): number {
-  const lean = mode === "lean" && route.tier !== "quick" ? LEAN_UPLIFT_PCT : 0;
+/** Base price with the Lean uplift (above Quick only) and any demand uplift, rounded up to a micro-USD. */
+export function priceUsdMicro(tier: Tier, baseUsdMicro: number, mode: Mode, demand: boolean, demandUpPct: number): number {
+  const lean = mode === "lean" && tier !== "quick" ? LEAN_UPLIFT_PCT : 0;
   const surge = demand ? demandUpPct : 0;
-  return Math.ceil((route.baseUsdMicro * (100 + lean) * (100 + surge)) / 10_000);
+  return Math.ceil((baseUsdMicro * (100 + lean) * (100 + surge)) / 10_000);
 }
 
 export function modeAllows(mode: Mode, tier: Tier): boolean {
@@ -124,7 +119,7 @@ function log(level: "info" | "error", fields: Record<string, unknown>): void {
 }
 
 export function createPolicy(deps: PolicyDeps): Policy {
-  const { db, config, routes } = deps;
+  const { db, config, basePrices } = deps;
   const now = deps.now ?? Date.now;
   const { instance, fixedCostUsdMicroPerDay, demandRpmThreshold, demandPriceUpPct } = config.policy;
   const counter = createRequestCounter(now);
@@ -147,8 +142,9 @@ export function createPolicy(deps: PolicyDeps): Policy {
   let inFlight: Promise<PolicyState> | null = null;
 
   const effectiveMode = (): Mode => mode ?? "healthy";
+  const tiers = Object.keys(basePrices) as Tier[];
   const pricesFor = (m: Mode, d: boolean): Record<string, string> =>
-    Object.fromEntries(Object.entries(routes).map(([r, p]) => [r, formatUsd(priceUsdMicro(p, m, d, demandPriceUpPct))]));
+    Object.fromEntries(tiers.map((t) => [t, formatUsd(priceUsdMicro(t, basePrices[t], m, d, demandPriceUpPct))]));
 
   const insertEvent = db.prepare(
     `INSERT INTO policy_events (at, mode, previous_mode, mode_since, demand_pricing, prices_json, reason, detail_json)
@@ -272,11 +268,11 @@ export function createPolicy(deps: PolicyDeps): Policy {
       return inFlight;
     },
     state,
-    price(route) {
-      const p = routes[route];
-      if (!p) throw new Error(`policy: no price for route ${route}`);
+    price(tier) {
+      const base = basePrices[tier];
+      if (base === undefined) throw new Error(`policy: no price for tier ${tier}`);
       // Trailing zeros dropped: "$0.005", the form the config and agent card use.
-      return `$${formatUsd(priceUsdMicro(p, effectiveMode(), demand, demandPriceUpPct)).replace(/\.?0+$/, "")}`;
+      return `$${formatUsd(priceUsdMicro(tier, base, effectiveMode(), demand, demandPriceUpPct)).replace(/\.?0+$/, "")}`;
     },
     allows: (tier) => modeAllows(effectiveMode(), tier),
   };

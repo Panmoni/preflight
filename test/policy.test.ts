@@ -2,15 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config.js";
 import { openDb, type Db } from "../src/db.js";
 import { recordLedgerRow } from "../src/ledger.js";
-import { createPolicy, MODE_HOLD_MS, modeAllows, netBurnUsdMicro, priceUsdMicro, SURGE_MIN_MS, type PricedRoute } from "../src/policy.js";
+import { createPolicy, MODE_HOLD_MS, modeAllows, netBurnUsdMicro, priceUsdMicro, SURGE_MIN_MS } from "../src/policy.js";
 
 const config = loadConfig({ PREFLIGHT_ACCOUNT_ID: "0.0.7001", HCS_TOPIC_ID: "0.0.4242" });
-const QUICK = "POST /v1/check/token";
-const STANDARD = "POST /v1/check/standard";
-const routes: Record<string, PricedRoute> = {
-  [QUICK]: { tier: "quick", baseUsdMicro: 1_000 },
-  [STANDARD]: { tier: "standard", baseUsdMicro: 20_000 },
-};
+const QUICK = "quick";
+const STANDARD = "standard";
+const basePrices = { quick: 1_000, standard: 20_000 };
 const T0 = Date.parse("2026-12-05T12:00:00.000Z");
 const MIN = 60_000;
 
@@ -43,19 +40,19 @@ const outbox = (db: Db) =>
   );
 
 describe("pricing and tiers", () => {
-  it("raises only Standard and Deep in Lean, and every tier under demand pricing", () => {
-    expect(priceUsdMicro(routes[QUICK]!, "lean", false, 50)).toBe(1_000);
-    expect(priceUsdMicro(routes[STANDARD]!, "lean", false, 50)).toBe(25_000);
-    expect(priceUsdMicro(routes[QUICK]!, "healthy", true, 50)).toBe(1_500);
-    expect(priceUsdMicro(routes[STANDARD]!, "lean", true, 50)).toBe(37_500);
-    expect(priceUsdMicro({ tier: "quick", baseUsdMicro: 1 }, "healthy", true, 50)).toBe(2); // rounds up
+  it("raises only tiers above Quick in Lean, and every tier under demand pricing", () => {
+    expect(priceUsdMicro("quick", 1_000, "lean", false, 50)).toBe(1_000);
+    expect(priceUsdMicro("standard", 20_000, "lean", false, 50)).toBe(25_000);
+    expect(priceUsdMicro("quick", 1_000, "healthy", true, 50)).toBe(1_500);
+    expect(priceUsdMicro("standard", 20_000, "lean", true, 50)).toBe(37_500);
+    expect(priceUsdMicro("quick", 1, "healthy", true, 50)).toBe(2); // rounds up
   });
 
   it("serves Quick only in Survival and nothing in Hibernate", () => {
     expect(modeAllows("survival", "quick")).toBe(true);
     expect(modeAllows("survival", "standard")).toBe(false);
     expect(modeAllows("hibernate", "quick")).toBe(false);
-    expect(modeAllows("lean", "deep")).toBe(true);
+    expect(modeAllows("lean", "standard")).toBe(true);
   });
 });
 
@@ -76,7 +73,7 @@ describe("createPolicy", () => {
   let db: Db;
   let now: number;
   let balance: number;
-  const make = () => createPolicy({ db, config, routes, fetchBalanceUsdMicro: async () => balance, now: () => now });
+  const make = () => createPolicy({ db, config, basePrices, fetchBalanceUsdMicro: async () => balance, now: () => now });
 
   beforeEach(() => {
     db = openDb(":memory:");
@@ -161,7 +158,7 @@ describe("createPolicy", () => {
     const p = createPolicy({
       db,
       config,
-      routes,
+      basePrices,
       fetchBalanceUsdMicro: async () => {
         throw new Error("mirror node down");
       },
@@ -189,7 +186,7 @@ describe("createPolicy", () => {
     const p = createPolicy({
       db,
       config,
-      routes,
+      basePrices,
       fetchBalanceUsdMicro: async () => {
         calls++;
         return balance;

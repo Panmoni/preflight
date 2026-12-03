@@ -6,7 +6,7 @@ import type { FacilitatorClient } from "@x402/core/server";
 import type { PaymentPayload, PaymentRequirements, SettleResponse, VerifyResponse } from "@x402/core/types";
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from "@x402/core/http";
 import { AccountId, Hbar, TransactionId, TransferTransaction } from "@x402/hedera";
-import { createApp, pricedTiers } from "../src/app.js";
+import { basePrices, createApp } from "../src/app.js";
 import { createPolicy, MODE_HOLD_MS, type Policy } from "../src/policy.js";
 import type { Config } from "../src/config.js";
 import { openDb, type Db } from "../src/db.js";
@@ -530,7 +530,7 @@ describe("adaptive policy at the paid route", () => {
     checkRuns = 0;
     balance = 100_000_000;
     now = Date.parse("2026-12-05T12:00:00.000Z");
-    policy = createPolicy({ db, config: baseConfig, routes: pricedTiers(baseConfig), fetchBalanceUsdMicro: async () => balance, now: () => now });
+    policy = createPolicy({ db, config: baseConfig, basePrices: basePrices(baseConfig), fetchBalanceUsdMicro: async () => balance, now: () => now });
     vi.spyOn(console, "log").mockImplementation(() => {});
   });
 

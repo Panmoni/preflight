@@ -11,7 +11,7 @@ import { usdToMicro, type Config, type HederaNetwork } from "./config.js";
 import type { Db } from "./db.js";
 import { formatUsd, readLedger, recordLedgerRow } from "./ledger.js";
 import { paymentIdOf, registerPaymentHooks, type SettledPayment } from "./payments.js";
-import { createPolicy, type Policy, type PricedRoute } from "./policy.js";
+import { createPolicy, type Policy } from "./policy.js";
 import { createRateLimiter, ipRateLimit } from "./rateLimit.js";
 import { createSpendCap } from "./spendCap.js";
 import { AGENT_CARD_PATH, agentIdentity, buildAgentCard, identityHeaders } from "./identity.js";
@@ -30,11 +30,11 @@ export interface AppDeps {
 
 const TOKEN_ROUTE = "/v1/check/token";
 
-/** Each tier's base price, before the policy's Lean and demand uplifts. */
-export function pricedTiers(config: Config): Record<Tier, PricedRoute> {
+/** Each tier's base price in micro-USD, before the policy's Lean and demand uplifts. */
+export function basePrices(config: Config): Record<Tier, number> {
   return {
-    quick: { tier: "quick", baseUsdMicro: usdToMicro("PRICE_QUICK_USD", config.priceQuickUsd) },
-    standard: { tier: "standard", baseUsdMicro: usdToMicro("PRICE_STANDARD_USD", config.priceStandardUsd) },
+    quick: usdToMicro("PRICE_QUICK_USD", config.priceQuickUsd),
+    standard: usdToMicro("PRICE_STANDARD_USD", config.priceStandardUsd),
   };
 }
 
@@ -42,7 +42,7 @@ export function createDefaultPolicy(config: Config, db: Db): Policy {
   return createPolicy({
     db,
     config,
-    routes: pricedTiers(config),
+    basePrices: basePrices(config),
     fetchBalanceUsdMicro: mirrorUsdcBalance(config.network, config.payTo),
   });
 }
