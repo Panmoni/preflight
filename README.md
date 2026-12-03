@@ -51,9 +51,10 @@ purpose and evidence.
   revenue.
 - **Off-chain rows** carry their own evidence: token counts and a request ID for inference, or
   the invoice line for hosting. Hosting is pro-rated to one row per UTC day.
-- **Hourly spend cap:** every outbound spend debits the hour first with one conditional
+- **Hourly spend cap:** every outbound spend must debit the hour first with one conditional
   `UPDATE` (`remaining >= cost`). Zero rows updated means the spend is refused and logged.
-  `SPEND_CAP_USD_PER_HOUR` sets it; the default is $0.50.
+  `SPEND_CAP_USD_PER_HOUR` sets it; the default is $0.50. No spend path exists yet; each one
+  calls `debit()` before it pays.
 
 Schema version 2 added the ledger's dedupe key. A local database from an earlier build refuses
 to open: delete `./data/preflight.sqlite` and restart.

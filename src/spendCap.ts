@@ -1,5 +1,6 @@
-// Hourly spend cap (R25). Every outbound spend debits the current hour's window
-// before any money moves, with one conditional UPDATE:
+// Hourly spend cap (R25). Every outbound spend must debit the current hour's window
+// before any money moves (no spend path exists yet; each one calls debit() first),
+// with one conditional UPDATE:
 //
 //   UPDATE spend_cap SET spent = spent + cost WHERE window = ? AND cap - spent >= cost
 //
@@ -8,6 +9,9 @@
 // never both pass the check on the same remaining amount. Zero rows updated means
 // the cap is reached: the debit throws and the spend must not happen. The table's
 // CHECK (spent <= cap) is a second guard behind the WHERE.
+//
+// The cap is fixed when the hour's row is first written, so a changed
+// SPEND_CAP_USD_PER_HOUR applies from the next hour.
 //
 // A debit is never refunded. A purchase that fails after its debit still counts
 // toward the hour, which errs toward spending less.

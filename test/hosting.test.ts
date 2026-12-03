@@ -36,6 +36,11 @@ describe("hosting accrual", () => {
     expect(totals.costUsd).toBe("0.600000");
   });
 
+  it("rounds a daily amount that does not divide evenly to the nearest micro-USD", () => {
+    // $5.00 a month: 5_000_000 x 12 / 365 = 164383.56...
+    expect(dailyHostingUsdMicro({ ...hosting, usdMicroPerMonth: 5_000_000 })).toBe(164_384);
+  });
+
   it("never writes a day twice", () => {
     const db = openDb(":memory:");
     accrueHosting(db, hosting, new Date("2026-12-04T01:00:00Z"));

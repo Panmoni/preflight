@@ -32,6 +32,11 @@ describe("ledger and spend-cap config", () => {
     });
   });
 
+  it("treats an empty hosting start date as the default", () => {
+    const env = { ...base, HOSTING_USD_PER_MONTH: "6", HOSTING_PROVIDER: "p", HOSTING_INVOICE_LINE: "l", HOSTING_START_DATE: "" };
+    expect(loadConfig(env).hosting?.startDate).toBe("2026-12-03");
+  });
+
   it("refuses a malformed hosting start date", () => {
     expect(() =>
       loadConfig({

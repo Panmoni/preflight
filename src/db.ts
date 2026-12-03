@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS ledger (
   -- Set on rows that must be written once only (one per settled payment, one per hosting day).
   dedupe_key      TEXT    UNIQUE
 );
+CREATE INDEX IF NOT EXISTS ledger_created ON ledger (created_at, id);
 
 -- One row per x402 payment. The primary key is the payment's Hedera transaction ID,
 -- claimed before any work. payload_sha256 pins the exact signed payment: the
