@@ -150,8 +150,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     .filter(Boolean);
   if (facilitatorUrls.length === 0) throw new Error("FACILITATOR_URLS must name at least one facilitator");
   const priceCheckUsd = env.PRICE_CHECK_USD ?? "0.001";
-  if (!/^\d+(\.\d+)?$/.test(priceCheckUsd) || Number(priceCheckUsd) < 0.000001) {
-    throw new Error(`PRICE_CHECK_USD must be a decimal of at least 0.000001 (one USDC atomic unit), got "${priceCheckUsd}"`);
+  // At most 6 decimals: USDC's precision, so the card advertises exactly what the paywall charges.
+  if (!/^\d+(\.\d{1,6})?$/.test(priceCheckUsd) || Number(priceCheckUsd) < 0.000001) {
+    throw new Error(`PRICE_CHECK_USD must be a decimal of at least 0.000001 with at most 6 decimals (USDC precision), got "${priceCheckUsd}"`);
   }
   const databasePath = env.DATABASE_PATH ?? "./data/preflight.sqlite";
   if (databasePath === "") throw new Error("DATABASE_PATH is set but empty; unset it or give a file path");

@@ -1,10 +1,14 @@
 // ERC-8004 IdentityRegistry calls, ABI-encoded by hand so the service needs no
 // EVM library. Selectors and topics are keccak-256 of the signatures, computed
-// once with viem 2.58 and pinned here; the test vectors came from viem's
-// encodeFunctionData. A wrong selector reverts in the script's dry-run simulation.
+// once with viem 2.58 / @ethersproject/keccak256 and pinned here; the test vectors
+// came from viem's encodeFunctionData. A wrong selector reverts in simulation.
 
 /** balanceOf(address) — ERC-721 */
 const BALANCE_OF_SELECTOR = "70a08231";
+/** getAgentWallet(uint256 agentId) returns (address) */
+const GET_AGENT_WALLET_SELECTOR = "00339509";
+/** unsetAgentWallet(uint256 agentId) */
+const UNSET_AGENT_WALLET_SELECTOR = "3fddcf19";
 /** register(string agentURI) returns (uint256 agentId) */
 const REGISTER_SELECTOR = "f2c298be";
 /** setAgentURI(uint256 agentId, string newURI) */
@@ -26,6 +30,14 @@ export function encodeRegister(agentURI: string): string {
 export function encodeBalanceOf(address: string): string {
   if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new Error(`Not an EVM address: ${address}`);
   return "0x" + BALANCE_OF_SELECTOR + address.slice(2).toLowerCase().padStart(64, "0");
+}
+
+export function encodeGetAgentWallet(agentId: number): string {
+  return "0x" + GET_AGENT_WALLET_SELECTOR + word(agentId);
+}
+
+export function encodeUnsetAgentWallet(agentId: number): string {
+  return "0x" + UNSET_AGENT_WALLET_SELECTOR + word(agentId);
 }
 
 export function encodeSetAgentURI(agentId: number, agentURI: string): string {

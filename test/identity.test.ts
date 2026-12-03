@@ -72,6 +72,7 @@ describe("identity config", () => {
     ["ERC8004_AGENT_ID", "1e3"],
     ["HCS14_UAID", "did:hedera:mainnet:0.0.1"],
     ["HCS14_UAID", "uaid:aid:abc\r\nX-Evil: 1"],
+    ["PRICE_CHECK_USD", "0.0000019"],
     ["PREFLIGHT_SIGNING_PUBLIC_KEY", "not-hex"],
     ["PREFLIGHT_SIGNING_PUBLIC_KEY", "abc"],
     ["PREFLIGHT_SIGNING_PUBLIC_KEY", "ab".repeat(32)], // raw 32 bytes: could be a private key
