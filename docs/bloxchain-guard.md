@@ -5,8 +5,9 @@ treasury guard (R27, PAN-572) means **the agent can't drain its own treasury**:
 
 - **Vendor allowlist.** The agent can only pay listed vendors.
 - **Daily cap.** It can pay at most a set amount per UTC day.
-- **Timelock.** Every withdrawal, allowlist change and cap change waits out the owner's
-  timelock (one day by default).
+- **Owner only, behind a timelock.** Only the owner's offline key can withdraw or change the
+  allowlist or the cap. Its withdrawals and limit changes wait out the treasury's timelock
+  (one day by default).
 
 All three are enforced on-chain. The app-level hourly spend cap in the ledger (R25) sits in
 front of them and stays.
@@ -17,7 +18,8 @@ front of them and stays.
 | --- | --- | --- |
 | Treasury | A Bloxchain `BasicAccount`, cloned from Bloxchain's official factory | Owner (cold key), recovery key |
 | `AgentSpendGuard` | Our contract (`contracts/AgentSpendGuard.sol`): vendor allowlist and per-day cap | Only the treasury account |
-| Agent key | Hot key on the VPS. Holds one runtime role, `AGENT`, and the broadcaster role | Preflight |
+| Agent key | Hot key on the VPS. Holds one runtime role, `AGENT` | Preflight |
+| Broadcaster | Submits signed meta-transactions and pays their gas. Defaults to the agent key | Preflight |
 
 - **Agent payments.** The agent signs a Bloxchain meta-transaction for
   `AgentSpendGuard.pay(vendor)` and broadcasts it to the treasury's `requestAndApproveExecution`.
@@ -28,21 +30,31 @@ front of them and stays.
   - a plain transfer out;
   - `pay` aimed at any contract other than the guard;
   - `setDailyCap` or `setVendor`.
-- **The owner's only paths are timelocked.** A withdrawal or limit change goes through
+- **The owner's routine paths are timelocked.** A withdrawal or limit change goes through
   `executeWithTimeLock` and can only be approved once the period has passed.
+- **The timelock binds the agent, not the owner.** The owner's key can also sign a Bloxchain
+  config batch, which takes effect at once. So the owner key stays offline, in a separate
+  `.env.guard`. The service refuses to start if `GUARD_OWNER_PRIVATE_KEY` is in its env.
+- **The broadcaster can delay, never forge.** It submits what the agent and owner sign. If the
+  agent key is stolen and also broadcasts, the thief can hold back owner requests but can
+  still pay only listed vendors inside the cap. `GUARD_BROADCASTER_PRIVATE_KEY` splits the two.
 - **The books show it.** `GET /v1/ledger` has a `treasuryGuard` block, read live from the chain
   and cached for a minute. It holds the claim, the cap, today's spend, the remaining
   allowance, the timelock, the treasury balance and explorer links.
 
 ## Why Sepolia and not Hedera
 
-We tried Hedera testnet (chain 296) first, as Preflight's money lives there. Bloxchain's
-libraries deploy there: the relay simulates `EngineBlox` at about 5.95M gas. But creating an
-account (`cloneBlox`, which runs `initialize`) takes about 16.2M gas. Hedera caps a transaction
-at 15M: its relay answers `gas field must be less than or equal to 15000000`. Bloxchain also
-lists no official deployment on Hedera. So the treasury runs on Sepolia, where Bloxchain's
-official factory is already deployed. `AgentSpendGuard` itself is a small Cancun contract that
-deploys on Hedera as-is (about 520k gas).
+We tried Hedera testnet (chain 296) first, as Preflight's money lives there. Measured on
+Dec 3, 2026, with `@bloxchain/contracts` 2.0.0:
+
+- **The libraries fit.** `eth_estimateGas` on the testnet relay (`https://testnet.hashio.io/api`)
+  puts an `EngineBlox` deploy at 5,948,520 gas, and an `AgentSpendGuard` deploy at 522,594.
+- **The account does not.** Creating one (`cloneBlox`, which runs `initialize`) used 16.15M gas
+  on anvil. The relay refuses any gas limit over 15M, answering
+  `gas field must be less than or equal to 15000000`.
+- **No official deployment.** Bloxchain's `official-deployed-addresses.json` lists none on Hedera.
+
+So the treasury runs on Sepolia, where Bloxchain's official factory is already deployed.
 
 ## Run it
 
@@ -50,9 +62,9 @@ deploys on Hedera as-is (about 520k gas).
   1. Deploys Bloxchain and the guard.
   2. Pays a listed vendor.
   3. Shows an unlisted address and an over-cap payment refused on-chain.
-- **`pnpm guard deploy`** does the same on Sepolia through the official factory. It prints a
-  transaction link for each payment and refusal, then the four `GUARD_*` lines for the
-  service's env. It needs the deploy variables in `env.example`.
+- **`pnpm guard deploy`** does the same on Sepolia through the official factory. It prints the
+  treasury and guard addresses, then a transaction link for each payment and refusal. It reads
+  `.env.guard` only, with the deploy variables named in `env.example`.
 - **`pnpm exec vitest run test/bloxGuard.test.ts`** is the anvil test. It covers both
   refusals, a direct transfer, a cap change by the agent, a direct call to the guard, and a
   withdrawal blocked until the timelock passes.
@@ -97,8 +109,8 @@ The guard adds what Bloxchain doesn't have natively: a payee allowlist and a per
    Bloxchain record at all, which is how an out-of-gas config batch first looked like a
    success. Throwing on an empty receipt would catch that.
 5. **The SDK's default gas envelope (2M) is too small for multi-action config batches.** Our
-   guard batch needed about 2.8M and our role batch about 3.4M. A per-action estimate would
-   help.
+   guard batch (six actions) used about 2.8M gas and our role batch (eight actions) about
+   3.4M, measured as whole-transaction gas on anvil. A per-action estimate would help.
 6. **Grants were easy to get wrong.** Separating sign and execute grants per role, and
    needing a grant on `requestAndApproveExecution` itself, took reading the sanity scripts. A
    worked "agent wallet with one allowed call" example in the docs would save every agent
