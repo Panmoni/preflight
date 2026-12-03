@@ -6,7 +6,7 @@ import { HederaLangchainToolkit } from "@hashgraph/hedera-agent-kit-langchain";
 const toolkit = new HederaLangchainToolkit({ client, configuration: { plugins: [preflightAgentPlugin] } });
 ```
 
-Your agent now has `check_token`, `check_address` and `check_agent`, and each call pays Preflight from
+Your agent now has `check_token`, `check_address`, `check_agent` and `check_tx`, and each call pays Preflight from
 `client`'s account.
 
 Set `PREFLIGHT_URL` to Preflight's address first. Fund the paying testnet account from the
@@ -36,9 +36,16 @@ What sets it apart from other x402 "preflight" packages (`preflight-x402`, `@pay
 | `check_address` | A Hedera account ID or 0x EVM address | Rules on mirror-node data | Same rules, plus a summary of recent transactions |
 | `check_agent` | An ERC-8004 agent ID (Hedera testnet) or an HCS-14 UAID | The identity resolves and its registration file points back at it | Adds ERC-8004 reputation feedback and the USDC payments its wallet received |
 
-Prices are base prices. Preflight raises them in Lean mode (Standard +25%) and under heavy
-demand; `GET /v1/policy` shows the current ones. The default cap of $0.05 a check covers both
-at default settings.
+`check_tx` takes a frozen, unsigned transaction (the kit's `RETURN_BYTES` output, as hex or
+base64) and sells one tier, Deep (base $0.10): it decodes the transaction, compares it with
+the payer's history and says in plain language what it does. Preflight's verdict names the
+SHA-256 of the bytes it read; the tool compares that with the SHA-256 of the bytes you passed,
+and on a difference it returns `hash_mismatch` instead of a verdict. Sign only the bytes you
+checked, unchanged.
+
+Prices are base prices. Preflight raises them in Lean mode (Standard and Deep +25%) and under
+heavy demand; `GET /v1/policy` shows the current ones. The default caps, $0.05 a check and
+$0.20 a Deep check, cover both at default settings.
 
 ## Install
 
@@ -77,6 +84,7 @@ const toolkit = new HederaLangchainToolkit({
 | --- | --- | --- |
 | `baseUrl` | `PREFLIGHT_URL` | Preflight's origin. https, or http on localhost |
 | `maxPaymentUsd` | `0.05` | Refuse any check priced above this |
+| `maxDeepPaymentUsd` | `0.20` | Refuse a Deep transaction check (`check_tx`) priced above this |
 | `signer` | the client's operator | An x402 `ClientHederaSigner`, for a client with no operator key (for example in `RETURN_BYTES` mode) |
 
 Each tool returns `{ raw, humanMessage }`, as the kit's own tools do. `raw` holds the signed
@@ -100,6 +108,7 @@ if (result.verdict === "block") throw new Error(result.reasons.join(" "));
 
 await preflight.checkAddress({ address: "0.0.1234", tier: "standard" });
 await preflight.checkAgent({ agentId: 12 }); // or { uaid: "uaid:aid:..." }
+await preflight.checkTx({ transaction: frozenTx.toBytes() }); // or hex or base64
 ```
 
 `createPreflight` needs only `preflight-agent`; the kit, `@hiero-ledger/sdk` and `zod` are
@@ -109,7 +118,10 @@ optional peers. A failed check throws `PreflightError` with Preflight's `status`
 ## Money safety
 
 - **Capped per check.** The client signs a payment only in USDC on your network, and only up to
-  `maxPaymentUsd`. A higher price is refused before anything is signed.
+  `maxPaymentUsd` (`maxDeepPaymentUsd` for a Deep check). A higher price is refused before
+  anything is signed.
+- **A transaction verdict covers your bytes.** `check_tx` sends the bytes as hex, so Preflight
+  reads exactly what was hashed, and refuses a verdict whose `transaction.bytesSha256` differs.
 - **You never pay the network fee.** Terms that put the paying account in the transaction ID's
   fee-payer slot, in any spelling, are refused, since anyone holding such a transfer could
   submit it. The paying account must be a plain ID like `0.0.1234`, not an EVM address or
