@@ -138,6 +138,34 @@ card's `payTo` is the only payee. Set the printed `ERC8004_AGENT_ID` and `HCS14_
 
 Deploying to the VPS with Kamal: [docs/deploy.md](docs/deploy.md).
 
+### ENS: `preflight.eth`
+
+Preflight's ENS name is **`preflight.eth`** on Sepolia (ENSv2). Its text records point at the
+service, so an agent that knows only the name can find the card, the price and the on-chain
+identity:
+
+| Record | Value |
+| --- | --- |
+| `url` | the public origin |
+| `agent-card` | `/.well-known/agent-card.json` |
+| `x402` | the paid check endpoint, `/v1/check/token` |
+| `agent-registration[<ERC-7930 registry>][<agentId>]` | `1`: the ENSIP-25 link to the ERC-8004 entry on Hedera testnet |
+
+```sh
+pnpm ens:records           # prints the records to set on ENS_NAME, built from the agent card
+pnpm ens:records --check   # reads each record back on Sepolia and fails on any difference
+```
+
+The name is registered and its records set in the [ENS app](https://sepolia.app.ens.domains)
+with the owner's own wallet; the script holds no key. With `ENS_NAME` set, the agent card lists
+the name as an `ENS` service and every response carries `X-Agent-ENS`.
+
+ENS is also evidence for the address check. With `ENS_RPC_URL` set, `lookupPrimaryName`
+(`src/ens.ts`) asks the ENS Universal Resolver for the counterparty's primary name, and the
+resolver checks that the name resolves back to the same address. `ensEvidence` turns the answer
+into verdict reasons: a verified name is cited with a link. No name, a failed lookup, or
+a reverse record that claims a name it doesn't own is neutral, never a flag by itself.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
