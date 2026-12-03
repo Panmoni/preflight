@@ -1,4 +1,5 @@
-// Entry point: load config, open the database, start the balance alert and the HTTP server.
+// Entry point: load config, open the database, start the balance alert, the HCS worker and
+// the HTTP server.
 
 import { HTTPFacilitatorClient } from "@x402/core/server";
 import { createApp, createDefaultPolicy } from "./app.js";
@@ -7,6 +8,8 @@ import { createAddressCheck, pastVerdictsFromDb } from "./checks/address.js";
 import { createTokenCheck } from "./checks/token.js";
 import { loadConfig } from "./config.js";
 import { openDb } from "./db.js";
+import { createHcsWorker } from "./hcs.js";
+import { createHieroPublisher } from "./hcsHiero.js";
 import { accrueHosting } from "./hosting.js";
 import { anthropicWriter, capWriter, deepInfraWriter, type LlmUsage, type ReasonWriter, type WriteOutcome } from "./llm.js";
 import { createMirrorNode } from "./mirrorNode.js";
@@ -87,6 +90,12 @@ const evaluatePolicy = () =>
 void evaluatePolicy();
 setInterval(evaluatePolicy, 60_000).unref();
 
+// Ledger rows and receipt roots go to the public HCS topic through the outbox.
+// With no topic configured yet they queue, and post once one is.
+if (!config.hcs) log("warn", { event: "hcs_disabled", reason: "HCS_TOPIC_ID is not set" });
+const hcsWorker = createHcsWorker(db, config.hcs ? createHieroPublisher(config.network, config.hcs) : null);
+hcsWorker.start();
+
 const server = createApp({ config, db, facilitators, tokenCheck, addressCheck, signer, policy, spendCap }).listen(config.port, () => {
   console.log(`preflight listening on :${config.port} (${config.network}, pay to ${config.payTo}, signing key ${signer.publicKey})`);
 });
@@ -96,6 +105,7 @@ const server = createApp({ config, db, facilitators, tokenCheck, addressCheck, s
 function shutdown(signal: string) {
   console.log(`preflight stopping on ${signal}`);
   monitor.stop();
+  hcsWorker.stop();
   server.close((err) => {
     if (err) console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "shutdown_close_failed", error: String(err) }));
     db.close();

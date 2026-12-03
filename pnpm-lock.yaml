@@ -11,6 +11,9 @@ importers:
       '@anthropic-ai/sdk':
         specifier: 1.16.0
         version: 1.16.0(zod@4.6.7)
+      '@hiero-ledger/sdk':
+        specifier: 2.90.1
+        version: 2.90.1
       '@x402/core':
         specifier: 2.33.0
         version: 2.33.0
