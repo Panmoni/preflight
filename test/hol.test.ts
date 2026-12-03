@@ -51,7 +51,7 @@ function broker(routes: Record<string, [number, unknown][]>) {
 const inFive = () => new Date(Date.now() + 5 * 60_000).toISOString();
 const challenge = (account = "0.0.5005", network = "testnet", expires = inFive()) => ({
   challengeId: "c-1",
-  message: `Registry Broker Ledger Authorization\nAccount: ${account}\nNetwork: hedera:${network}\nSecret: 533e40195e7ec6dfb4f09220b6d9ab7471a4854ce07533f4\nExpires: ${expires}`,
+  message: `Registry Broker Ledger Authorization\nAccount: ${account}\nNetwork: hedera:${network}\nSecret: ${"ab".repeat(24)}\nExpires: ${expires}`,
   expiresAt: expires,
 });
 const account = {
@@ -142,7 +142,7 @@ describe("holLogin", () => {
       { challengeId: "c", message: "transfer 100 HBAR" },
       { challengeId: "c", message: good + "\nAccount: 0.0.9" },
       { challengeId: "c", message: "prefix\n" + good },
-      { challengeId: "c", message: good.replace("Secret: 533e", "Secret: zz3e") },
+      { challengeId: "c", message: good.replace("Secret: abab", "Secret: zzab") },
     ];
     for (const c of bad) {
       const { opts } = broker({ "/auth/ledger/challenge": [[200, c]] });
