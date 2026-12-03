@@ -13,7 +13,7 @@
 import { AccountId, createHederaClient, TokenAssociateTransaction, TokenId } from "@x402/hedera";
 import { USDC } from "../src/buyer.js";
 import type { HederaNetwork } from "../src/config.js";
-import { parsePrivateKey } from "../src/hederaKey.js";
+import { assertHcsKeysNotPayingKey, parsePrivateKey } from "../src/hederaKey.js";
 import { DEFAULT_MIRROR_URLS } from "../src/mirrorNode.js";
 
 const TIMEOUT_MS = 15_000;
@@ -64,6 +64,11 @@ if (!send) {
 const keyText = process.env.PREFLIGHT_PRIVATE_KEY?.trim();
 if (!keyText) fail("--send needs PREFLIGHT_PRIVATE_KEY, the agent account's key (see env.example).");
 const key = parsePrivateKey("PREFLIGHT_PRIVATE_KEY", keyText);
+try {
+  assertHcsKeysNotPayingKey(key);
+} catch (err) {
+  fail(`${message(err)}. Nothing was sent.`);
+}
 const client = createHederaClient(net);
 client.setOperator(AccountId.fromString(account), key);
 let txId: string | null = null;

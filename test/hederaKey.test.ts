@@ -1,6 +1,6 @@
 import { PrivateKey } from "@x402/hedera";
 import { describe, expect, it } from "vitest";
-import { parsePrivateKey } from "../src/hederaKey.js";
+import { assertHcsKeysNotPayingKey, parsePrivateKey } from "../src/hederaKey.js";
 
 describe("parsePrivateKey", () => {
   const key = PrivateKey.generateECDSA();
@@ -23,5 +23,37 @@ describe("parsePrivateKey", () => {
     } catch (err) {
       expect(String(err)).not.toContain("not-a-key-secret");
     }
+  });
+});
+
+describe("assertHcsKeysNotPayingKey", () => {
+  const paying = PrivateKey.generateED25519();
+
+  it("refuses an HCS key that is the paying key, in any form, without echoing it", () => {
+    const der = paying.toStringDer();
+    // The same seed as raw hex parses as ECDSA, with a different public key; it is still the paying secret.
+    const rawSeed = paying.toStringRaw();
+    for (const env of [
+      { HCS_OPERATOR_KEY: der },
+      { HCS_OPERATOR_KEY: rawSeed },
+      { HCS_OPERATOR_KEY: PrivateKey.generateECDSA().toStringDer(), HCS_SUBMIT_KEY: `0x${rawSeed.toUpperCase()}` },
+    ]) {
+      const name = env.HCS_SUBMIT_KEY ? "HCS_SUBMIT_KEY" : "HCS_OPERATOR_KEY";
+      let message = "";
+      try {
+        assertHcsKeysNotPayingKey(paying, env);
+      } catch (err) {
+        message = String(err);
+      }
+      expect(message).toContain(`${name} is the paying key (PREFLIGHT_PRIVATE_KEY)`);
+      expect(message).not.toContain(der);
+      expect(message.toLowerCase()).not.toContain(rawSeed);
+    }
+  });
+
+  it("passes distinct HCS keys, and no HCS keys at all", () => {
+    const env = { HCS_OPERATOR_KEY: PrivateKey.generateECDSA().toStringDer(), HCS_SUBMIT_KEY: PrivateKey.generateED25519().toStringDer() };
+    expect(() => assertHcsKeysNotPayingKey(paying, env)).not.toThrow();
+    expect(() => assertHcsKeysNotPayingKey(paying, { HCS_OPERATOR_KEY: " ", HCS_SUBMIT_KEY: "" })).not.toThrow();
   });
 });

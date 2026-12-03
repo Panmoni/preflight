@@ -13,7 +13,7 @@ import type { PrivateKey } from "@x402/hedera";
 import { createAgentPaymentClient, createBuyer, PurchaseError } from "../src/buyer.js";
 import { type Config, loadConfig } from "../src/config.js";
 import { assertDbNetwork, openDb } from "../src/db.js";
-import { parsePrivateKey } from "../src/hederaKey.js";
+import { assertHcsKeysNotPayingKey, parsePrivateKey } from "../src/hederaKey.js";
 import { DATA_PRODUCTS } from "../src/sellers.js";
 import { createSpendCap } from "../src/spendCap.js";
 
@@ -28,7 +28,9 @@ function setup(): { config: Config; key: PrivateKey } {
   const config = loadConfig();
   const keyText = process.env.PREFLIGHT_PRIVATE_KEY;
   if (!keyText) throw new Error("Set PREFLIGHT_PRIVATE_KEY to the agent account's key (see env.example).");
-  return { config, key: parsePrivateKey("PREFLIGHT_PRIVATE_KEY", keyText) };
+  const key = parsePrivateKey("PREFLIGHT_PRIVATE_KEY", keyText);
+  assertHcsKeysNotPayingKey(key);
+  return { config, key };
 }
 
 let config: Config;
