@@ -27,11 +27,11 @@
 // own errors: after verify fails closed (abort), the others log at error level.
 // Every transition is one transaction: the status UPDATE plus a payment_events row.
 
-import { createHash } from "node:crypto";
 import type { SQLInputValue } from "node:sqlite";
 import type { x402ResourceServer } from "@x402/core/server";
 import type { SettleResponse } from "@x402/core/types";
 import { inspectHederaTransaction, isCryptoTransferPayload } from "@x402/hedera";
+import { canonicalHash } from "./canonical.js";
 import type { Db } from "./db.js";
 import type { RateLimiter } from "./rateLimit.js";
 
@@ -63,21 +63,6 @@ export interface SettledPayment {
 }
 
 type WithPayload = { readonly payload: Readonly<Record<string, unknown>> };
-
-function sortKeys(v: unknown): unknown {
-  if (Array.isArray(v)) return v.map(sortKeys);
-  if (v !== null && typeof v === "object") {
-    return Object.fromEntries(
-      Object.keys(v)
-        .sort()
-        .map((k) => [k, sortKeys((v as Record<string, unknown>)[k])]),
-    );
-  }
-  return v;
-}
-
-const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-const canonicalHash = (v: unknown) => sha256(JSON.stringify(sortKeys(v)));
 
 /**
  * The payment's unique ID: its Hedera transaction ID for a crypto-transfer payment,
