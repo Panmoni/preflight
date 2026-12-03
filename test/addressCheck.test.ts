@@ -89,6 +89,12 @@ describe("address check", () => {
     expect(labels.asked).toEqual([["0.0.7001", EVM, "0x0000000000000000000000000000000000001b59"]]);
     expect(r).toMatchObject({ verdict: "block", labelSetVersion: "v1" });
     expect(r.evidence).toContain("https://ofac.example/sdn");
+    expect(r.labels).toEqual([{ label: "sanctioned", category: null, tier: 1, source: "OFAC SDN", sourceUrl: "https://ofac.example/sdn", version: "v1" }]);
+  });
+
+  it("lists no label flags when no label set is loaded", async () => {
+    const r = result(await check(reading)({ address: "0.0.7001", tier: "quick" }));
+    expect(r.labels).toEqual([]);
   });
 
   it("checks labels on an EVM address with no account and blocks a sanctioned one", async () => {

@@ -29,12 +29,15 @@ export const ACCOUNT_ID = /^0\.0\.(0|[1-9]\d{0,18})$/;
 export const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 export const isAddress = (v: unknown): v is string => typeof v === "string" && (ACCOUNT_ID.test(v) || EVM_ADDRESS.test(v));
 
-/** A frozen, versioned label set. PAN-551 builds it; until then the check runs with none. */
+/** A frozen, versioned label set (src/labels/set.ts). With none loaded, the check says no lists were checked. */
 export interface LabelSet {
   version: string;
   /** Every entry for any of the keys: the account ID and each lower-case 0x form (alias, long-zero, as asked). */
   lookup(keys: string[]): LabelHit[];
 }
+
+/** A label-set hit as the answer states it. */
+export type LabelFlag = LabelHit & { version: string };
 
 /** Settled past Preflight verdicts on an account, newest first. */
 export type PastVerdicts = (accountId: string) => PastVerdict[];
@@ -59,6 +62,8 @@ export interface AddressCheckResult {
   findings: Array<{ code: string; severity: Severity }>;
   /** HashScan, mirror-node and label-source links to the data the rules read. */
   evidence: string[];
+  /** Every label-set entry that matched, each with its tier, label, source and the set version. */
+  labels: LabelFlag[];
   /** "not_used" on Quick; the model that wrote the reasons; or "unavailable" when it failed. */
   llm: string;
   /** "none" when no label set is loaded. */
@@ -176,6 +181,7 @@ export function createAddressCheck(deps: AddressCheckDeps): AddressCheck {
     }
 
     const labelSources = (labels ?? []).flatMap((h) => (h.sourceUrl ? [h.sourceUrl] : []));
+    const labelSetVersion = deps.labels?.version ?? "none";
     return {
       kind: "result",
       result: {
@@ -190,8 +196,9 @@ export function createAddressCheck(deps: AddressCheckDeps): AddressCheck {
         reasons,
         findings: rules.findings.map((f) => ({ code: f.code, severity: f.severity })),
         evidence: [...(account.id ? [hashscanAccount(deps.network, account.id)] : []), ...(reading?.sources ?? []), ...new Set(labelSources)],
+        labels: (labels ?? []).map((h) => ({ ...h, version: labelSetVersion })),
         llm,
-        labelSetVersion: deps.labels?.version ?? "none",
+        labelSetVersion,
         checkedAt: new Date(now()).toISOString(),
       },
     };
