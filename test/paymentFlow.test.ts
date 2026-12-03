@@ -615,8 +615,8 @@ describe("reconciling unsure settle outcomes", () => {
     expect(row().settle_tx).toBe(id);
     expect(lastEvent()).toMatchObject({ from_status: "settle_failed", to_status: "settled", reason: "reconciled_settled" });
     expect(JSON.parse(lastEvent().detail_json!)).toMatchObject({ transaction: id, consensusTimestamp: "1700000003.000000001" });
-    expect(db.prepare("SELECT kind, tx_id, amount_atomic FROM ledger").all()).toEqual([
-      { kind: "revenue_external", tx_id: id, amount_atomic: "5000" },
+    expect(db.prepare("SELECT kind, tx_id, amount_atomic, evidence_json FROM ledger").all()).toEqual([
+      { kind: "revenue_external", tx_id: id, amount_atomic: "5000", evidence_json: JSON.stringify({ paymentId: id, network: "hedera:testnet", reconciled: true }) },
     ]);
 
     const replay = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN);
@@ -635,9 +635,35 @@ describe("reconciling unsure settle outcomes", () => {
     expect(db.prepare("SELECT COUNT(*) AS n FROM ledger").get()).toEqual({ n: 0 });
   });
 
+  it("books a payment funded from several accounts when the full price reached payTo", async () => {
+    const { id } = await settleFailedPayment();
+    const p = row();
+    reader.outcomes.set(id, {
+      kind: "landed",
+      consensusTimestamp: "1700000003.000000001",
+      source: "m",
+      transfers: [
+        { asset: p.asset!, account: "0.0.8001", amount: -3000n },
+        { asset: p.asset!, account: "0.0.8009", amount: -2000n },
+        { asset: p.asset!, account: PAY_TO, amount: 5000n },
+      ],
+    });
+    make(reader);
+    await vi.waitFor(() => expect(row().status).toBe("settled"));
+    expect(JSON.parse(lastEvent().detail_json!)).toMatchObject({ toPayTo: "5000", fromPayer: "-3000" });
+  });
+
   it("releases a payment whose transaction failed at consensus, with the evidence", async () => {
     const { id } = await settleFailedPayment();
     reader.outcomes.set(id, { kind: "failed", result: "INSUFFICIENT_TOKEN_BALANCE", consensusTimestamp: "1700000003.0", source: "m" });
+    // Not before the valid window and its margin have passed: some failures leave the ID usable.
+    const validStart = Number(/@(\d+)\./.exec(id)![1]);
+    reader.latest = validStart + 240;
+    make(reader);
+    await vi.waitFor(() => expect(reader.reads).toEqual([id]));
+    await new Promise((r) => setImmediate(r));
+    expect(row().status).toBe("settle_failed");
+    reader.latest = validStart + 241;
     make(reader);
     await vi.waitFor(() => expect(row().status).toBe("released"));
     expect(lastEvent()).toMatchObject({ from_status: "settle_failed", to_status: "released", reason: "reconciled_failed" });
@@ -645,16 +671,16 @@ describe("reconciling unsure settle outcomes", () => {
     expect(db.prepare("SELECT COUNT(*) AS n FROM ledger").get()).toEqual({ n: 0 });
   });
 
-  it("waits on a missing transaction until the mirror node is past its expiry, then releases it", async () => {
+  it("waits on a missing transaction until the mirror node is past its expiry and margin, then releases it", async () => {
     const { id } = await settleFailedPayment();
     const validStart = Number(/@(\d+)\./.exec(id)![1]);
-    reader.latest = validStart + 180;
+    reader.latest = validStart + 240;
     make(reader);
     await vi.waitFor(() => expect(reader.latestReads).toBe(1));
     await new Promise((r) => setImmediate(r));
     expect(row().status).toBe("settle_failed");
 
-    reader.latest = validStart + 181;
+    reader.latest = validStart + 241;
     make(reader);
     await vi.waitFor(() => expect(row().status).toBe("released"));
     expect(JSON.parse(lastEvent().detail_json!)).toMatchObject({ result: "not_found_after_expiry", validUntil: validStart + 180 });
@@ -670,7 +696,7 @@ describe("reconciling unsure settle outcomes", () => {
     insert.run("0.0.8001@1700000000.3", "worked", '{"checkId":"young"}', "-10 seconds");
     const p = { asset: "0.0.429274", amount_atomic: "5000" };
     reader.outcomes.set("0.0.8001@1700000000.1", paid(p));
-    reader.latest = 1700000000 + 181;
+    reader.latest = 1700000000 + 241;
     make(reader);
     const status = (id: string) => (db.prepare("SELECT status FROM consumed_payments WHERE payment_id = ?").get(id) as { status: string }).status;
     await vi.waitFor(() => expect(status("0.0.8001@1700000000.2")).toBe("released"));
@@ -706,6 +732,7 @@ describe("reconciling unsure settle outcomes", () => {
     db.prepare("UPDATE consumed_payments SET settle_tx = '0.0.8001@1600000000.1'").run();
     reader.outcomes.set("0.0.8001@1600000000.1", paid(row()));
     reader.outcomes.set(id, { kind: "failed", result: "INSUFFICIENT_TOKEN_BALANCE", consensusTimestamp: "1.0", source: "m" });
+    reader.latest = 1e12;
     make(reader);
     await vi.waitFor(() => expect(row().status).toBe("released"));
     expect(reader.reads).toEqual([id]);
@@ -732,6 +759,33 @@ describe("reconciling unsure settle outcomes", () => {
     await vi.waitFor(() => expect(errors.some((l) => JSON.parse(l).event === "payment_transition_refused")).toBe(true));
     expect(row().status).toBe("settle_failed");
     expect(db.prepare("SELECT COUNT(*) AS n FROM ledger").get()).toEqual({ n: 0 });
+  });
+
+  it("leaves a payment from another network alone", async () => {
+    const { id } = await settleFailedPayment();
+    db.prepare("UPDATE consumed_payments SET network = 'hedera:mainnet'").run();
+    reader.latest = 1e12;
+    make(reader);
+    await vi.waitFor(() => expect(errors.some((l) => JSON.parse(l).event === "payment_reconcile_skipped")).toBe(true));
+    expect(row().status).toBe("settle_failed");
+    expect(reader.reads).not.toContain(id);
+  });
+
+  it("stops the sweep, once, when the mirror node cannot give its latest consensus time", async () => {
+    await settleFailedPayment();
+    const down: TxReader = {
+      latestConsensusSeconds: async () => {
+        throw new Error("fetch failed", { cause: new Error("getaddrinfo ENOTFOUND mirror.fake") });
+      },
+      readTransaction: async () => {
+        throw new Error("not reached");
+      },
+    };
+    make(down);
+    await vi.waitFor(() => expect(errors.some((l) => JSON.parse(l).event === "payment_reconcile_sweep_aborted")).toBe(true));
+    const aborted = errors.map((l) => JSON.parse(l)).filter((e) => e.event === "payment_reconcile_sweep_aborted");
+    expect(aborted).toEqual([expect.objectContaining({ stage: "latest_consensus", cause: "Error: getaddrinfo ENOTFOUND mirror.fake" })]);
+    expect(row().status).toBe("settle_failed");
   });
 
   it("logs one JSON line per row it changes", async () => {

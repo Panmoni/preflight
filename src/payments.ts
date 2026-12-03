@@ -37,7 +37,7 @@ import type { SettleResponse } from "@x402/core/types";
 import { inspectHederaTransaction, isCryptoTransferPayload } from "@x402/hedera";
 import { canonicalHash } from "./canonical.js";
 import type { Db } from "./db.js";
-import type { Transfer, TxReader } from "./mirrorNode.js";
+import type { Transfer, TxOutcome, TxReader } from "./mirrorNode.js";
 import type { RateLimiter } from "./rateLimit.js";
 
 type Status = "claimed" | "worked" | "settled" | "settle_failed" | "released";
@@ -81,6 +81,11 @@ export const X402_TIMEOUT_SECONDS = 300;
  * properties"). A payer that set a shorter window only makes the sweep wait longer.
  */
 const HEDERA_MAX_VALID_SECONDS = 180;
+/**
+ * Extra wait past that window before a missing or failed transaction is final. The latest
+ * time and the lookup are two reads, possibly from two mirror backends behind one load balancer.
+ */
+const RELEASE_MARGIN_SECONDS = 60;
 
 /** The valid-start second inside an SDK-form transaction ID, or null for any other ID. */
 function validStartOf(txId: string): number | null {
@@ -120,6 +125,9 @@ function requestHashOf(transportContext: unknown): { route: string; hash: string
   return { route, hash: canonicalHash({ route, body: req?.adapter?.getBody?.() ?? null }) };
 }
 
+/** A fetch failure's real reason (DNS, TLS, a refused redirect) sits in its cause. */
+const causeOf = (err: unknown): string | undefined => (err instanceof Error && err.cause !== undefined ? String(err.cause) : undefined);
+
 function log(level: "info" | "error", fields: Record<string, unknown>): void {
   const line = JSON.stringify({ at: new Date().toISOString(), level, ...fields });
   if (level === "error") console.error(line);
@@ -137,7 +145,7 @@ export interface PaymentStore {
    * Check every unsure payment against the chain and settle or release it. Returns how
    * many rows it changed. A sweep that starts while another runs does nothing.
    */
-  reconcile(reader: TxReader, payTo: string): Promise<number>;
+  reconcile(reader: TxReader, payTo: string, network: string): Promise<number>;
 }
 
 /**
@@ -409,7 +417,7 @@ export function registerPaymentHooks(
   // landed), and claims that outlived every request that could still settle them. Age
   // counts from the last change, so a released payment reclaimed by a retry is fresh again.
   const unsure = db.prepare(
-    `SELECT payment_id FROM consumed_payments
+    `SELECT payment_id, updated_at FROM consumed_payments
      WHERE status = 'settle_failed'
         OR (status IN ('claimed', 'worked') AND updated_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${X402_TIMEOUT_SECONDS} seconds'))
      ORDER BY updated_at`,
@@ -450,18 +458,34 @@ export function registerPaymentHooks(
     unbookedCount() {
       return (countUnbooked.get() as { n: number }).n;
     },
-    async reconcile(reader, payTo) {
+    async reconcile(reader, payTo, network) {
       if (sweeping) return 0;
       sweeping = true;
       let changed = 0;
-      // The mirror node's newest consensus second, read once per sweep BEFORE any transaction
-      // lookup: a transaction missing from a later lookup was then missing at this time too.
-      let latest: number | undefined;
       try {
-        for (const { payment_id: id } of unsure.all() as { payment_id: string }[]) {
+        const picked = unsure.all() as { payment_id: string; updated_at: string }[];
+        if (picked.length === 0) return 0;
+        // The mirror node's newest consensus second, read once per sweep BEFORE any transaction
+        // lookup: a transaction missing from a later lookup was then missing at this time too.
+        let latest: number;
+        try {
+          latest = await reader.latestConsensusSeconds();
+        } catch (err) {
+          log("error", { event: "payment_reconcile_sweep_aborted", stage: "latest_consensus", unsure: picked.length, error: String(err), cause: causeOf(err) });
+          return 0;
+        }
+        for (const { payment_id: id, updated_at: pickedAt } of picked) {
+          let outcome: TxOutcome | undefined;
           try {
             const row = get(id);
-            if (!row) continue;
+            // Changed since it was picked (settled, released or reclaimed): no longer this sweep's.
+            if (!row || row.updated_at !== pickedAt) continue;
+            // This mirror node answers for one network only: a row from another one would read
+            // as missing and be released as failed.
+            if (row.network !== network) {
+              log("error", { event: "payment_reconcile_skipped", paymentId: id, reason: "other_network", rowNetwork: row.network, network });
+              continue;
+            }
             // The payment ID is the payer's own signed transaction, and the facilitator submits
             // it unchanged (@x402/hedera createHederaSignAndSubmitTransaction co-signs and
             // executes those bytes). Look that up, never a transaction the facilitator named:
@@ -470,16 +494,17 @@ export function registerPaymentHooks(
             const txId = id;
             const validStart = validStartOf(txId);
             if (validStart === null) continue;
-            latest ??= await reader.latestConsensusSeconds();
-            const outcome = await reader.readTransaction(txId);
+            outcome = await reader.readTransaction(txId);
             const reported = row.settle_tx && row.settle_tx !== txId ? { facilitatorReported: row.settle_tx } : {};
 
             if (outcome.kind === "landed") {
               const amount = BigInt(row.amount_atomic);
               const toPayTo = netOf(outcome.transfers, row.asset, payTo);
               const fromPayer = netOf(outcome.transfers, row.asset, row.payer);
-              // At least the price reached payTo, out of the payer's account.
-              if (toPayTo < amount || fromPayer > -amount) {
+              // At least the price reached payTo, and the payer paid into it. The facilitator
+              // accepts several funding accounts and names only the first as payer, so the
+              // payer's own debit may be less than the price.
+              if (toPayTo < amount || fromPayer >= 0n) {
                 // A transaction ID is not proof of payment: only the agreed transfer is.
                 log("error", {
                   event: "payment_reconcile_mismatch",
@@ -516,19 +541,27 @@ export function registerPaymentHooks(
               continue;
             }
 
+            // Missing or failed is only final once the mirror node held consensus past the last
+            // moment the network would still accept the transaction: some failures (a bad
+            // signature at a node) do not use up the transaction ID.
+            const expiry = validStart + HEDERA_MAX_VALID_SECONDS;
+            if (latest <= expiry + RELEASE_MARGIN_SECONDS) continue;
             let evidence: Record<string, unknown>;
             if (outcome.kind === "failed") {
               evidence = { transaction: txId, result: outcome.result, consensusTimestamp: outcome.consensusTimestamp, mirror: outcome.source, ...reported };
             } else {
-              // Missing is only final once the mirror node held consensus past the last
-              // moment the network would still accept the transaction.
-              const expiry = validStart + HEDERA_MAX_VALID_SECONDS;
-              if (latest <= expiry) continue;
               evidence = { transaction: txId, result: "not_found_after_expiry", validUntil: expiry, mirrorLatest: latest, mirror: outcome.source, ...reported };
             }
             if (transition(id, [row.status], "released", "reconciled_failed", {}, evidence, () => {}, row.updated_at)) changed++;
           } catch (err) {
-            log("error", { event: "payment_reconcile_failed", paymentId: id, error: String(err) });
+            // A landed outcome here means the money moved but the row was not recorded.
+            log("error", {
+              event: outcome?.kind === "landed" ? "payment_reconcile_landed_unrecorded" : "payment_reconcile_failed",
+              paymentId: id,
+              outcome: outcome?.kind ?? null,
+              error: String(err),
+              cause: causeOf(err),
+            });
           }
         }
       } finally {

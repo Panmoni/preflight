@@ -115,7 +115,8 @@ export function createApp(deps: AppDeps): Express {
       usdMicro: usdcMicro(p),
       purpose: `x402 payment for ${p.route}`,
       txId: p.settleTx,
-      evidence: { paymentId: p.paymentId, network: p.network },
+      // Booked from a mirror-node read, after the request that paid had ended.
+      evidence: { paymentId: p.paymentId, network: p.network, ...(p.reconciled ? { reconciled: true } : {}) },
       dedupeKey: `payment:${p.paymentId}`,
     });
   };
@@ -129,7 +130,7 @@ export function createApp(deps: AppDeps): Express {
   const reader = deps.txReader;
   if (reader) {
     const reconcile = () =>
-      payments.reconcile(reader, config.payTo).catch((err: unknown) => {
+      payments.reconcile(reader, config.payTo, config.network).catch((err: unknown) => {
         console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "payment_reconcile_sweep_failed", error: String(err) }));
       });
     void reconcile();
