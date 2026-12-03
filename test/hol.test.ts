@@ -3,7 +3,19 @@
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.js";
 import { buildAgentCard } from "../src/identity.js";
-import { holFindListing, holListingUrl, holLogin, holQuote, holRegister, holRegistration, HOL_REGISTRY } from "../src/hol.js";
+import { PrivateKey } from "@x402/hedera";
+import {
+  HolOutcomeUnknown,
+  holFindListing,
+  holListingUrl,
+  holLogin,
+  holQuote,
+  holRegister,
+  holRegistration,
+  HOL_REGISTRY,
+  isLoginChallenge,
+  sameUrl,
+} from "../src/hol.js";
 
 const BASE = "https://preflight.example";
 const CARD_URL = BASE + "/.well-known/agent-card.json";
@@ -38,7 +50,7 @@ function broker(routes: Record<string, [number, unknown][]>) {
 
 const challenge = (account = "0.0.5005", network = "testnet") => ({
   challengeId: "c-1",
-  message: `Registry Broker Ledger Authorization\nAccount: ${account}\nNetwork: hedera:${network}\nSecret: abc\nExpires: 2026-12-03T19:17:48.032Z`,
+  message: `Registry Broker Ledger Authorization\nAccount: ${account}\nNetwork: hedera:${network}\nSecret: 533e40195e7ec6dfb4f09220b6d9ab7471a4854ce07533f4\nExpires: 2026-12-03T19:17:48.032Z`,
   expiresAt: "2026-12-03T19:17:48.032Z",
 });
 const account = {
@@ -76,9 +88,27 @@ describe("holRegistration", () => {
     expect(() => holRegistration(card, "http://preflight.example/x")).toThrow(/https/);
     expect(() => holRegistration(null, CARD_URL)).toThrow(/JSON object/);
   });
+
+  it("refuses endpoints off the card's origin", () => {
+    expect(() => holRegistration(card, "https://other.example/.well-known/agent-card.json")).toThrow(/is not on https:\/\/other\.example/);
+  });
 });
 
 describe("holLogin", () => {
+  it("signs with a real key that never leaves the process", async () => {
+    const key = PrivateKey.generateECDSA();
+    const { calls, opts } = broker({
+      "/auth/ledger/challenge": [[200, challenge()]],
+      "/auth/ledger/verify": [[200, { key: "k-1" }]],
+    });
+    await holLogin({ ...account, publicKey: key.publicKey.toString(), sign: (m) => key.sign(m) }, opts);
+    const sent = JSON.stringify(calls).toLowerCase();
+    expect(sent).not.toContain(key.toStringRaw().toLowerCase());
+    expect(sent).not.toContain(key.toStringDer().toLowerCase());
+    const body = calls[1]!.body as { signature: string; publicKey: string };
+    expect(key.publicKey.verify(new TextEncoder().encode(challenge().message), Buffer.from(body.signature, "base64"))).toBe(true);
+  });
+
   it("signs the challenge locally and returns the broker's API key", async () => {
     const { calls, opts } = broker({
       "/auth/ledger/challenge": [[200, challenge()]],
@@ -101,16 +131,35 @@ describe("holLogin", () => {
   it("refuses to sign a challenge for another account or network", async () => {
     let signed = false;
     const signer = { ...account, sign: (m: Uint8Array) => ((signed = true), m) };
-    for (const c of [challenge("0.0.9"), challenge("0.0.5005", "mainnet"), { challengeId: "c", message: "transfer 100 HBAR" }]) {
+    const good = challenge().message;
+    const bad = [
+      challenge("0.0.9"),
+      challenge("0.0.5005", "mainnet"),
+      { challengeId: "c", message: "transfer 100 HBAR" },
+      { challengeId: "c", message: good + "\nAccount: 0.0.9" },
+      { challengeId: "c", message: "prefix\n" + good },
+      { challengeId: "c", message: good.replace("Secret: 533e", "Secret: zz3e") },
+    ];
+    for (const c of bad) {
       const { opts } = broker({ "/auth/ledger/challenge": [[200, c]] });
       await expect(holLogin(signer, opts)).rejects.toThrow(/refusing to sign/);
     }
     expect(signed).toBe(false);
   });
 
-  it("reports a broker error with its status", async () => {
-    const { opts } = broker({ "/auth/ledger/challenge": [[400, { error: "bad account" }]] });
-    await expect(holLogin(account, opts)).rejects.toThrow(/returned 400: .*bad account/);
+  it("reports a broker error without printing a login body", async () => {
+    const { opts } = broker({
+      "/auth/ledger/challenge": [[200, challenge()]],
+      "/auth/ledger/verify": [[500, { key: "leaked-api-key" }]],
+    });
+    const err = await holLogin(account, opts).catch((e: Error) => e);
+    expect(String(err)).toMatch(/returned 500: \(body withheld\)/);
+    expect(String(err)).not.toContain("leaked-api-key");
+  });
+
+  it("accepts exactly the broker's login message", () => {
+    expect(isLoginChallenge(challenge().message, "0.0.5005", "testnet")).toBe(true);
+    expect(isLoginChallenge(challenge().message + "x".repeat(600), "0.0.5005", "testnet")).toBe(false);
   });
 });
 
@@ -128,20 +177,50 @@ describe("holQuote", () => {
     expect(calls[0]!.headers).toMatchObject({ "x-api-key": "k-1", "x-account-id": "0.0.5005" });
   });
 
-  it("derives the shortfall when the broker omits it", async () => {
-    const { opts } = broker({ "/register/quote": [[200, { requiredCredits: 10, availableCredits: 12 }]] });
-    expect(await holQuote(session, holRegistration(card, CARD_URL), opts)).toMatchObject({ shortfallCredits: 0, shortfallHbar: null });
+  it("derives the shortfall when the broker omits it, and says unknown when it cannot", async () => {
+    const body = holRegistration(card, CARD_URL);
+    const a = broker({ "/register/quote": [[200, { requiredCredits: 10, availableCredits: 12 }]] });
+    expect(await holQuote(session, body, a.opts)).toMatchObject({ shortfallCredits: 0, shortfallHbar: null });
+    const b = broker({ "/register/quote": [[200, { requiredCredits: 10 }]] });
+    expect(await holQuote(session, body, b.opts)).toMatchObject({ availableCredits: null, shortfallCredits: null });
+    const c = broker({ "/register/quote": [[200, { requiredCredits: 10, shortfallCredits: -3 }]] });
+    expect(await holQuote(session, body, c.opts)).toMatchObject({ shortfallCredits: 0 });
   });
 });
 
 describe("holFindListing", () => {
-  it("returns only listings at this endpoint", async () => {
-    const endpoint = BASE + "/v1/check/token";
+  const body = holRegistration(card, CARD_URL);
+
+  it("matches this endpoint or card in any spelling, and nothing else", async () => {
     const { calls, opts } = broker({
-      "/search": [[200, { hits: [{ uaid: "u-1", endpoints: { primary: endpoint } }, { uaid: "u-2", endpoints: { primary: "https://other" } }] }]],
+      "/search": [
+        [
+          200,
+          {
+            total: 3,
+            hits: [
+              { uaid: "u-1", endpoints: { primary: "https://PREFLIGHT.example/v1/check/token/" } },
+              { uaid: "u-2", endpoints: { primary: "https://other" } },
+              { uaid: "u-3", endpoints: { primary: "https://moved" }, profile: { properties: { agentCard: CARD_URL } } },
+            ],
+          },
+        ],
+      ],
     });
-    expect(await holFindListing(endpoint, "Preflight", opts)).toEqual(["u-1"]);
+    expect(await holFindListing(body, opts)).toEqual({ uaids: ["u-1", "u-3"], complete: true });
     expect(calls[0]!.url).toContain("registry=hashgraph-online");
+  });
+
+  it("flags a partial result and refuses an answer with no hit list", async () => {
+    const partial = broker({ "/search": [[200, { total: 500, hits: [] }]] });
+    expect(await holFindListing(body, partial.opts)).toEqual({ uaids: [], complete: false });
+    const odd = broker({ "/search": [[200, { results: [] }]] });
+    await expect(holFindListing(body, odd.opts)).rejects.toThrow(/no hit list/);
+  });
+
+  it("compares URLs by their normal form", () => {
+    expect(sameUrl("https://A.example/x/", "https://a.example/x")).toBe(true);
+    expect(sameUrl("https://a.example/x", "https://a.example/y")).toBe(false);
   });
 });
 
@@ -165,6 +244,38 @@ describe("holRegister", () => {
     expect(await holRegister(session, body, { ...opts, pollMs: 0 })).toEqual({ uaid: "uaid:aid:y", status: "created" });
   });
 
+  it("treats a 4xx as a refusal and a 5xx or a success:true partial as an unknown outcome", async () => {
+    const refused = broker({ "/register": [[402, { error: "insufficient credits" }]] });
+    const e1 = await holRegister(session, body, refused.opts).catch((e: Error) => e);
+    expect(e1).not.toBeInstanceOf(HolOutcomeUnknown);
+    expect(String(e1)).toMatch(/402/);
+    const down = broker({ "/register": [[502, { error: "bad gateway" }]] });
+    await expect(holRegister(session, body, down.opts)).rejects.toBeInstanceOf(HolOutcomeUnknown);
+    const odd = broker({ "/register": [[200, { success: true, status: "partial", uaid: "uaid:aid:z", attemptId: "a-9" }]] });
+    await expect(holRegister(session, body, odd.opts)).rejects.toThrow(/partial \(attemptId a-9, uaid uaid:aid:z\)/);
+  });
+
+  it("rides out two failed polls but not three", async () => {
+    const flaky = broker({
+      "/register": [[200, { success: true, status: "pending", attemptId: "a-4" }]],
+      "/register/progress/a-4": [
+        [503, {}],
+        [503, {}],
+        [200, { progress: { status: "completed", uaid: "uaid:aid:w" } }],
+      ],
+    });
+    expect(await holRegister(session, body, { ...flaky.opts, pollMs: 0 })).toEqual({ uaid: "uaid:aid:w", status: "created" });
+    const down = broker({
+      "/register": [[200, { success: true, status: "pending", attemptId: "a-5" }]],
+      "/register/progress/a-5": [
+        [503, {}],
+        [503, {}],
+        [503, {}],
+      ],
+    });
+    await expect(holRegister(session, body, { ...down.opts, pollMs: 0 })).rejects.toThrow(/failed 3 times/);
+  });
+
   it("throws on a partial or failed registration", async () => {
     const partial = broker({ "/register": [[200, { success: false, status: "partial", errors: [{ registry: "x", error: "boom" }] }]] });
     await expect(holRegister(session, body, partial.opts)).rejects.toThrow(/partial.*boom/);
@@ -180,7 +291,7 @@ describe("holRegister", () => {
       "/register": [[200, { success: true, status: "pending", attemptId: "a-3" }]],
       "/register/progress/a-3": Array.from({ length: 50 }, () => [200, { progress: { status: "pending" } }] as [number, unknown]),
     });
-    await expect(holRegister(session, body, { ...opts, pollMs: 1, timeoutMs: 5 })).rejects.toThrow(/still pending/);
+    await expect(holRegister(session, body, { ...opts, pollMs: 1, timeoutMs: 5 })).rejects.toThrow(/still pending .*may yet complete/);
   });
 });
 

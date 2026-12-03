@@ -1,22 +1,27 @@
 // HOL Registry Broker (hol.org/registry): the agent directory Preflight lists itself in.
 //
 // Plain fetch against the broker's REST API. The calls and body shapes match the
-// registry-broker client in @hashgraphonline/standards-sdk 0.1.192, which the repo does
-// not depend on because it installs about 1.1 GB.
+// registry-broker client in @hashgraphonline/standards-sdk 0.1.192 (dist/es chunks es170,
+// es173, es229, es231), which the repo does not depend on because of its install size.
 //
 // Auth is the broker's ledger login: it issues a challenge, a Hedera key signs it here,
 // and the broker answers with an API key. The private key never leaves this process.
-// Registration costs broker credits. This module never buys them: the SDK's credit
-// purchase sends the payer's raw private key to the broker.
+// Registration costs broker credits. This module never buys them: the SDK's
+// purchaseCreditsWithHbar (es227) posts the payer's raw private key to /credits/purchase
+// as `payerKey`.
 
 export const HOL_API = "https://hol.org/registry/api/v1";
 /** The broker's own directory, where a direct registration is listed. */
 export const HOL_REGISTRY = "hashgraph-online";
 
 const TIMEOUT_MS = 20_000;
+/** Registration does on-chain work for the broker, so it gets longer before we give up. */
+const REGISTER_TIMEOUT_MS = 120_000;
 const PROGRESS_INTERVAL_MS = 1_500;
 const PROGRESS_TIMEOUT_MS = 300_000;
-const CHALLENGE_HEADER = "Registry Broker Ledger Authorization\n";
+const MAX_POLL_ERRORS = 3;
+const SEARCH_LIMIT = 100;
+const MAX_CHALLENGE_LENGTH = 512;
 
 // HCS-11 profile codes, from the standards SDK's AIAgentType and AIAgentCapability.
 const PROFILE_TYPE_AI_AGENT = 1;
@@ -31,7 +36,7 @@ const CAPABILITIES = [
 export type HederaNetwork = "testnet" | "mainnet";
 
 export interface HolRegistration {
-  profile: Record<string, unknown>;
+  profile: { display_name: string; properties: { agentCard: string } } & Record<string, unknown>;
   endpoint: string;
   protocol: string;
   communicationProtocol: string;
@@ -45,7 +50,7 @@ function str(obj: Record<string, unknown>, key: string): string {
   return value.trim();
 }
 
-function httpsUrl(value: string, what: string): string {
+function parseHttps(value: string, what: string): URL {
   let url: URL;
   try {
     url = new URL(value);
@@ -53,20 +58,38 @@ function httpsUrl(value: string, what: string): string {
     throw new Error(`Agent card ${what} is not a URL: ${value}`);
   }
   if (url.protocol !== "https:") throw new Error(`Agent card ${what} must be https, got ${value}`);
-  return value;
+  return url;
+}
+
+/** One spelling per URL, so a listing matches whatever case or trailing slash it was stored with. */
+export function sameUrl(a: string, b: string): boolean {
+  const norm = (s: string) => {
+    try {
+      return new URL(s).href.replace(/\/$/, "");
+    } catch {
+      return s;
+    }
+  };
+  return norm(a) === norm(b);
 }
 
 /**
  * The broker's registration body, built from the live agent card (`buildAgentCard`) so the
- * listing says what the card says. `cardUrl` is where the card was fetched from.
+ * listing says what the card says. `cardUrl` is where the card was fetched from; the endpoints
+ * the listing advertises must be on that same origin.
  */
 export function holRegistration(card: unknown, cardUrl: string): HolRegistration {
   if (typeof card !== "object" || card === null) throw new Error("Agent card is not a JSON object");
   const c = card as Record<string, unknown>;
+  const origin = parseHttps(cardUrl, "URL").origin;
+  const onCardOrigin = (value: string, what: string): string => {
+    if (parseHttps(value, what).origin !== origin) throw new Error(`Agent card ${what} ${value} is not on ${origin}`);
+    return value;
+  };
+
   const endpoints = Array.isArray(c.endpoints) ? (c.endpoints as Record<string, unknown>[]) : [];
   const check = endpoints.find((e) => typeof e?.url === "string" && e.url.endsWith("/v1/check/token"));
   if (!check) throw new Error("Agent card lists no /v1/check/token endpoint");
-  const endpoint = httpsUrl(check.url as string, "check endpoint");
   const services = Array.isArray(c.services) ? (c.services as Record<string, unknown>[]) : [];
   const web = services.find((s) => s?.name === "web" && typeof s.endpoint === "string");
   if (!web) throw new Error("Agent card lists no web service");
@@ -78,13 +101,13 @@ export function holRegistration(card: unknown, cardUrl: string): HolRegistration
       display_name: str(c, "name"),
       bio: str(c, "description"),
       aiAgent: { type: AI_AGENT_AUTONOMOUS, capabilities: CAPABILITIES },
-      properties: { agentCard: httpsUrl(cardUrl, "URL") },
+      properties: { agentCard: cardUrl },
     },
-    endpoint,
+    endpoint: onCardOrigin(check.url as string, "check endpoint"),
     protocol: "x402",
     communicationProtocol: "x402",
     registry: HOL_REGISTRY,
-    metadata: { publicUrl: httpsUrl(web.endpoint as string, "web endpoint"), category: "risk-checks" },
+    metadata: { publicUrl: onCardOrigin(web.endpoint as string, "web endpoint"), category: "risk-checks" },
   };
 }
 
@@ -93,27 +116,41 @@ export interface HolClientOptions {
   api?: string;
 }
 
+/** A broker answer that was not 2xx. */
+export class HolError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 async function call(
   opts: HolClientOptions,
   path: string,
-  init: { method: "GET" | "POST"; body?: unknown; headers?: Record<string, string> },
+  init: { method: "GET" | "POST"; body?: unknown; headers?: Record<string, string>; timeoutMs?: number },
 ): Promise<Record<string, unknown>> {
   const f = opts.fetch ?? fetch;
   const res = await f((opts.api ?? HOL_API) + path, {
     method: init.method,
     headers: { ...(init.body === undefined ? {} : { "content-type": "application/json" }), ...init.headers },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
-    signal: AbortSignal.timeout(TIMEOUT_MS),
+    // A redirect would carry x-api-key to wherever it points.
+    redirect: "error",
+    signal: AbortSignal.timeout(init.timeoutMs ?? TIMEOUT_MS),
   });
   const text = await res.text();
+  // Login answers can hold the API key, so their bodies are never printed.
+  const shown = path.startsWith("/auth/") ? "(body withheld)" : text.slice(0, 300);
+  if (!res.ok) throw new HolError(`HOL ${init.method} ${path} returned ${res.status}: ${shown}`, res.status);
   let json: unknown;
   try {
     json = JSON.parse(text);
   } catch {
     json = null;
   }
-  if (!res.ok) throw new Error(`HOL ${init.method} ${path} returned ${res.status}: ${text.slice(0, 300)}`);
-  if (typeof json !== "object" || json === null) throw new Error(`HOL ${path} returned no JSON object: ${text.slice(0, 300)}`);
+  if (typeof json !== "object" || json === null) throw new Error(`HOL ${path} returned no JSON object: ${shown}`);
   return json as Record<string, unknown>;
 }
 
@@ -127,10 +164,26 @@ function authHeaders(session: HolSession): Record<string, string> {
 }
 
 /**
+ * True only for the broker's login message for this account and network, line for line:
+ * header, Account, Network, Secret, Expires. Anything else is refused unsigned.
+ */
+export function isLoginChallenge(message: string, accountId: string, network: HederaNetwork): boolean {
+  if (message.length > MAX_CHALLENGE_LENGTH) return false;
+  const lines = message.split("\n");
+  return (
+    lines.length === 5 &&
+    lines[0] === "Registry Broker Ledger Authorization" &&
+    lines[1] === `Account: ${accountId}` &&
+    lines[2] === `Network: hedera:${network}` &&
+    /^Secret: [0-9a-f]{16,128}$/.test(lines[3] ?? "") &&
+    /^Expires: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(lines[4] ?? "")
+  );
+}
+
+/**
  * Log in to the broker as a Hedera account. `sign` gets the challenge's UTF-8 bytes and
  * returns the raw signature; `publicKey` is the signer's public key as the Hedera SDK
- * prints it. Before signing, the challenge must read as the broker's login message for
- * this account and network, so the key never signs anything else.
+ * prints it. The challenge must pass `isLoginChallenge` first, so the key signs nothing else.
  */
 export async function holLogin(
   account: { accountId: string; network: HederaNetwork; publicKey: string; sign: (message: Uint8Array) => Uint8Array },
@@ -143,12 +196,7 @@ export async function holLogin(
   });
   const { challengeId, message } = challenge;
   if (typeof challengeId !== "string" || typeof message !== "string") throw new Error("HOL challenge has no challengeId or message");
-  const lines = message.split("\n");
-  if (
-    !message.startsWith(CHALLENGE_HEADER) ||
-    !lines.includes(`Account: ${account.accountId}`) ||
-    !lines.includes(`Network: hedera:${account.network}`)
-  ) {
+  if (!isLoginChallenge(message, account.accountId, account.network)) {
     throw new Error(`HOL challenge is not a login message for ${account.accountId} on ${account.network}; refusing to sign it`);
   }
 
@@ -170,9 +218,11 @@ export async function holLogin(
 
 export interface HolQuote {
   requiredCredits: number;
-  availableCredits: number;
-  shortfallCredits: number;
-  /** HBAR the shortfall costs at the broker's rate, or null when it gives no rate. */
+  /** Null when the broker does not say. */
+  availableCredits: number | null;
+  /** Null when the broker gives neither the shortfall nor the balance; it still refuses an underfunded --send. */
+  shortfallCredits: number | null;
+  /** HBAR the shortfall costs at the broker's rate, or null when unknown. An estimate, not a price. */
   shortfallHbar: number | null;
 }
 
@@ -186,51 +236,88 @@ export async function holQuote(session: HolSession, body: HolRegistration, opts:
   const q = await call(opts, "/register/quote", { method: "POST", body, headers: authHeaders(session) });
   const required = num(q, "requiredCredits");
   if (required === null) throw new Error(`HOL quote has no requiredCredits: ${JSON.stringify(q).slice(0, 300)}`);
-  const available = num(q, "availableCredits") ?? 0;
-  const shortfall = num(q, "shortfallCredits") ?? Math.max(0, required - available);
+  const available = num(q, "availableCredits");
+  const given = num(q, "shortfallCredits");
+  const shortfall = given !== null ? Math.max(0, given) : available !== null ? Math.max(0, required - available) : null;
   const perHbar = num(q, "creditsPerHbar");
   return {
     requiredCredits: required,
     availableCredits: available,
     shortfallCredits: shortfall,
-    shortfallHbar: perHbar && perHbar > 0 ? Math.ceil((shortfall / perHbar) * 1e8) / 1e8 : null,
+    shortfallHbar: shortfall !== null && perHbar && perHbar > 0 ? Math.ceil((shortfall / perHbar) * 1e8) / 1e8 : null,
   };
 }
 
-/** Agents already listed in the broker's directory at this endpoint. */
-export async function holFindListing(endpoint: string, name: string, opts: HolClientOptions = {}): Promise<string[]> {
-  const params = new URLSearchParams({ registry: HOL_REGISTRY, q: name, limit: "50" });
+/**
+ * UAIDs of agents already in the broker's directory at this endpoint or card. Throws when the
+ * broker's answer has no hit list, so an unreadable search never reads as "not listed".
+ */
+export async function holFindListing(body: HolRegistration, opts: HolClientOptions = {}): Promise<{ uaids: string[]; complete: boolean }> {
+  const params = new URLSearchParams({ registry: HOL_REGISTRY, q: body.profile.display_name, limit: String(SEARCH_LIMIT) });
   const res = await call(opts, `/search?${params}`, { method: "GET" });
-  const hits = Array.isArray(res.hits) ? (res.hits as Record<string, unknown>[]) : [];
-  return hits
-    .filter((h) => (h.endpoints as { primary?: unknown } | undefined)?.primary === endpoint)
-    .map((h) => String(h.uaid));
+  if (!Array.isArray(res.hits)) throw new Error(`HOL search returned no hit list: ${JSON.stringify(res).slice(0, 300)}`);
+  const hits = res.hits as Record<string, unknown>[];
+  const total = num(res, "total");
+  const matches = (h: Record<string, unknown>) => {
+    const primary = (h.endpoints as { primary?: unknown } | undefined)?.primary;
+    const card = (h.profile as { properties?: { agentCard?: unknown } } | undefined)?.properties?.agentCard;
+    return (
+      (typeof primary === "string" && sameUrl(primary, body.endpoint)) ||
+      (typeof card === "string" && sameUrl(card, body.profile.properties.agentCard))
+    );
+  };
+  return {
+    uaids: hits.filter(matches).map((h) => String(h.uaid)),
+    complete: total === null || total <= hits.length,
+  };
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
+ * The register call reached the broker, or may have, and did not end cleanly. Credits may be
+ * spent and the listing may still appear, so the caller must check before trying again.
+ */
+export class HolOutcomeUnknown extends Error {}
+
+const SUCCESS = new Set(["created", "duplicate", "updated"]);
+
+/**
  * Register and wait for the broker to finish. Returns the listing's UAID. A pending
- * registration is polled until it completes; a partial or failed one throws with the
- * broker's errors.
+ * registration is polled until it completes. A refused registration throws `Error`; one
+ * whose outcome is unclear (a timeout, a partial result, a dropped poll) throws
+ * `HolOutcomeUnknown`.
  */
 export async function holRegister(
   session: HolSession,
   body: HolRegistration,
   opts: HolClientOptions & { pollMs?: number; timeoutMs?: number } = {},
 ): Promise<{ uaid: string; status: string }> {
-  const res = await call(opts, "/register", { method: "POST", body, headers: authHeaders(session) });
-  const uaid = typeof res.uaid === "string" ? res.uaid : null;
-  const status = typeof res.status === "string" ? res.status : res.success === true ? "created" : "unknown";
-  if (res.success !== true) throw new Error(`HOL registration ${status}: ${JSON.stringify(res.errors ?? res).slice(0, 500)}`);
-  if (status !== "pending") {
-    if (!uaid) throw new Error("HOL registration returned no UAID");
-    return { uaid, status };
+  let res: Record<string, unknown>;
+  try {
+    res = await call(opts, "/register", { method: "POST", body, headers: authHeaders(session), timeoutMs: REGISTER_TIMEOUT_MS });
+  } catch (err) {
+    // A 4xx is a refusal before any work; anything else may have run on the broker's side.
+    if (err instanceof HolError && err.status >= 400 && err.status < 500) throw err;
+    throw new HolOutcomeUnknown(`HOL register did not answer cleanly: ${err instanceof Error ? err.message : String(err)}`);
   }
+  const uaid = typeof res.uaid === "string" ? res.uaid : null;
+  const attemptId = typeof res.attemptId === "string" && res.attemptId !== "" ? res.attemptId : null;
+  const status = typeof res.status === "string" ? res.status : null;
+  const where = `attemptId ${attemptId ?? "none"}, uaid ${uaid ?? "none"}`;
 
-  const attemptId = res.attemptId;
-  if (typeof attemptId !== "string" || attemptId === "") throw new Error("HOL registration is pending with no attemptId");
+  if (res.success === true && (status === null || SUCCESS.has(status))) {
+    if (!uaid) throw new HolOutcomeUnknown(`HOL registration succeeded with no UAID (${where})`);
+    return { uaid, status: status ?? "created" };
+  }
+  if (res.success !== true || status !== "pending") {
+    throw new HolOutcomeUnknown(`HOL registration ${status ?? "failed"} (${where}): ${JSON.stringify(res.errors ?? res).slice(0, 500)}`);
+  }
+  if (!attemptId) throw new HolOutcomeUnknown("HOL registration is pending with no attemptId");
+
   const deadline = Date.now() + (opts.timeoutMs ?? PROGRESS_TIMEOUT_MS);
+  let last = "pending";
+  let errors = 0;
   while (Date.now() < deadline) {
     await sleep(opts.pollMs ?? PROGRESS_INTERVAL_MS);
     let progress: Record<string, unknown>;
@@ -240,22 +327,27 @@ export async function holRegister(
         headers: authHeaders(session),
       });
       progress = (raw.progress ?? {}) as Record<string, unknown>;
+      errors = 0;
     } catch (err) {
       // The broker answers 404 until it has recorded the attempt.
-      if (err instanceof Error && / returned 404:/.test(err.message)) continue;
-      throw err;
+      if (err instanceof HolError && err.status === 404) {
+        last = "not yet recorded (404)";
+        continue;
+      }
+      if (++errors < MAX_POLL_ERRORS) continue;
+      throw new HolOutcomeUnknown(`HOL progress for ${where} failed ${errors} times: ${err instanceof Error ? err.message : String(err)}`);
     }
-    const done = progress.status;
+    last = typeof progress.status === "string" ? progress.status : "no status";
     const finalUaid = typeof progress.uaid === "string" ? progress.uaid : uaid;
-    if (done === "completed") {
-      if (!finalUaid) throw new Error("HOL registration completed with no UAID");
+    if (last === "completed") {
+      if (!finalUaid) throw new HolOutcomeUnknown(`HOL registration completed with no UAID (${where})`);
       return { uaid: finalUaid, status: "created" };
     }
-    if (done === "partial" || done === "failed") {
-      throw new Error(`HOL registration ${done}: ${JSON.stringify(progress.errors ?? progress).slice(0, 500)}`);
+    if (last === "partial" || last === "failed") {
+      throw new HolOutcomeUnknown(`HOL registration ${last} (${where}): ${JSON.stringify(progress.errors ?? progress).slice(0, 500)}`);
     }
   }
-  throw new Error(`HOL registration ${attemptId} still pending after the timeout; check ${HOL_API}/register/progress/${attemptId}`);
+  throw new HolOutcomeUnknown(`HOL registration still ${last} after the timeout (${where}); it may yet complete`);
 }
 
 /** Public link that resolves the listing, for the submission checklist. */
