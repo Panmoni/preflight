@@ -66,8 +66,7 @@ export interface AddressFacts {
   pastVerdicts: PastVerdict[] | null;
 }
 
-export const NO_EVIDENCE_REASON =
-  "No evidence of risk found in this account's age, keys, activity or past Preflight verdicts.";
+export const NO_EVIDENCE_REASON = "No evidence of risk found in what was checked.";
 export const NO_LABEL_SET_REASON = "No label set is loaded, so sanctions and exploit lists were not checked.";
 export const ACTIVITY_UNREAD_REASON = "Recent transactions could not be read, so activity was not checked.";
 export const CONTRACT_UNREAD_REASON = "Whether this account is a smart contract could not be read.";
@@ -95,13 +94,14 @@ export function ageFindings(a: MirrorAccount, nowMs: number): Finding[] {
 export function keyFindings(a: MirrorAccount, isContract: boolean | null): Finding[] {
   const type = a.key?._type;
   if (!type) {
-    // A contract may have no admin key by design; an account with none has never signed.
+    // A contract may have no admin key by design. An account with none is most likely a hollow
+    // account (HIP-583): auto-created by a payment to an EVM address, keyless until it first signs.
     if (isContract) return [];
     return [{
       code: "no_key",
       severity: "medium",
       points: 10,
-      reason: "The account has no key yet: it was created by a payment to an EVM address and has never signed a transaction.",
+      reason: "The account has no key yet, as an account created by a payment to an EVM address has until it first signs a transaction.",
     }];
   }
   if (type === "ProtobufEncoded") {
@@ -128,7 +128,9 @@ export function contractFindings(isContract: boolean | null): Finding[] {
 
 export function activityFindings(activity: ActivitySnapshot | null, nowMs: number): Finding[] {
   if (!activity) return [];
-  const latest = mirrorTimestampMs(activity.timestamps[0]);
+  // The newest parseable entry: neither the page order nor one malformed entry decides it.
+  const parsed = activity.timestamps.map(mirrorTimestampMs).filter((ms): ms is number => ms !== null);
+  const latest = parsed.length > 0 ? Math.max(...parsed) : null;
   if (latest === null) {
     return [{ code: "no_activity", severity: "medium", points: 10, reason: "The account has no transactions on record." }];
   }
@@ -176,8 +178,9 @@ export function labelFindings(hits: LabelHit[] | null): Finding[] {
  * a sanctioned EVM address usually has no Hedera account until someone pays it.
  */
 export function notFoundResult(address: string, network: string, labels: LabelHit[] | null): RulesResult {
-  // A payment to an unknown EVM address creates a new account for whoever holds its key; to an unknown 0.0.N it fails.
-  const evm = address.startsWith("0x");
+  // A payment to an unknown EVM alias creates a new account for whoever holds its key. A payment to
+  // an unknown 0.0.N, or to its long-zero form (0x + 24 zeros + the number), fails.
+  const evm = address.startsWith("0x") && !/^0x0{24}/i.test(address);
   const reason = evm
     ? `No account on ${network} uses EVM address ${address}. A payment would create a new account with no history for whoever holds its key.`
     : `No account with ID ${address} exists on ${network}. A payment to it would fail.`;
@@ -210,18 +213,19 @@ export function evaluateAddress(f: AddressFacts, nowMs: number): RulesResult {
   const rank = (s: Finding["severity"]) => ["critical", "high", "medium", "low", "info"].indexOf(s);
   const findings = [...all].sort((a, b) => rank(a.severity) - rank(b.severity));
 
-  const hasTier = (t: (tier: EvidenceTier) => boolean) => (f.labels ?? []).some((h) => t(h.tier));
+  const tiers = new Set((f.labels ?? []).map((h) => h.tier));
   let score = Math.min(100, all.reduce((s, x) => s + x.points, 0));
   const critical = all.some((x) => x.severity === "critical");
   let verdict: Verdict = critical || score >= BLOCK_AT ? "block" : score >= WARN_AT ? "warn" : "allow";
-  if (!critical && hasTier((t) => t === 4)) {
-    // Owner-attested clean outranks behaviour signals, but never a tier 1-3 hit or a deleted account.
+  // Evidence precedence: tier 1-3 > tier 5 > tier 4 > behaviour. Owner-attested clean outranks
+  // behaviour signals, but never a tier 1-3 hit, tier 5 exposure or a deleted account.
+  if (!critical && tiers.has(4) && !tiers.has(5)) {
     verdict = "allow";
     score = Math.min(score, WARN_AT - 1);
   }
 
   const confidence: Confidence =
-    f.labels === null || f.activity === null || f.isContract === null || f.account.created_timestamp == null ? "medium" : "high";
+    f.labels === null || f.activity === null || f.isContract === null || mirrorTimestampMs(f.account.created_timestamp) === null ? "medium" : "high";
 
   const scored = findings.filter((x) => x.severity !== "info");
   const reasons = scored.length > 0 ? findings.map((x) => x.reason) : [NO_EVIDENCE_REASON, ...findings.map((x) => x.reason)];

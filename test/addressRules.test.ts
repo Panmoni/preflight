@@ -55,8 +55,9 @@ describe("address rules", () => {
       expect(f).toMatchObject({ code: "account_age_young", severity: "medium" });
       expect(f?.reason).toContain("3 days ago");
     });
-    it("lowers confidence when the creation time is missing", () => {
+    it("lowers confidence when the creation time is missing or unreadable", () => {
       expect(evaluateAddress(facts({}, { created_timestamp: null }), NOW).confidence).toBe("medium");
+      expect(evaluateAddress(facts({}, { created_timestamp: "yesterday" }), NOW).confidence).toBe("medium");
     });
   });
 
@@ -78,6 +79,10 @@ describe("address rules", () => {
   describe("recent activity", () => {
     it("flags an account with no transactions", () => {
       expect(codes(facts({ activity: { timestamps: [], truncated: false } }))).toEqual(["no_activity"]);
+    });
+    it("dates activity from the newest parseable entry, whatever the order", () => {
+      expect(codes(facts({ activity: { timestamps: ["bad", ts(200), ts(2)], truncated: false } }))).toEqual([]);
+      expect(codes(facts({ activity: { timestamps: ["bad"], truncated: false } }))).toEqual(["no_activity"]);
     });
     it("flags a dormant account with its idle time", () => {
       const r = evaluateAddress(facts({ activity: { timestamps: [ts(200)], truncated: false } }), NOW);
@@ -152,6 +157,9 @@ describe("address rules", () => {
       const r = evaluateAddress(facts({ labels: [hit(4, "must-pass")], activity: { timestamps: [], truncated: false } }, { created_timestamp: ts(0.1) }), NOW);
       expect(r).toMatchObject({ verdict: "allow", score: 24 });
     });
+    it("never lets tier 4 override tier 5 exposure", () => {
+      expect(evaluateAddress(facts({ labels: [hit(4, "must-pass"), hit(5, "exposure-1hop")] }), NOW)).toMatchObject({ verdict: "warn", score: 25 });
+    });
     it("never lets tier 4 override a tier 1-3 hit or a deleted account", () => {
       expect(evaluateAddress(facts({ labels: [hit(4, "must-pass"), hit(1, "sanctioned")] }), NOW).verdict).toBe("block");
       expect(evaluateAddress(facts({ labels: [hit(4, "must-pass")] }, { deleted: true }), NOW).verdict).toBe("block");
@@ -176,6 +184,11 @@ describe("address rules", () => {
       const r = notFoundResult("0x" + "ef".repeat(20), "hedera:testnet", [hit(1, "sanctioned")]);
       expect(r).toMatchObject({ verdict: "block", score: 100 });
       expect(r.findings.map((f) => f.code)).toEqual(["label_tier1", "not_found"]);
+    });
+    it("blocks an unknown long-zero address, which names an account number, not a new alias", () => {
+      const r = notFoundResult("0x0000000000000000000000000000000000001b59", "hedera:testnet", []);
+      expect(r).toMatchObject({ verdict: "block", score: 100 });
+      expect(r.reasons[0]).toContain("would fail");
     });
     it("blocks an unknown EVM address with tier 5 exposure, and ignores tier 4", () => {
       expect(notFoundResult("0x" + "ef".repeat(20), "hedera:testnet", [hit(5)])).toMatchObject({ verdict: "block", score: 75 });
