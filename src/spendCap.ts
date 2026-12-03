@@ -1,5 +1,6 @@
 // Hourly spend cap (R25). Every outbound spend must debit the current hour's window
-// before any money moves (the x402 buyer in buyer.ts calls debit() before it signs),
+// before any money moves (the x402 buyer in buyer.ts calls debit() before it signs;
+// LLM calls debit through spendWithCap in src/spend.ts),
 // with one conditional UPDATE:
 //
 //   UPDATE spend_cap SET spent = spent + cost WHERE window = ? AND cap - spent >= cost

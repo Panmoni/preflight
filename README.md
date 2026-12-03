@@ -49,7 +49,8 @@ gets "no evidence of risk", never "safe".
 - **Signature.** Ed25519 over the canonical JSON of the result without `signature`, from a key
   that holds no funds. Check it with `verifySignedResult` in `src/signing.ts`.
 - **LLM down.** If both providers are down, a Standard request gets 503 with an offer of Quick
-  at the Quick price, and the payment is not settled. The same holds when no LLM key is set.
+  at the Quick price, and the payment is not settled. The same holds when no LLM key is set,
+  and when this hour's spend cap refuses the LLM call; the message then names the cap.
 - **LLM answers badly.** If a model answers but its reasons fail to parse twice (bad JSON, a
   link, or the word "safe"), the rules' reasons are served with `llm: "unavailable"` at the
   Standard price, since the model calls were made. A token ID that does not exist gets its
@@ -107,7 +108,11 @@ purpose and evidence.
 - **Hourly spend cap:** every outbound spend must debit the hour first with one conditional
   `UPDATE` (`remaining >= cost`). Zero rows updated means the spend is refused and logged.
   `SPEND_CAP_USD_PER_HOUR` sets it; the default is $0.50. Every spend path calls `debit()`
-  before it pays.
+  before it pays. Every LLM call goes through `spendWithCap`: it reserves its worst case on
+  the cap before the call, then books the billed tokens as a cost row with the provider,
+  request ID and token counts. A cap refusal answers 503 offering Quick and does not settle.
+  A debit is never refunded. A cost row that cannot be written is logged (`cost_row_failed`)
+  for manual repair; cost rows have no automatic backfill.
 - **Data purchases (R4):** the agent buys x402 data from Hedera-settled sellers with its own
   account, only data a check is built to read, and books each one as a `cost` row linked to
   HashScan.
