@@ -126,7 +126,7 @@ burn is zero or negative, runway is unlimited. The runway sets the mode:
 | Mode | Enter | Leave | Effect |
 | --- | --- | --- | --- |
 | Healthy | runway > 16 days | < 14 days | normal prices |
-| Lean | 3–14 days | > 16 or < 3 | Standard and Deep prices +25% |
+| Lean | 3–14 days | > 16 or < 3 | Standard price +25%; Quick unchanged |
 | Survival | < 3 days | > 4 days | Quick checks only |
 | Hibernate | balance < 1 day of `DAILY_FIXED_COST_USD` | > 2 days | no new work |
 
@@ -142,7 +142,7 @@ burn is zero or negative, runway is unlimited. The runway sets the mode:
   message to `HCS_TOPIC_ID`.
 
 `GET /v1/policy` is free. It returns the mode, runway, balance, net burn, demand rate and
-current prices.
+current prices. The agent card lists base prices; each 402 and `/v1/policy` carry the live one.
 
 ### The demo instance
 
