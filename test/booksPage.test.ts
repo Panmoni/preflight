@@ -101,6 +101,19 @@ describe("books page script", () => {
     expect(text[2]).toBe("https://down.exampleCould not load these books: network down");
   });
 
+  it("shows a peer whose data it cannot read as failed, and still shows its own books", async () => {
+    const cols = await renderPage(async (url) => (url === "/v1/books" ? books("hedera:testnet", ["https://old.example"]) : { network: "hedera:mainnet" }));
+    expect(cols).toHaveLength(2);
+    expect(cols[0]!.textContent).toMatch(/^https:\/\/old\.exampleCould not load these books: unexpected data/);
+    expect(cols[1]!.textContent).toMatch(/^Testnet/);
+  });
+
+  it("does not call queued HCS messages failed", async () => {
+    const [col] = await renderPage(async () => ({ ...books("hedera:testnet"), hcs: { topicId: null, unposted: 12, oldestUnpostedAt: "2026-12-03T10:00:00.000Z", headAttempts: 0, pendingReceipts: 0 } }));
+    expect(col!.textContent).toContain("12 message(s) waiting since 2026-12-03 10:00 UTC. No HCS topic is set yet");
+    expect(col!.textContent).not.toContain("failed");
+  });
+
   it("renders totals, runway, payers, checks, history and pending HCS posts as text", async () => {
     const [col] = await renderPage(async () => books("hedera:testnet"));
     const text = col!.textContent;

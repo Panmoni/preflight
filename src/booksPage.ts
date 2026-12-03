@@ -108,7 +108,7 @@ function render(b, origin) {
   s.append(el("h3", "HCS posts pending"));
   const h = b.hcs || {};
   const hcsNotes = [h.unposted === 0 ? "None: every message has gone out." :
-    h.unposted + " message(s) waiting since " + when(h.oldestUnpostedAt) + "; the oldest has failed " + h.headAttempts + " time(s)."];
+    h.unposted + " message(s) waiting since " + when(h.oldestUnpostedAt) + (h.headAttempts > 0 ? "; the oldest has failed " + h.headAttempts + " time(s)." : ".")];
   if (h.pendingReceipts > 0) hcsNotes.push(h.pendingReceipts + " check receipt(s) waiting for the next batch.");
   if (!h.topicId) hcsNotes.push("No HCS topic is set yet, so messages queue until one is.");
   s.append(el("p", hcsNotes.join(" "), h.unposted === 0 ? "muted" : ""));
@@ -135,7 +135,9 @@ async function load(origin) {
   const peers = await Promise.all((own.peers || []).map((o) => load(o).then((b) => [o, b], (err) => [o, null, err.message])));
   const rank = (x) => (x[1] && x[1].network === "hedera:mainnet" ? 0 : 1);
   const all = [[location.origin, own], ...peers].sort((a, b) => rank(a) - rank(b));
-  cols.replaceChildren(...all.map(([o, b, e]) => b ? render(b, o) : failed(o, e)));
+  // One column's bad data never hides the others.
+  const column = ([o, b, e]) => { if (!b) return failed(o, e); try { return render(b, o); } catch (err) { return failed(o, "unexpected data (" + err.message + ")"); } };
+  cols.replaceChildren(...all.map(column));
 })();
 `;
 
