@@ -240,6 +240,14 @@ describe("buildRows", () => {
         { token_id: token, account: to, amount: units },
       ],
     });
+    const deposits = (to: string, sender: (i: number) => string) =>
+      Array.from({ length: 20 }, (_, i) => ({
+        memo_base64: Buffer.from(`10${i}000`).toString("base64"),
+        transfers: [
+          { account: sender(i), amount: -5 },
+          { account: to, amount: 5 },
+        ],
+      }));
     const page = (transactions: unknown[], next: string | null = null) => ({ status: 200, body: { transactions, links: { next } } });
     const hopResponses: Record<string, { status: number; body: unknown }> = {
       // 0.0.7001 confirmed as a receiver; 0.0.7002's transaction is missing; 0.0.7003's does not name it.
@@ -267,10 +275,8 @@ describe("buildRows", () => {
       [scan("0.0.8001", "1764800001.000000000")]: page([tokenTx(8, "0.0.8001", "0.0.8101", "0.0.456858", 300_000_000)]),
       // A hub: 100 transactions a page with no end, so the scan stops at 5,000.
       [scan("0.0.8005", "1764800006.000000000")]: page(Array.from({ length: 100 }, () => ({})), scan("0.0.8005", "1764800006.000000000")),
-      // A deposit account: 20 customers paid it with their numeric memo tags.
-      [scan("0.0.8007", "1764800009.000000000")]: page(
-        Array.from({ length: 20 }, (_, i) => ({ memo_base64: Buffer.from(`10${i}000`).toString("base64"), transfers: [{ account: "0.0.8007", amount: 5 }] })),
-      ),
+      // A deposit account: 20 customers paid it, each with their own numeric memo tag.
+      [scan("0.0.8007", "1764800009.000000000")]: page(deposits("0.0.8007", (i) => `0.0.${9100 + i}`)),
       [scan("0.0.8101", "1764800008.000000000")]: empty,
       "/api/v1/contracts/0.0.8001": { status: 404, body: {} },
       "/api/v1/contracts/0.0.8003": { status: 200, body: { contract_id: "0.0.8003" } },
@@ -357,7 +363,23 @@ describe("buildRows", () => {
       expect(rows.filter((r) => r.tier === 5)).toEqual([
         expect.objectContaining({ address: "hedera:mainnet:0.0.8009", source: expect.stringMatching(/-\[\$147\.7\d HBAR, 0\.0\.7001-1-1\]-> 0\.0\.8009$/) }),
       ]);
-      expect(counts).toMatchObject({ hops: { oneHop: 1, dustSkipped: 1 } });
+      // 0.0.8008 got all of 0.0.7001's $150 but only a $2.21 share: counted, not silently dropped.
+      expect(counts).toMatchObject({ hops: { oneHop: 1, dustSkipped: 0, dilutedBelowDust: 1 } });
+    });
+
+    it("doesn't take memos the tainted accounts sent as an exchange's deposit tags", async () => {
+      const spoofed: MirrorGet = async (path) =>
+        path === scan("0.0.8007", "1764800009.000000000") ? page(deposits("0.0.8007", () => "0.0.7001")) : hopMirror(path);
+      const { rows, counts } = await buildRows({ ofacXml: OFAC, ukXml: UK, curated: withExploits, mirror: spoofed });
+      expect(rows).toContainEqual(expect.objectContaining({ address: "hedera:mainnet:0.0.8007", label: "exposure-1hop" }));
+      expect(counts).toMatchObject({ hops: { stoppedExchange: ["0.0.8005"] } });
+    });
+
+    it("reports a seed whose transactions run past the 10,000 it scans", async () => {
+      const endless: MirrorGet = async (path) =>
+        path === scan("0.0.7001", T0) ? page(Array.from({ length: 100 }, () => ({})), scan("0.0.7001", T0)) : hopMirror(path);
+      const { counts } = await buildRows({ ofacXml: OFAC, ukXml: UK, curated: withExploits, mirror: endless });
+      expect(counts).toMatchObject({ hops: { seedsTruncated: ["0.0.7001"], oneHop: 0 } });
     });
 
     it("traces an account that is both sanctioned and reported from its whole history", async () => {
