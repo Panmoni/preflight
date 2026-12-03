@@ -7,7 +7,7 @@ import { createPolicy, MODE_HOLD_MS, modeAllows, netBurnUsdMicro, priceUsdMicro,
 const config = loadConfig({ PREFLIGHT_ACCOUNT_ID: "0.0.7001" });
 const QUICK = "quick";
 const STANDARD = "standard";
-const basePrices = { quick: 1_000, standard: 20_000 };
+const basePrices = { quick: 1_000, standard: 20_000, deep: 100_000 };
 const T0 = Date.parse("2026-12-05T12:00:00.000Z");
 const MIN = 60_000;
 
@@ -44,6 +44,7 @@ describe("pricing and tiers", () => {
   it("raises only tiers above Quick in Lean, and every tier under demand pricing", () => {
     expect(priceUsdMicro("quick", 1_000, "lean", false, 50)).toBe(1_000);
     expect(priceUsdMicro("standard", 20_000, "lean", false, 50)).toBe(25_000);
+    expect(priceUsdMicro("deep", 100_000, "lean", false, 50)).toBe(125_000);
     expect(priceUsdMicro("quick", 1_000, "healthy", true, 50)).toBe(1_500);
     expect(priceUsdMicro("standard", 20_000, "lean", true, 50)).toBe(37_500);
     expect(priceUsdMicro("quick", 1, "healthy", true, 50)).toBe(2); // rounds up
@@ -52,6 +53,7 @@ describe("pricing and tiers", () => {
   it("serves Quick only in Survival and nothing in Hibernate", () => {
     expect(modeAllows("survival", "quick")).toBe(true);
     expect(modeAllows("survival", "standard")).toBe(false);
+    expect(modeAllows("survival", "deep")).toBe(false);
     expect(modeAllows("hibernate", "quick")).toBe(false);
     expect(modeAllows("lean", "standard")).toBe(true);
   });

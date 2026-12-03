@@ -22,7 +22,8 @@ import {
 } from "./tokenRules.js";
 
 export const TOKEN_ID = /^0\.0\.\d{1,19}$/;
-export const TIERS = ["quick", "standard"] as const;
+/** Every tier. Each route takes only some: token and address take Quick and Standard; tx takes Deep. */
+export const TIERS = ["quick", "standard", "deep"] as const;
 export type Tier = (typeof TIERS)[number];
 
 export interface TokenCheckInput {

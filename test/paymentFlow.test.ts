@@ -16,6 +16,7 @@ import type { TxOutcome, TxReader } from "../src/mirrorNode.js";
 import type { TokenCheckInput, TokenCheckOutcome } from "../src/checks/token.js";
 import type { AddressCheckInput, AddressCheckOutcome } from "../src/checks/address.js";
 import type { AgentCheckInput, AgentCheckOutcome } from "../src/checks/agent.js";
+import type { TxCheckInput, TxCheckOutcome } from "../src/checks/tx.js";
 import { createSigner, verifySignedResult } from "../src/signing.js";
 import { createHcsWorker } from "../src/hcs.js";
 import { rootFromProof } from "../src/merkle.js";
@@ -33,6 +34,7 @@ const baseConfig: Config = {
   facilitatorUrls: ["http://fake"],
   priceQuickUsd: "0.005",
   priceStandardUsd: "0.02",
+  priceDeepUsd: "0.10",
   databasePath: ":memory:",
   rateLimitIpPerMin: 1000,
   rateLimitPayerPerMin: 1000,
@@ -116,6 +118,10 @@ class FakeFacilitator implements FacilitatorClient {
 }
 
 const TOKEN = { tokenId: "0.0.456858" };
+
+const noTx = async (): Promise<TxCheckOutcome> => {
+  throw new Error("tx check not expected in this test");
+};
 
 const noAddress = async (): Promise<AddressCheckOutcome> => {
   throw new Error("address check not expected in this test");
@@ -218,6 +224,7 @@ describe("paid token check", () => {
       tokenCheck: (i) => tokenCheck(i),
       addressCheck: noAddress,
       agentCheck: (i) => agentCheckFor(i),
+      txCheck: noTx,
       spendCap: createSpendCap(db, baseConfig.spendCapUsdMicroPerHour),
     });
 
@@ -313,6 +320,7 @@ describe("paid token check", () => {
       tokenCheck: (i) => tokenCheck(i),
       addressCheck: noAddress,
       agentCheck: (i) => agentCheckFor(i),
+      txCheck: noTx,
       spendCap: createSpendCap(db, baseConfig.spendCapUsdMicroPerHour),
       guardStatus: async () => view,
     });
@@ -682,6 +690,7 @@ describe("reconciling unsure settle outcomes", () => {
       tokenCheck: async (input) => fakeOutcome(`c${++checkRuns}`, input),
       addressCheck: noAddress,
       agentCheck: (i) => agentCheckFor(i),
+      txCheck: noTx,
       spendCap: createSpendCap(db, baseConfig.spendCapUsdMicroPerHour),
       txReader,
     });
@@ -938,6 +947,7 @@ describe("agent identity in responses", () => {
       spendCap: createSpendCap(db, config.spendCapUsdMicroPerHour),
       addressCheck: noAddress,
       agentCheck: (i) => agentCheckFor(i),
+      txCheck: noTx,
     });
   };
   const ERC8004 = "eip155:296:0x8004A818BFB912233c491871b3d84c89A494BD9e#42";
@@ -1013,6 +1023,7 @@ describe("adaptive policy at the paid route", () => {
       spendCap: createSpendCap(db, baseConfig.spendCapUsdMicroPerHour),
       addressCheck: noAddress,
       agentCheck: (i) => agentCheckFor(i),
+      txCheck: noTx,
     });
   const amountAsked = async (app: Parameters<typeof request>[0], body: object) => {
     const res = await request(app).post("/v1/check/token").send(body);
@@ -1178,6 +1189,7 @@ describe("paid address check", () => {
       tokenCheck: async (input) => fakeOutcome("t1", input),
       addressCheck: (i) => addressCheck(i),
       agentCheck: (i) => agentCheckFor(i),
+      txCheck: noTx,
       spendCap: createSpendCap(db, baseConfig.spendCapUsdMicroPerHour),
     });
 
@@ -1272,6 +1284,7 @@ describe("paid agent check", () => {
       tokenCheck: async (input) => fakeOutcome("t1", input),
       addressCheck: noAddress,
       agentCheck: (i) => agentCheckFor(i),
+      txCheck: noTx,
       spendCap: createSpendCap(db, baseConfig.spendCapUsdMicroPerHour),
     });
 
@@ -1319,6 +1332,122 @@ describe("paid agent check", () => {
     const res = await request(app).post(PATH).set("PAYMENT-SIGNATURE", header).send(body);
     expect(res.status).toBe(500);
     expect(runs).toEqual([{ uaid: UAID, tier: "quick" }]);
+    expect(facilitator.settleCalls).toBe(0);
+  });
+});
+
+describe("paid transaction check", () => {
+  const PATH = "/v1/check/tx";
+  const txHex = Buffer.from(
+    new TransferTransaction()
+      .setTransactionId(TransactionId.generate(AccountId.fromString("0.0.1001")))
+      .setNodeAccountIds([new AccountId(3)])
+      .addHbarTransfer("0.0.1001", Hbar.fromTinybars(-5))
+      .addHbarTransfer("0.0.2002", Hbar.fromTinybars(5))
+      .freeze()
+      .toBytes(),
+  ).toString("hex");
+  const BODY = { transaction: txHex };
+  let db: Db;
+  let facilitator: FakeFacilitator;
+  let runs: TxCheckInput[];
+  let txCheck: (input: TxCheckInput) => Promise<TxCheckOutcome>;
+
+  const fakeTxOutcome = (checkId: string): TxCheckOutcome => ({
+    kind: "result",
+    result: {
+      checkId,
+      check: "tx",
+      tier: "deep",
+      network: "hedera:testnet",
+      transaction: {
+        type: "cryptoTransfer",
+        transactionId: "0.0.1001@1.0",
+        payer: "0.0.1001",
+        validStart: null,
+        validDurationSeconds: 120,
+        maxFeeTinybars: null,
+        memo: "",
+        signatureCount: 0,
+        hbarTransfers: [],
+        tokenTransfers: [],
+        nftTransfers: [],
+        allowances: [],
+        keyChanges: [],
+        treasuryChange: null,
+        accountDelete: null,
+        contractCall: null,
+        truncated: false,
+        bytesSha256: "00",
+      },
+      verdict: "allow",
+      score: 0,
+      confidence: "high",
+      reasons: ["Sends 5 tinybars."],
+      findings: [],
+      evidence: [],
+      llm: "m",
+      checkedAt: "2026-12-03T00:00:00.000Z",
+    },
+  });
+
+  const make = () =>
+    createApp({
+      config: baseConfig,
+      db,
+      facilitators: facilitator,
+      signer,
+      tokenCheck: async (input) => fakeOutcome("t1", input),
+      addressCheck: noAddress,
+      agentCheck: (i) => agentCheckFor(i),
+      txCheck: (i) => txCheck(i),
+      spendCap: createSpendCap(db, baseConfig.spendCapUsdMicroPerHour),
+    });
+
+  beforeEach(() => {
+    db = openDb(":memory:");
+    facilitator = new FakeFacilitator();
+    runs = [];
+    txCheck = async (input) => (runs.push(input), fakeTxOutcome(`x${runs.length}`));
+  });
+
+  it("asks the Deep price for hex or base64 transaction bytes, and rejects anything else with 400", async () => {
+    const app = make();
+    const res = await request(app).post(PATH).send(BODY);
+    expect(res.status).toBe(402);
+    // $0.10 in USDC's 6-decimal atomic units.
+    expect(decodePaymentRequiredHeader(res.headers["payment-required"] ?? "").accepts[0]?.amount).toBe("100000");
+    const base64 = Buffer.from(txHex, "hex").toString("base64");
+    expect((await request(app).post(PATH).send({ transaction: base64, tier: "deep" })).status).toBe(402);
+    for (const body of [{ transaction: "zz" }, { transaction: "abcdef" }, { ...BODY, tier: "quick" }, { ...BODY, tier: "standard" }, { tokenId: "0.0.5" }, {}]) {
+      const r = await request(app).post(PATH).send(body);
+      expect(r.status).toBe(400);
+      expect(r.headers["payment-required"]).toBeUndefined();
+    }
+    // The token and address routes do not sell Deep.
+    expect((await request(app).post("/v1/check/token").send({ ...TOKEN, tier: "deep" })).status).toBe(400);
+    expect(runs).toHaveLength(0);
+  });
+
+  it("verifies, runs on the exact bytes, settles and responds with a signed result", async () => {
+    const app = make();
+    const header = await payFor(app, { path: PATH, body: BODY });
+    const res = await request(app).post(PATH).set("PAYMENT-SIGNATURE", header).send(BODY);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ checkId: "x1", check: "tx", tier: "deep" });
+    expect(verifySignedResult(res.body, signer.publicKey)).toBe(true);
+    expect(Buffer.from(runs[0]!.bytes).toString("hex")).toBe(txHex);
+    expect(facilitator.settleCalls).toBe(1);
+  });
+
+  it("answers 503 without settling when every LLM is down, and offers no Quick tier it does not sell", async () => {
+    txCheck = async () => ({ kind: "llm_down" });
+    const app = make();
+    const header = await payFor(app, { path: PATH, body: BODY });
+    const res = await request(app).post(PATH).set("PAYMENT-SIGNATURE", header).send(BODY);
+    expect(res.status).toBe(503);
+    expect(res.body).toMatchObject({ error: "llm_unavailable", message: expect.stringContaining("Deep check could not run") });
+    expect(res.body.offer).toBeUndefined();
     expect(facilitator.settleCalls).toBe(0);
   });
 });

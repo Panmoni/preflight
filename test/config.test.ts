@@ -168,6 +168,7 @@ describe("loadConfig", () => {
     expect(loadConfig(base)).toMatchObject({
       priceQuickUsd: "0.005",
       priceStandardUsd: "0.02",
+      priceDeepUsd: "0.10",
       mirrorNodeUrl: "https://testnet.mirrornode.hedera.com",
       llmTimeoutMs: 4000,
       deepinfraApiKey: undefined,
@@ -188,6 +189,10 @@ describe("loadConfig", () => {
 
   it("refuses a Standard price below Quick", () => {
     expect(() => loadConfig({ ...base, PRICE_QUICK_USD: "0.02", PRICE_STANDARD_USD: "0.01" })).toThrow("must not be below");
+  });
+
+  it("refuses a Deep price below Standard", () => {
+    expect(() => loadConfig({ ...base, PRICE_DEEP_USD: "0.01" })).toThrow("PRICE_DEEP_USD must not be below PRICE_STANDARD_USD");
   });
 
   it("refuses a mirror URL that is not https or carries credentials", () => {

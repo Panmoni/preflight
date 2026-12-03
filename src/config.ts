@@ -16,6 +16,7 @@ export interface Config {
   facilitatorUrls: string[];
   priceQuickUsd: string;
   priceStandardUsd: string;
+  priceDeepUsd: string;
   databasePath: string;
   rateLimitIpPerMin: number;
   rateLimitPayerPerMin: number;
@@ -381,6 +382,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (Number(priceStandardUsd) < Number(priceQuickUsd)) {
     throw new Error("PRICE_STANDARD_USD must not be below PRICE_QUICK_USD");
   }
+  const priceDeepUsd = price(env, "PRICE_DEEP_USD", "0.10");
+  if (Number(priceDeepUsd) < Number(priceStandardUsd)) {
+    throw new Error("PRICE_DEEP_USD must not be below PRICE_STANDARD_USD");
+  }
   const mirrorNodeUrl = env.MIRROR_NODE_URL || DEFAULT_MIRROR_URLS[network];
   let mirror: URL;
   try {
@@ -415,6 +420,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     facilitatorUrls,
     priceQuickUsd,
     priceStandardUsd,
+    priceDeepUsd,
     databasePath,
     rateLimitIpPerMin: int(env, "RATE_LIMIT_IP_PER_MIN", 60),
     rateLimitPayerPerMin: int(env, "RATE_LIMIT_PAYER_PER_MIN", 30),

@@ -21,10 +21,12 @@ import { checkHash, pendingReceiptCount, readReceipt, recordReceipt } from "./re
 import type { SpendCap } from "./spendCap.js";
 import { AGENT_CARD_PATH, agentIdentity, buildAgentCard, identityHeaders } from "./identity.js";
 import type { Signer } from "./signing.js";
-import { TIERS, TOKEN_ID, type Tier, type TokenCheck } from "./checks/token.js";
+import { TOKEN_ID, type Tier, type TokenCheck } from "./checks/token.js";
 import { isAddress, type AddressCheck } from "./checks/address.js";
 import { createGuardStatusReader, type TreasuryGuardView } from "./guard/status.js";
 import { isAgentId, isUaid, type AgentCheck } from "./checks/agent.js";
+import type { TxCheck } from "./checks/tx.js";
+import { decodeTransaction, parseTxBytes } from "./checks/txDecode.js";
 
 export interface AppDeps {
   config: Config;
@@ -33,6 +35,7 @@ export interface AppDeps {
   tokenCheck: TokenCheck;
   addressCheck: AddressCheck;
   agentCheck: AgentCheck;
+  txCheck: TxCheck;
   signer: Signer;
   /** The adaptive policy; built from config with a mirror-node balance when omitted. */
   policy?: Policy;
@@ -44,11 +47,17 @@ export interface AppDeps {
   guardStatus?: () => Promise<TreasuryGuardView>;
 }
 
-type CheckOutcome = Awaited<ReturnType<TokenCheck>> | Awaited<ReturnType<AddressCheck>> | Awaited<ReturnType<AgentCheck>>;
+type CheckOutcome =
+  | Awaited<ReturnType<TokenCheck>>
+  | Awaited<ReturnType<AddressCheck>>
+  | Awaited<ReturnType<AgentCheck>>
+  | Awaited<ReturnType<TxCheck>>;
 
 /** One paid check route: how to validate its body, describe it to buyers and run it. */
 interface CheckRoute {
   path: string;
+  /** The tiers it sells; the first is the default when a body names none. */
+  tiers: readonly [Tier, ...Tier[]];
   isValid(body: Record<string, unknown>): boolean;
   invalidMessage: string;
   description: string;
@@ -64,6 +73,7 @@ export function basePrices(config: Config): Record<Tier, number> {
   return {
     quick: usdToMicro("PRICE_QUICK_USD", config.priceQuickUsd),
     standard: usdToMicro("PRICE_STANDARD_USD", config.priceStandardUsd),
+    deep: usdToMicro("PRICE_DEEP_USD", config.priceDeepUsd),
   };
 }
 
@@ -76,15 +86,25 @@ export function createDefaultPolicy(config: Config, db: Db): Policy {
   });
 }
 
-/** The tier a validated body asks for; Quick when it names none. */
-const tierOf = (body: unknown): Tier => ((body as { tier?: Tier } | undefined)?.tier === "standard" ? "standard" : "quick");
+/** The tier a validated body asks for; the route's default when it names none or one the route does not sell. */
+const tierOf = (route: CheckRoute, body: unknown): Tier => {
+  const asked = (body as { tier?: unknown } | undefined)?.tier;
+  return route.tiers.find((t) => t === asked) ?? route.tiers[0];
+};
+
+/** Transaction bytes from a body the route has validated. */
+const txBytesOf = (body: Record<string, unknown>): Uint8Array => {
+  const bytes = parseTxBytes(body.transaction);
+  if (!bytes) throw new Error("tx route reached with a transaction that does not parse");
+  return bytes;
+};
 
 /** Validate before the paywall, so a malformed request is never asked to pay. */
 const validateBody =
   (route: CheckRoute): RequestHandler =>
   (req, res, next) => {
     const body = req.body as Record<string, unknown> | undefined;
-    const tierOk = body?.tier === undefined || TIERS.includes(body.tier as Tier);
+    const tierOk = body?.tier === undefined || route.tiers.includes(body.tier as Tier);
     if (!body || typeof body !== "object" || !route.isValid(body) || !tierOk) {
       res.status(400).json({ error: "invalid_request", message: route.invalidMessage });
       return;
@@ -93,7 +113,7 @@ const validateBody =
   };
 
 export function createApp(deps: AppDeps): Express {
-  const { config, db, tokenCheck, addressCheck, agentCheck, signer, spendCap } = deps;
+  const { config, db, tokenCheck, addressCheck, agentCheck, txCheck, signer, spendCap } = deps;
   const policy = deps.policy ?? createDefaultPolicy(config, db);
   // Read per request, so a mode or demand change reprices the next 402.
   const priceOf = (tier: Tier) => policy.price(tier);
@@ -250,21 +270,24 @@ export function createApp(deps: AppDeps): Express {
   };
   // Refuses work the current mode does not take (Survival: Quick only; Hibernate: nothing).
   // A paid replay of finished work is still answered from the payment record.
-  const policyGate: RequestHandler = (req, res, next) => {
-    const tier = tierOf(req.body);
-    if (policy.allows(tier)) return next();
-    const paymentId = paymentIdIn(req.get("payment-signature") ?? req.get("x-payment"));
-    if (paymentId !== null && settledPayment.get(paymentId) !== undefined) return next();
-    const { mode } = policy.state();
-    res
-      .status(503)
-      .set("Retry-After", "900")
-      .json({ error: "unavailable_in_mode", mode, message: `Preflight is in ${mode} mode and is not taking ${tier} checks` });
-  };
+  const policyGate =
+    (route: CheckRoute): RequestHandler =>
+    (req, res, next) => {
+      const tier = tierOf(route, req.body);
+      if (policy.allows(tier)) return next();
+      const paymentId = paymentIdIn(req.get("payment-signature") ?? req.get("x-payment"));
+      if (paymentId !== null && settledPayment.get(paymentId) !== undefined) return next();
+      const { mode } = policy.state();
+      res
+        .status(503)
+        .set("Retry-After", "900")
+        .json({ error: "unavailable_in_mode", mode, message: `Preflight is in ${mode} mode and is not taking ${tier} checks` });
+    };
 
   const routes: CheckRoute[] = [
     {
       path: "/v1/check/token",
+      tiers: ["quick", "standard"],
       isValid: (b) => typeof b.tokenId === "string" && TOKEN_ID.test(b.tokenId),
       invalidMessage: 'Body must be JSON with tokenId like 0.0.456858 and an optional tier of "quick" (default) or "standard"',
       description: "Preflight token risk check (Quick: rules only; Standard: rules plus LLM-written reasons)",
@@ -272,6 +295,7 @@ export function createApp(deps: AppDeps): Express {
     },
     {
       path: "/v1/check/address",
+      tiers: ["quick", "standard"],
       isValid: (b) => isAddress(b.address),
       invalidMessage:
         'Body must be JSON with address as a Hedera account ID like 0.0.1234 or a 0x EVM address, and an optional tier of "quick" (default) or "standard"',
@@ -280,6 +304,7 @@ export function createApp(deps: AppDeps): Express {
     },
     {
       path: "/v1/check/agent",
+      tiers: ["quick", "standard"],
       // Exactly one identity: an ERC-8004 agent ID or an HCS-14 UAID.
       isValid: (b) => (b.agentId === undefined ? isUaid(b.uaid) : isAgentId(b.agentId) && b.uaid === undefined),
       invalidMessage:
@@ -287,11 +312,23 @@ export function createApp(deps: AppDeps): Express {
       description: "Preflight agent check (Quick: the identity resolves; Standard: adds ERC-8004 reputation and settled payments)",
       run: (b, tier) => agentCheck(b.agentId === undefined ? { uaid: b.uaid as string, tier } : { agentId: b.agentId as number, tier }),
     },
+    {
+      path: "/v1/check/tx",
+      tiers: ["deep"],
+      isValid: (b) => {
+        const bytes = parseTxBytes(b.transaction);
+        return bytes !== null && decodeTransaction(bytes) !== null;
+      },
+      invalidMessage:
+        'Body must be JSON with transaction as the hex or base64 bytes of a frozen, unsigned Hedera transaction (the Agent Kit\'s RETURN_BYTES output), and an optional tier of "deep" (the only tier)',
+      description: "Preflight Deep transaction check: decodes an unsigned transaction, compares it with the payer's history and explains it",
+      run: (b) => txCheck({ bytes: txBytesOf(b) }),
+    },
   ];
 
   // Validate before the paywall, so a malformed request is never asked to pay, and gate on
   // the mode before it, so a refused request is never charged.
-  for (const route of routes) app.post(route.path, validateBody(route), policyGate);
+  for (const route of routes) app.post(route.path, validateBody(route), policyGate(route));
 
   app.use(
     paymentMiddleware(
@@ -309,7 +346,7 @@ export function createApp(deps: AppDeps): Express {
               // between never turns a lost response into a second charge; the payment hooks still pin
               // the exact payload and request.
               price: (ctx: { adapter: unknown; paymentHeader?: string }) => {
-                const tier = tierOf((ctx.adapter as { getBody(): unknown }).getBody());
+                const tier = tierOf(route, (ctx.adapter as { getBody(): unknown }).getBody());
                 const paymentId = paymentIdIn(ctx.paymentHeader);
                 const taken = paymentId === null ? undefined : (takenPayment.get(paymentId) as { amount_atomic: string; asset: string } | undefined);
                 return taken ? { amount: taken.amount_atomic, asset: taken.asset } : priceOf(tier);
@@ -330,18 +367,21 @@ export function createApp(deps: AppDeps): Express {
         const header = req.get("payment-signature") ?? req.get("x-payment");
         if (!header) throw new Error("paid route reached without a payment header");
         const paymentId = paymentIdOf(decodePaymentSignatureHeader(header));
-        const tier = tierOf(req.body);
+        const tier = tierOf(route, req.body);
         const outcome = await route.run(req.body as Record<string, unknown>, tier);
         if (outcome.kind === "llm_down") {
           // A 4xx/5xx makes the x402 middleware cancel instead of settle, so this payment is never taken.
+          // Quick is offered only where the route sells it; the transaction check has no rules-only tier.
+          const tierName = tier === "deep" ? "Deep" : "Standard";
+          const offersQuick = route.tiers.includes("quick");
           res.status(503).json({
             error: "llm_unavailable",
             ...(outcome.cause === "spend_cap" && { cause: "spend_cap" }),
             message:
               outcome.cause === "spend_cap"
-                ? "This hour's outbound spend cap is reached, so the Standard check could not run. This payment was not settled; Quick is offered instead."
-                : "Every LLM provider is down, so the Standard check could not run. This payment was not settled.",
-            offer: { tier: "quick", price: priceOf("quick"), retry: `POST ${route.path} with tier "quick"` },
+                ? `This hour's outbound spend cap is reached, so the ${tierName} check could not run. This payment was not settled${offersQuick ? "; Quick is offered instead" : ""}.`
+                : `Every LLM provider is down, so the ${tierName} check could not run. This payment was not settled.`,
+            ...(offersQuick && { offer: { tier: "quick", price: priceOf("quick"), retry: `POST ${route.path} with tier "quick"` } }),
           });
           return;
         }
