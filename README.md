@@ -270,6 +270,38 @@ spend cap (`SPEND_CAP_USD_PER_HOUR`, default $0.50), a cap on one data purchase
 (`MAX_PURCHASE_USD`, default $0.01), and an alert when the agent's USDC falls below one day of
 costs (`DAILY_FIXED_COST_USD`, default $0.50, set above the $0.32 estimate on purpose).
 
+## Label set
+
+The address check flags an account only on evidence Preflight holds itself. A third-party score
+can point at an address; it becomes a label only once a source below backs it. Every label cites
+its source, and every verdict names the label-set version it used.
+
+| Tier | Evidence | Hedera source | Label |
+| --- | --- | --- | --- |
+| 1 | Government sanctions designation | OFAC SDN `Digital Currency Address` entries and the UK Sanctions List, matched against a Hedera account's EVM alias | `sanctioned` |
+| 2 | Issuer or law-enforcement action | HTS freezes and KYC revocations by a named issuer, from the mirror node | `issuer-frozen`, `illicit` |
+| 3 | Exploit or scam, checked on chain | Public incident reports, kept only once the named transaction is confirmed on the mirror node | `illicit` |
+| 4 | Clean, attested by the owner | Exchange proof-of-reserves lists, Preflight's own accounts, named DEX and bridge contracts | `must-pass` |
+| 5 | Exposure traced by Preflight | Transfers 1–2 hops out from tier 1–3 accounts, stopping at exchanges, DEXs and bridges, ignoring transfers under $100 | `exposure-1hop`, `exposure-2hop` |
+
+A tier 1–3 hit blocks, tier 5 warns with the hop path, and tier 4 allows. With no hit, behaviour
+signals decide, and the answer says "no evidence of risk", never "safe".
+
+- **Versioned, frozen, hashed.** Each version is one `set.csv` (`address`, `label`, `category`,
+  `tier`, `source`, `source_url`, `source_date`, `onchain_verified`). A new listing makes a new
+  version, never an edit. The file's SHA-256 is posted to HCS.
+- **Rebuilds offline.** Every source is saved as a snapshot with its fetch time and SHA-256, so
+  anyone can rebuild the set to the same hash.
+- **Counts are reported as they are.** OFAC lists no HBAR addresses, so tier 1 holds only EVM
+  aliases and may be empty. Tier 2 is Hedera's strongest native signal.
+
+| Label set | Value |
+| --- | --- |
+| Version | Not frozen yet. Verdicts carry `labelSetVersion: "none"` until v1 is |
+| SHA-256 of `set.csv` | Pending v1 |
+| HCS message holding the hash | Pending v1 |
+| Counts per tier (1 / 2 / 3 / 4 / 5) | Pending v1 |
+
 ## Identity
 
 `GET /.well-known/agent-card.json` is free. It is an ERC-8004 registration file that also lists
