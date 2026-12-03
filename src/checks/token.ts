@@ -90,6 +90,7 @@ export function createTokenCheck(deps: TokenCheckDeps): TokenCheck {
       const written = await writeStandardReasons(
         deps.writers,
         {
+          check: "token",
           tokenId,
           network: deps.network,
           name,
