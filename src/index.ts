@@ -30,7 +30,10 @@ const spendCap = createSpendCap(db, config.spendCapUsdMicroPerHour);
 const facilitators = config.facilitatorUrls.map((url) => new HTTPFacilitatorClient({ url }));
 const alertConfig = loadBalanceAlertConfig();
 if (!alertConfig.ntfy) console.warn(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "alerts_log_only", reason: "NTFY_TOPIC is not set" }));
-const monitor = createBalanceMonitor({ db, config: alertConfig, notify: ntfyNotifier(alertConfig.ntfy) });
+const ntfy = ntfyNotifier(alertConfig.ntfy);
+// Testnet and mainnet may share one ntfy topic, so every alert title names its network.
+const notify: typeof ntfy = (title, message) => ntfy(`${title} [${config.network}]`, message);
+const monitor = createBalanceMonitor({ db, config: alertConfig, notify });
 monitor.start();
 
 // Hosting accrues one ledger row per day: at boot, then hourly to pick up each new day.
@@ -95,7 +98,7 @@ setInterval(evaluatePolicy, 60_000).unref();
 // With no topic configured yet they queue, and post once one is.
 if (!config.hcs) log("warn", { event: "hcs_disabled", reason: "HCS_TOPIC_ID is not set" });
 const hcsWorker = createHcsWorker(db, config.hcs ? createHieroPublisher(config.network, config.hcs) : null, {
-  notify: ntfyNotifier(alertConfig.ntfy),
+  notify,
   // Each post spends HBAR, so it debits the hourly spend cap first.
   spendCap,
 });

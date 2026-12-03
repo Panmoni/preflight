@@ -83,7 +83,7 @@ export function loadBalanceAlertConfig(env: NodeJS.ProcessEnv = process.env): Ba
     throw new Error(`MIN_HBAR must be a whole number of HBAR from 1 to 1000000, got "${minHbarRaw}"`);
   }
 
-  const topic = env.NTFY_TOPIC || "";
+  const topic = env.NTFY_TOPIC?.trim() || "";
   // Mainnet holds real money: the float must never run without someone hearing about it.
   if (network === "hedera:mainnet") {
     if (intervalMs === 0) throw new Error("BALANCE_CHECK_INTERVAL_MIN must be above 0 on mainnet: the balance alert cannot be off");
