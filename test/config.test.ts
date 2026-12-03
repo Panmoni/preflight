@@ -174,7 +174,7 @@ describe("loadConfig", () => {
       llmTimeoutMs: 4000,
       deepinfraApiKey: undefined,
       anthropicApiKey: undefined,
-      labelSetVersion: "v1",
+      labelSetVersion: "v2",
     });
   });
 

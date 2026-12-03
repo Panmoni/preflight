@@ -15,7 +15,7 @@ import type { HederaNetwork } from "../config.js";
 import type { LabelSet } from "../checks/address.js";
 import type { EvidenceTier, LabelHit } from "../checks/addressRules.js";
 
-export const CURRENT_LABEL_SET = "v1";
+export const CURRENT_LABEL_SET = "v2";
 
 export const COLUMNS = ["address", "label", "category", "tier", "source", "source_url", "source_date", "onchain_verified"] as const;
 
