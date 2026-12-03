@@ -80,6 +80,8 @@ export function createApp(deps: AppDeps): Express {
   };
   const builders = new Set(config.builderAccountIds);
   const recordRevenue = (p: SettledPayment) => {
+    // Demand is measured in settled checks, so unpaid requests cannot push prices up.
+    policy.recordRequest();
     recordLedgerRow(db, {
       kind: builders.has(p.payer) ? "revenue_builder" : "revenue_external",
       direction: "in",
@@ -150,10 +152,9 @@ export function createApp(deps: AppDeps): Express {
   app.use(express.json({ limit: "16kb" }));
 
   const settledPayment = db.prepare("SELECT 1 FROM consumed_payments WHERE payment_id = ? AND status = 'settled'");
-  // Counts demand, then refuses work the current mode does not take (Survival: Quick only;
-  // Hibernate: nothing). A paid replay of finished work is still answered from the payment record.
+  // Refuses work the current mode does not take (Survival: Quick only; Hibernate: nothing).
+  // A paid replay of finished work is still answered from the payment record.
   const policyGate: RequestHandler = (req, res, next) => {
-    policy.recordRequest();
     const tier = tierOf(req.body);
     if (policy.allows(tier)) return next();
     const header = req.get("payment-signature") ?? req.get("x-payment");

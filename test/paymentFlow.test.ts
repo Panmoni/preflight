@@ -534,10 +534,15 @@ describe("adaptive policy at the paid route", () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
   });
 
-  it("asks for the demand price once requests pass the threshold", async () => {
+  it("asks for the demand price once paid checks pass the threshold, and ignores unpaid requests", async () => {
     const app = make();
     await policy.evaluate();
-    for (let i = 0; i < 31; i++) await request(app).post("/v1/check/token").send(TOKEN);
+    for (let i = 0; i < 40; i++) await request(app).post("/v1/check/token").send(TOKEN); // 402s only
+    expect((await policy.evaluate()).demandPricing).toBe(false);
+    for (let i = 0; i < 31; i++) {
+      const header = await payFor(app);
+      expect((await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN)).status).toBe(200);
+    }
     await policy.evaluate();
     expect(await amountAsked(app, TOKEN)).toBe("7500"); // $0.005 + 50%
     expect(await amountAsked(app, { ...TOKEN, tier: "standard" })).toBe("30000");

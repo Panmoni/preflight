@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config.js";
 import { openDb, type Db } from "../src/db.js";
 import { recordLedgerRow } from "../src/ledger.js";
-import { createPolicy, MODE_HOLD_MS, modeAllows, netBurnUsdMicro, priceUsdMicro, SURGE_MIN_MS } from "../src/policy.js";
+import { createPolicy, MODE_HOLD_MS, modeAllows, netBurnUsdMicro, priceUsdMicro, SURGE_MIN_MS, BALANCE_STALE_MS } from "../src/policy.js";
 
 const config = loadConfig({ PREFLIGHT_ACCOUNT_ID: "0.0.7001", HCS_TOPIC_ID: "0.0.4242" });
 const QUICK = "quick";
@@ -141,7 +141,7 @@ describe("createPolicy", () => {
     await p.evaluate();
     for (let i = 0; i < 31; i++) p.recordRequest();
     let s = await p.evaluate();
-    expect(s).toMatchObject({ demandPricing: true, requestsPerMinute: 31 });
+    expect(s).toMatchObject({ demandPricing: true, paidChecksPerMinute: 31 });
     expect(p.price(QUICK)).toBe("$0.0015");
     expect(outbox(db)[1]).toMatchObject({ demandPricing: true, prices: { [QUICK]: "0.001500" } });
 
@@ -154,19 +154,37 @@ describe("createPolicy", () => {
     expect(outbox(db)).toHaveLength(3);
   });
 
-  it("keeps the mode when the balance cannot be read", async () => {
+  it("publishes nothing before the first balance read, and drops to Survival once the balance is stale", async () => {
+    let up = false;
     const p = createPolicy({
       db,
       config,
       basePrices,
       fetchBalanceUsdMicro: async () => {
-        throw new Error("mirror node down");
+        if (!up) throw new Error("mirror node down");
+        return balance;
       },
       now: () => now,
     });
-    const s = await p.evaluate();
-    expect(s).toMatchObject({ mode: "healthy", balanceUsd: null, runwayDays: null });
-    expect(events(db)).toHaveLength(1); // the starting prices are still published
+    for (let i = 0; i < 31; i++) p.recordRequest(); // demand alone must not publish an undecided mode
+    expect(await p.evaluate()).toMatchObject({ mode: "healthy", balanceUsd: null, runwayDays: null, demandPricing: false });
+    expect(events(db)).toHaveLength(0);
+
+    now += BALANCE_STALE_MS;
+    expect((await p.evaluate()).mode).toBe("survival");
+    expect(outbox(db)[0]).toMatchObject({ mode: "survival", previousMode: null, reason: expect.stringMatching(/balance unknown/) });
+
+    up = true; // a good read brings it back, after the hold
+    now += MODE_HOLD_MS;
+    expect((await p.evaluate()).mode).toBe("healthy");
+  });
+
+  it("enters Hibernate at once, without waiting out the hold", async () => {
+    const p = make();
+    await p.evaluate(); // healthy at T0
+    balance = 0;
+    now += MIN;
+    expect((await p.evaluate()).mode).toBe("hibernate");
   });
 
   it("keeps its mode, hold and demand pricing across a restart", async () => {

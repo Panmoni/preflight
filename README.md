@@ -131,10 +131,13 @@ burn is zero or negative, runway is unlimited. The runway sets the mode:
 | Hibernate | balance < 1 day of `DAILY_FIXED_COST_USD` | > 2 days | no new work |
 
 - **Hysteresis and hold.** Each mode's enter and leave lines are apart. A mode also holds 15
-  minutes before it changes again, and the hold survives a restart.
-- **Demand pricing.** Prices rise `DEMAND_PRICE_UP_PCT` (default 50%) while paid-route requests
-  exceed `DEMAND_RPM_THRESHOLD` per minute (default 30). They fall back once requests drop to
-  half the threshold, after at least 5 minutes.
+  minutes before it changes again, and the hold survives a restart. Entering Hibernate skips the
+  hold: it is the floor that stops a drained agent taking work.
+- **Fails closed.** If the balance cannot be read for 10 minutes, the agent drops to Survival.
+  Nothing is published until the first balance read sets a mode.
+- **Demand pricing.** Prices rise `DEMAND_PRICE_UP_PCT` (default 50%) while settled paid checks
+  exceed `DEMAND_RPM_THRESHOLD` per minute (default 30). They fall back once that drops to half
+  the threshold, after at least 5 minutes. Unpaid requests never count.
 - **Refused work is never charged.** A request the mode does not take gets a 503 before the
   402. A paid replay of finished work is still answered from the payment record.
 - **On HCS.** Each mode or price change writes a `policy_events` row and an HCS outbox message

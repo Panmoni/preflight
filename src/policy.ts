@@ -14,6 +14,8 @@ import { nextMode, runwayDays, type Mode } from "./runway.js";
 
 /** A mode holds this long before it may change again. */
 export const MODE_HOLD_MS = 15 * 60_000;
+/** With no balance read for this long, the agent drops to Survival rather than keep working blind. */
+export const BALANCE_STALE_MS = 10 * 60_000;
 /** Demand pricing stays on at least this long once it switches on. */
 export const SURGE_MIN_MS = 5 * 60_000;
 /** Lean raises every tier above Quick by this much, in percent. */
@@ -26,7 +28,7 @@ export interface PolicyState {
   mode: Mode;
   modeSince: string | null;
   demandPricing: boolean;
-  requestsPerMinute: number;
+  paidChecksPerMinute: number;
   /** Current price per tier, in USD. */
   prices: Record<string, string>;
   balanceUsd: string | null;
@@ -36,7 +38,7 @@ export interface PolicyState {
 }
 
 export interface Policy {
-  /** Count one request to a paid route, for demand pricing. */
+  /** Count one settled paid check, for demand pricing. Unpaid requests never count, so nobody can raise prices for free. */
   recordRequest(): void;
   /** Read the balance and books, apply any mode or price change, and return the new state. */
   evaluate(): Promise<PolicyState>;
@@ -140,6 +142,8 @@ export function createPolicy(deps: PolicyDeps): Policy {
     evaluatedAt: null,
   };
   let inFlight: Promise<PolicyState> | null = null;
+  // The staleness clock starts at boot, so an agent that never reads its balance still fails closed.
+  let lastBalanceAt = now();
 
   const effectiveMode = (): Mode => mode ?? "healthy";
   const tiers = Object.keys(basePrices) as Tier[];
@@ -159,7 +163,7 @@ export function createPolicy(deps: PolicyDeps): Policy {
       mode: effectiveMode(),
       modeSince,
       demandPricing: demand,
-      requestsPerMinute: counter.perMinute(),
+      paidChecksPerMinute: counter.perMinute(),
       prices: pricesFor(effectiveMode(), demand),
       ...reading,
     };
@@ -171,7 +175,7 @@ export function createPolicy(deps: PolicyDeps): Policy {
       balance = await deps.fetchBalanceUsdMicro();
       if (!Number.isSafeInteger(balance)) throw new Error(`balance is not an integer micro-USD amount: ${balance}`);
     } catch (err) {
-      // Without a balance the mode stays put; demand pricing still follows traffic.
+      // Without a balance the mode stays put, until the reading is stale (below).
       balance = null;
       log("error", { event: "policy_balance_failed", error: String(err) });
     }
@@ -184,28 +188,38 @@ export function createPolicy(deps: PolicyDeps): Policy {
     let nextModeValue = mode;
     let nextModeSince = modeSince;
     let runway: number | null = null;
+    let want: Mode | null = null;
+    let why = "";
     if (balance !== null) {
       runway = runwayDays(balance, burn);
-      const want = nextMode(mode, balance, runway, fixedCostUsdMicroPerDay);
-      const held = modeSince !== null && t - Date.parse(modeSince) < MODE_HOLD_MS;
-      if (want !== mode && !held) {
-        reasons.push(`mode ${mode ?? "start"} -> ${want}`);
-        nextModeValue = want;
-        nextModeSince = at;
-      }
+      want = nextMode(mode, balance, runway, fixedCostUsdMicroPerDay);
+    } else if (t - lastBalanceAt >= BALANCE_STALE_MS && mode !== "survival" && mode !== "hibernate") {
+      // Fail closed: a drained agent must not keep selling Standard checks because the mirror node is down.
+      want = "survival";
+      why = ` (balance unknown for ${Math.floor((t - lastBalanceAt) / 60_000)} min)`;
+    }
+    // Hibernate is the money-safety floor, so entering it skips the hold.
+    const held = modeSince !== null && t - Date.parse(modeSince) < MODE_HOLD_MS && want !== "hibernate";
+    if (want !== null && want !== mode && !held) {
+      reasons.push(`mode ${mode ?? "start"} -> ${want}${why}`);
+      nextModeValue = want;
+      nextModeSince = at;
     }
 
     const rpm = counter.perMinute();
     let nextDemand = demand;
     let nextDemandSince = demandSince;
-    if (!demand && rpm > demandRpmThreshold) {
+    // No demand pricing until a mode is known, so nothing is published before the first balance read.
+    if (nextModeValue === null) {
+      // Leave demand as it is.
+    } else if (!demand && rpm > demandRpmThreshold) {
       nextDemand = true;
       nextDemandSince = at;
-      reasons.push(`demand pricing on at ${rpm} requests/min`);
+      reasons.push(`demand pricing on at ${rpm} paid checks/min`);
     } else if (demand && rpm <= demandRpmThreshold / 2 && (demandSince === null || t - Date.parse(demandSince) >= SURGE_MIN_MS)) {
       nextDemand = false;
       nextDemandSince = at;
-      reasons.push(`demand pricing off at ${rpm} requests/min`);
+      reasons.push(`demand pricing off at ${rpm} paid checks/min`);
     }
 
     const nextReading = {
@@ -219,7 +233,8 @@ export function createPolicy(deps: PolicyDeps): Policy {
     const prices = pricesFor(shownMode, nextDemand);
     const modeChanged = nextModeValue !== mode;
     const priceChanged = JSON.stringify(prices) !== JSON.stringify(published);
-    if (modeChanged || priceChanged) {
+    // Nothing is published until a mode is known: the books never claim a mode nobody decided.
+    if (nextModeValue !== null && (modeChanged || priceChanged)) {
       if (priceChanged) reasons.push("prices changed");
       const reason = reasons.join("; ");
       const message = {
@@ -233,7 +248,7 @@ export function createPolicy(deps: PolicyDeps): Policy {
         demandPricing: nextDemand,
         prices,
         ...nextReading,
-        requestsPerMinute: rpm,
+        paidChecksPerMinute: rpm,
         reason,
         ...(shownMode === "hibernate" && mode !== "hibernate" ? { notice: "shutdown: refusing new work until the balance recovers" } : {}),
         ...(mode === "hibernate" && shownMode !== "hibernate" ? { notice: "resumed: accepting work again" } : {}),
@@ -255,6 +270,7 @@ export function createPolicy(deps: PolicyDeps): Policy {
     demand = nextDemand;
     demandSince = nextDemandSince;
     reading = nextReading;
+    if (balance !== null) lastBalanceAt = t;
     return state();
   }
 
