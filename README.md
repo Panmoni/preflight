@@ -73,7 +73,9 @@ pnpm identity:register --send   # registers in the ERC-8004 IdentityRegistry on 
 pnpm identity:uaid              # prints the HCS-14 UAID for the mainnet agent (no transaction)
 ```
 
-Set the printed `ERC8004_AGENT_ID` and `HCS14_UAID` in the service's environment. With
+Set `PUBLIC_BASE_URL` to the public https origin first; the card's URLs and the agentURI come
+from it. Registration is signed by a dedicated owner account (`ERC8004_OWNER_ACCOUNT_ID`), never
+the payment account. Set the printed `ERC8004_AGENT_ID` and `HCS14_UAID` in the service's environment. With
 `ERC8004_AGENT_ID` already set, `identity:register` updates the agentURI instead.
 
 ## License
