@@ -99,13 +99,17 @@ export function httpsUrl(key: string, raw: string, shown: string): URL {
   return url;
 }
 
-function publicBaseUrl(raw: string | null, port: number): string {
-  if (raw === null) return `http://localhost:${port}`;
-  const url = httpsUrl("PUBLIC_BASE_URL", raw, `"${raw}" (e.g. https://preflight.example)`);
+/** An https origin (http only for localhost), with no path, query or credentials. */
+function httpsOrigin(key: string, raw: string, example: string): string {
+  const url = httpsUrl(key, raw, `"${raw}" (e.g. ${example})`);
   if (url.pathname !== "/" || url.search || url.hash || url.username || url.password) {
-    throw new Error("PUBLIC_BASE_URL must be an origin only, with no path, query or credentials");
+    throw new Error(`${key} must give origins only, with no path, query or credentials`);
   }
   return url.origin;
+}
+
+function publicBaseUrl(raw: string | null, port: number): string {
+  return raw === null ? `http://localhost:${port}` : httpsOrigin("PUBLIC_BASE_URL", raw, "https://preflight.example");
 }
 
 const PAYER_NAME = /^[\p{L}\p{N} .'&()_-]{1,40}$/u;
@@ -132,13 +136,7 @@ function peerUrls(raw: string | null): string[] {
     .split(",")
     .map((u) => u.trim())
     .filter(Boolean)
-    .map((u) => {
-      const url = httpsUrl("BOOKS_PEER_URLS", u, `"${u}" (e.g. https://mainnet.preflight.example)`);
-      if (url.pathname !== "/" || url.search || url.hash || url.username || url.password) {
-        throw new Error("BOOKS_PEER_URLS must list origins only, with no path, query or credentials");
-      }
-      return url.origin;
-    });
+    .map((u) => httpsOrigin("BOOKS_PEER_URLS", u, "https://mainnet.preflight.example"));
 }
 
 function agentId(raw: string | null): number | null {
