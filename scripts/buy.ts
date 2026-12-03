@@ -6,10 +6,12 @@
 // Needs PREFLIGHT_ACCOUNT_ID and PREFLIGHT_PRIVATE_KEY for the agent's account, with
 // USDC associated and funded, and the same DATABASE_PATH the service uses. Debits the
 // hourly spend cap like any other buy. Exits 0 and prints the HashScan link once the
-// purchase settles and is booked; exits 1 otherwise.
+// purchase settles and is booked; exits 1 otherwise, naming any transaction that may
+// have settled without a cost row.
 
-import { createAgentPaymentClient, createBuyer } from "../src/buyer.js";
-import { loadConfig } from "../src/config.js";
+import type { PrivateKey } from "@x402/hedera";
+import { createAgentPaymentClient, createBuyer, PurchaseError } from "../src/buyer.js";
+import { type Config, loadConfig } from "../src/config.js";
 import { openDb } from "../src/db.js";
 import { parsePrivateKey } from "../src/hederaKey.js";
 import { DATA_PRODUCTS } from "../src/sellers.js";
@@ -22,12 +24,17 @@ if (!product) {
   process.exit(1);
 }
 
-let config, key;
-try {
-  config = loadConfig();
+function setup(): { config: Config; key: PrivateKey } {
+  const config = loadConfig();
   const keyText = process.env.PREFLIGHT_PRIVATE_KEY;
   if (!keyText) throw new Error("Set PREFLIGHT_PRIVATE_KEY to the agent account's key (see env.example).");
-  key = parsePrivateKey("PREFLIGHT_PRIVATE_KEY", keyText);
+  return { config, key: parsePrivateKey("PREFLIGHT_PRIVATE_KEY", keyText) };
+}
+
+let config: Config;
+let key: PrivateKey;
+try {
+  ({ config, key } = setup());
 } catch (err) {
   console.error(err instanceof Error ? err.message : String(err));
   process.exit(1);
@@ -47,15 +54,18 @@ try {
   const p = await buyer.buy(product, subject);
   console.log("Data:", JSON.stringify(p.data).slice(0, 500));
   console.log(`Cost: ${p.costUsdMicro} micro-USD`);
-  if (!p.txId) {
-    console.error("Delivered without a settle receipt: the cost is NOT booked. Find the transfer on HashScan and book it.");
-    process.exit(1);
-  }
-  console.log(`Settled: ${p.txId}${p.booked ? "" : " (already booked)"}`);
+  console.log(`Transaction: ${p.txId}`);
   console.log(`HashScan: ${p.hashscanUrl}`);
+  if (!p.booked) {
+    console.error("The cost is NOT booked. Check the transaction on HashScan and book it by hand if it settled.");
+    process.exitCode = 1;
+  }
 } catch (err) {
   console.error(`Purchase failed: ${err instanceof Error ? err.message : String(err)}`);
-  process.exit(1);
+  if (err instanceof PurchaseError && err.txId) {
+    console.error(`A payment was sent as ${err.txId}; it is ${err.booked ? "booked" : "NOT booked"}. Check it on HashScan.`);
+  }
+  process.exitCode = 1;
 } finally {
   db.close();
 }
