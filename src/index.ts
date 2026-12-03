@@ -74,7 +74,7 @@ const llmHooks = {
 
 const tokenCheck = createTokenCheck({ network: config.network, mirror, writers, labelSetVersion: config.labelSetVersion, ...llmHooks });
 // No label set is loaded yet (PAN-551), so address results say "none" and note that no lists were checked.
-const addressCheck = createAddressCheck({ network: config.network, mirror, writers, labels: null, pastVerdicts: pastVerdictsFromDb(db), ...llmHooks });
+const addressCheck = createAddressCheck({ network: config.network, mirror, writers, labels: null, pastVerdicts: pastVerdictsFromDb(db, config.network), ...llmHooks });
 
 // The adaptive policy re-reads the balance and the books every minute, starting now. Until the
 // first read lands, prices are the base prices. Not awaited, so the signal handlers below

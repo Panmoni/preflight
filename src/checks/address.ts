@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import type { HederaNetwork } from "../config.js";
 import type { Db } from "../db.js";
 import { writeStandardReasons, type LlmUsage, type ReasonWriter, type WriteOutcome } from "../llm.js";
-import type { MirrorNode } from "../mirrorNode.js";
+import { longZeroAddress, type MirrorNode } from "../mirrorNode.js";
 import {
   ACTIVITY_UNREAD_REASON,
   CONTRACT_UNREAD_REASON,
@@ -23,15 +23,16 @@ import {
 import { cleanLabel, type Tier } from "./token.js";
 import type { Confidence, Severity, Verdict } from "./tokenRules.js";
 
-export const ACCOUNT_ID = /^0\.0\.\d{1,19}$/;
+/** No leading zeros: the mirror node normalises them, and the answer would then not match the ask. */
+export const ACCOUNT_ID = /^0\.0\.(0|[1-9]\d{0,18})$/;
 export const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 export const isAddress = (v: unknown): v is string => typeof v === "string" && (ACCOUNT_ID.test(v) || EVM_ADDRESS.test(v));
 
 /** A frozen, versioned label set. PAN-551 builds it; until then the check runs with none. */
 export interface LabelSet {
   version: string;
-  /** Every entry for the account's ID or EVM address (lower-case 0x). */
-  lookup(keys: { id: string | null; evmAddress: string | null }): LabelHit[];
+  /** Every entry for any of the keys: the account ID and each lower-case 0x form (alias, long-zero, as asked). */
+  lookup(keys: string[]): LabelHit[];
 }
 
 /** Settled past Preflight verdicts on an account, newest first. */
@@ -83,22 +84,26 @@ export interface AddressCheckDeps {
 /** Reasons that say what the rules could not read; kept whatever the model writes. */
 const GAP_REASONS = new Set([NO_LABEL_SET_REASON, ACTIVITY_UNREAD_REASON, CONTRACT_UNREAD_REASON]);
 
+/** Label evidence and critical findings keep the rules' own wording, so a model cannot drop or soften them. */
+const isPinned = (f: { code: string; severity: string }) => f.code.startsWith("label_") || f.severity === "critical";
+
 const hashscanAccount = (network: HederaNetwork, id: string) =>
   `https://hashscan.io/${network === "hedera:mainnet" ? "mainnet" : "testnet"}/account/${id}`;
 
 const MAX_PAST_VERDICTS = 20;
 
 /** Past verdicts from this agent's own settled address checks. */
-export function pastVerdictsFromDb(db: Db): PastVerdicts {
+export function pastVerdictsFromDb(db: Db, network: HederaNetwork): PastVerdicts {
+  // The same 0.0.N is a different account on each network.
   const stmt = db.prepare(
     `SELECT json_extract(result_json, '$.verdict') AS verdict, json_extract(result_json, '$.checkedAt') AS checkedAt
      FROM consumed_payments
      WHERE status = 'settled' AND json_extract(result_json, '$.check') = 'address'
-       AND json_extract(result_json, '$.account.id') = ?
+       AND json_extract(result_json, '$.network') = ? AND json_extract(result_json, '$.account.id') = ?
      ORDER BY checkedAt DESC LIMIT ${MAX_PAST_VERDICTS}`,
   );
   return (accountId) =>
-    (stmt.all(accountId) as Array<{ verdict: unknown; checkedAt: unknown }>).flatMap((r) =>
+    (stmt.all(network, accountId) as Array<{ verdict: unknown; checkedAt: unknown }>).flatMap((r) =>
       (r.verdict === "allow" || r.verdict === "warn" || r.verdict === "block") && typeof r.checkedAt === "string"
         ? [{ verdict: r.verdict, checkedAt: r.checkedAt }]
         : [],
@@ -118,7 +123,8 @@ export function createAddressCheck(deps: AddressCheckDeps): AddressCheck {
       ? { id: reading.account.account, evmAddress: reading.account.evm_address?.toLowerCase() ?? evmInput }
       : { id: evmInput ? null : address, evmAddress: evmInput };
 
-    const labels = deps.labels ? deps.labels.lookup(account) : null;
+    const keys = [account.id, account.evmAddress, evmInput, account.id ? longZeroAddress(account.id) : null];
+    const labels = deps.labels ? deps.labels.lookup([...new Set(keys.filter((k): k is string => k !== null))]) : null;
     let past: PastVerdict[] | null = null;
     if (reading) {
       try {
@@ -147,7 +153,9 @@ export function createAddressCheck(deps: AddressCheckDeps): AddressCheck {
           network: deps.network,
           memo,
           isContract: reading.isContract,
-          recentTransactions: reading.recent,
+          recentTransactions: reading.activity ? reading.recent : null,
+          activityTruncated: reading.activity ? reading.activity.truncated : null,
+          labelSetLoaded: labels !== null,
           verdict: rules.verdict,
           score: rules.score,
           findings: rules.findings,
@@ -157,8 +165,9 @@ export function createAddressCheck(deps: AddressCheckDeps): AddressCheck {
       );
       if (written.status === "down") return { kind: "llm_down" };
       if (written.status === "ok") {
-        // The model writes the reasons; a gap in what the rules could read is stated regardless.
-        reasons = [...written.reasons, ...rules.reasons.filter((r) => GAP_REASONS.has(r))];
+        // The model writes the reasons; pinned findings and gaps in what the rules could read are stated regardless.
+        const pinned = rules.findings.filter(isPinned).map((f) => f.reason);
+        reasons = [...pinned, ...written.reasons, ...rules.reasons.filter((r) => GAP_REASONS.has(r))];
         llm = written.model;
       } else {
         llm = "unavailable";

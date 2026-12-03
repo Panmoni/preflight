@@ -163,13 +163,16 @@ as the token check.
 | Quick | Rules on mirror-node data: account age; key structure (no key yet, key list or threshold key); recent activity (none, or dormant 180+ days); smart contract or not; deleted; label-set hits; past Preflight verdicts on the account | $0.005 |
 | Standard | The same rules and score, with reasons written by the same models, which also sum up the pattern of the last 25 transactions | $0.02 |
 
-- **Label evidence decides first.** A tier 1–3 label-set hit blocks, tier 4 (owner-attested
-  clean) allows, tier 5 (exposure) warns. Until a label set is loaded the response says
+- **Label evidence decides first.** A tier 1–3 label-set hit blocks. Tier 5 (exposure) warns at
+  least, and blocks when other signals add up. Tier 4 (owner-attested clean) allows, unless a
+  tier 1–3 or tier 5 hit or a deleted account outranks it. Until a label set is loaded the response says
   `labelSetVersion: "none"`, confidence drops to medium, and a reason says no lists were checked.
 - **Past verdicts are reported, never scored**, so one verdict cannot feed the next.
-- **Unknown addresses.** An unknown `0.0.x` blocks: a payment to it would fail. An unknown EVM
-  address warns: a payment would create a new account with no history. Label hits still count
-  there, since a sanctioned ETH address usually has no Hedera account yet.
+- **Unknown addresses.** An unknown `0.0.x`, or its long-zero `0x` form, blocks: a payment to it
+  would fail. An unknown EVM alias warns: a payment would create a new account with no history.
+  Label hits still count there, since a sanctioned ETH address usually has no Hedera account yet.
+- **Standard reasons.** Label-set and critical findings keep the rules' own wording, and the
+  model is told which reads failed, so it cannot call unread data clean.
 - The response carries `account: {id, evmAddress}` in place of `token`; everything else matches.
 
 For a buyer agent, reuse `preflightToken` above with the URL `/v1/check/address` and the body
