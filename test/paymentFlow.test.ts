@@ -44,6 +44,8 @@ const baseConfig: Config = {
   labelSetVersion: "none",
   ensName: null,
   ensLookup: null,
+  hcsTopicId: null,
+  policy: { instance: "main", fixedCostUsdMicroPerDay: 250_000, demandRpmThreshold: 30, demandPriceUpPct: 50 },
 };
 
 const signer = createSigner(undefined, "hedera:testnet");

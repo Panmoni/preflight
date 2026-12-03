@@ -105,3 +105,24 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...base, LLM_TIMEOUT_MS: "0" })).toThrow("at least 500");
   });
 });
+
+describe("policy config", () => {
+  it("defaults to the main instance, $0.25 a day fixed, demand pricing +50% over 30 rpm, no topic", () => {
+    const c = loadConfig(base);
+    expect(c.policy).toEqual({ instance: "main", fixedCostUsdMicroPerDay: 250_000, demandRpmThreshold: 30, demandPriceUpPct: 50 });
+    expect(c.hcsTopicId).toBeNull();
+  });
+
+  it("refuses a demo instance that would drain the real agent", () => {
+    expect(() => loadConfig({ ...base, PREFLIGHT_INSTANCE: "demo" })).toThrow(/MAIN_AGENT_ACCOUNT_ID/);
+    expect(() => loadConfig({ ...base, PREFLIGHT_INSTANCE: "demo", MAIN_AGENT_ACCOUNT_ID: "0.0.7001" })).toThrow(/its own account/);
+    expect(loadConfig({ ...base, PREFLIGHT_INSTANCE: "demo", MAIN_AGENT_ACCOUNT_ID: "0.0.9" }).policy.instance).toBe("demo");
+  });
+
+  it("refuses an unknown instance, a malformed topic and a threshold too low to fall back from", () => {
+    expect(() => loadConfig({ ...base, PREFLIGHT_INSTANCE: "staging" })).toThrow(/PREFLIGHT_INSTANCE/);
+    expect(() => loadConfig({ ...base, HCS_TOPIC_ID: "topic" })).toThrow(/HCS_TOPIC_ID/);
+    expect(loadConfig({ ...base, HCS_TOPIC_ID: "0.0.42" }).hcsTopicId).toBe("0.0.42");
+    expect(() => loadConfig({ ...base, DEMAND_RPM_THRESHOLD: "1" })).toThrow(/DEMAND_RPM_THRESHOLD/);
+  });
+});

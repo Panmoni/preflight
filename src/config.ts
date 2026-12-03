@@ -46,6 +46,20 @@ export interface Config {
   ensName: string | null;
   /** Where counterparty ENS names are looked up. Null: the lookup is off. */
   ensLookup: { rpcUrl: string; network: EnsNetwork } | null;
+  /** HCS topic for the public books and policy changes. Null until it exists: messages wait in the outbox. */
+  hcsTopicId: string | null;
+  policy: PolicyConfig;
+}
+
+export interface PolicyConfig {
+  /** "demo" is the separate instance whose float is drained on stage; it may never use the main agent's account. */
+  instance: "main" | "demo";
+  /** Fixed costs per day (hosting plus HCS); Hibernate is judged against this. */
+  fixedCostUsdMicroPerDay: number;
+  /** Paid-route requests per minute above which demand pricing switches on. */
+  demandRpmThreshold: number;
+  /** How far demand pricing raises prices, in percent. */
+  demandPriceUpPct: number;
 }
 
 function optional(env: NodeJS.ProcessEnv, key: string): string | null {
@@ -140,6 +154,7 @@ export interface HostingConfig {
   startDate: string;
 }
 
+/** Hedera entity ID (account or topic). */
 const ACCOUNT_ID = /^0\.0\.\d+$/;
 
 /** Exact decimal USD (up to six places) to integer micro-USD. */
@@ -169,6 +184,25 @@ function hosting(env: NodeJS.ProcessEnv): HostingConfig | null {
     throw new Error(`HOSTING_START_DATE must be a date like 2026-12-03, got "${startDate}"`);
   }
   return { provider, usdMicroPerMonth: usdToMicro("HOSTING_USD_PER_MONTH", monthly), invoiceLine, startDate };
+}
+
+function policy(env: NodeJS.ProcessEnv, payTo: string): PolicyConfig {
+  const instance = env.PREFLIGHT_INSTANCE || "main";
+  if (instance !== "main" && instance !== "demo") throw new Error(`PREFLIGHT_INSTANCE must be main or demo, got "${instance}"`);
+  if (instance === "demo") {
+    // The demo drains its float on stage; pointing it at the real agent's account would drain the real agent.
+    const main = env.MAIN_AGENT_ACCOUNT_ID ?? "";
+    if (!ACCOUNT_ID.test(main)) throw new Error("MAIN_AGENT_ACCOUNT_ID must name the real agent's account when PREFLIGHT_INSTANCE=demo");
+    if (main === payTo) throw new Error("The demo instance must use its own account: PREFLIGHT_ACCOUNT_ID equals MAIN_AGENT_ACCOUNT_ID");
+  }
+  const demandRpmThreshold = int(env, "DEMAND_RPM_THRESHOLD", 30);
+  if (demandRpmThreshold < 2) throw new Error("DEMAND_RPM_THRESHOLD must be at least 2");
+  return {
+    instance,
+    fixedCostUsdMicroPerDay: usdToMicro("FIXED_COST_USD_PER_DAY", env.FIXED_COST_USD_PER_DAY || "0.25"),
+    demandRpmThreshold,
+    demandPriceUpPct: int(env, "DEMAND_PRICE_UP_PCT", 50),
+  };
 }
 
 function int(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
@@ -233,6 +267,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (badBuilder !== undefined) throw new Error(`BUILDER_ACCOUNT_IDS must list Hedera account IDs, got "${badBuilder}"`);
   const maxPurchaseUsdMicro = usdToMicro("MAX_PURCHASE_USD", env.MAX_PURCHASE_USD || "0.01");
   if (maxPurchaseUsdMicro <= 0) throw new Error("MAX_PURCHASE_USD must be above zero");
+  const hcsTopicId = env.HCS_TOPIC_ID?.trim() || null;
+  if (hcsTopicId !== null && !ACCOUNT_ID.test(hcsTopicId)) throw new Error(`HCS_TOPIC_ID must be a topic ID like 0.0.1234567, got "${hcsTopicId}"`);
 
   const port = int(env, "PORT", 8402);
   return {
@@ -264,5 +300,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     labelSetVersion: env.LABEL_SET_VERSION || "none",
     ensName: ensName(optional(env, "ENS_NAME")),
     ensLookup: ensLookup(env),
+    hcsTopicId,
+    policy: policy(env, payTo),
   };
 }
