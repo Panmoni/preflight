@@ -24,9 +24,9 @@
     "guard": "node --env-file-if-exists=.env.guard --import tsx scripts/guard.ts",
     "build:guard": "scripts/build-guard.sh",
     "usdc:associate": "node --env-file-if-exists=.env --import tsx scripts/associate-usdc.ts",
-    "labels:fetch": "node --import tsx scripts/build-set.ts --fetch",
-    "labels:build": "node --import tsx scripts/build-set.ts",
-    "labels:check": "node --import tsx scripts/check-ofac.ts"
+    "labels:fetch": "node --env-file-if-exists=.env --import tsx scripts/build-set.ts --fetch",
+    "labels:build": "node --env-file-if-exists=.env --import tsx scripts/build-set.ts",
+    "labels:check": "node --env-file-if-exists=.env --import tsx scripts/check-ofac.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.16.0",

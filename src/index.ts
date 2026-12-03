@@ -109,7 +109,8 @@ const llmHooks = {
     log("warn", { event: "llm_failed", provider: writer.provider, model: writer.model, status: outcome.status, detail: outcome.detail }),
 };
 
-const tokenCheck = createTokenCheck({ network: config.network, mirror, writers, labelSetVersion: config.labelSetVersion, ...llmHooks });
+// The token check reads no label set, so its answers say "none".
+const tokenCheck = createTokenCheck({ network: config.network, mirror, writers, labelSetVersion: "none", ...llmHooks });
 // The frozen label set: a set.csv whose hash differs from its manifest stops startup. Its hash is
 // queued for HCS once per version. LABEL_SET_VERSION=none runs without one, and address answers say so.
 let labels: LabelSet | null = null;

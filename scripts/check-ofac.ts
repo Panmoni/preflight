@@ -1,9 +1,9 @@
 // Daily listing check: are the live OFAC SDN and UK Sanctions lists still what
 // the current label set was built from?
 //
-//   pnpm labels:check [version]     (default: LABEL_SET_VERSION, else the current version)
+//   pnpm labels:check [version]     (default: LABEL_SET_VERSION unless "none", else the current version)
 //
-// Exit 0: no EVM address added or removed. Exit 1: cut a new version
+// Exit 0: no change that alters a label row. Exit 1: cut a new version
 // (pnpm labels:fetch, then pnpm labels:build). Exit 2: a source could not be read.
 // The OFAC daily check workflow runs this every day through Dec 9, 2026.
 
@@ -15,7 +15,8 @@ import { CURRENT_LABEL_SET, type SetManifest } from "../src/labels/set.js";
 import { download, OFAC_SDN_URL, readSnapshot, UK_SANCTIONS_URL } from "../src/labels/snapshot.js";
 
 const labelsDir = resolve(process.env.LABELS_DIR ?? "labels");
-const version = process.argv[2] ?? (process.env.LABEL_SET_VERSION?.trim() || CURRENT_LABEL_SET);
+const fromEnv = process.env.LABEL_SET_VERSION?.trim();
+const version = process.argv[2] ?? (fromEnv && fromEnv !== "none" ? fromEnv : CURRENT_LABEL_SET);
 
 async function main(): Promise<number> {
   const manifest = JSON.parse(readFileSync(join(labelsDir, "sets", version, "manifest.json"), "utf8")) as SetManifest;
@@ -34,10 +35,10 @@ async function main(): Promise<number> {
   const d = diffListings(frozen, live);
   console.log(JSON.stringify({ version, snapshot: manifest.snapshot, ...d }, null, 2));
   if (d.newVersionNeeded) {
-    console.error(`New EVM listings or delistings since label set ${version}: cut a new version (pnpm labels:fetch, then pnpm labels:build).`);
+    console.error(`Listing changes that alter label rows since label set ${version}: cut a new version (pnpm labels:fetch, then pnpm labels:build).`);
     return 1;
   }
-  console.log(`No EVM listing changes since label set ${version}.`);
+  console.log(`No listing changes to label rows since label set ${version}.`);
   return 0;
 }
 

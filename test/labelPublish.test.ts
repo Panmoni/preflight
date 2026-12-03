@@ -39,4 +39,10 @@ describe("queueLabelSetHash", () => {
     expect(queueLabelSetHash(db, "hedera:testnet", { ...manifest, version: "v2", sha256: "b".repeat(64) })).toBe(true);
     expect(db.prepare("SELECT json_extract(message_json, '$.labelSetVersion') AS v FROM hcs_outbox ORDER BY id").all()).toEqual([{ v: "v1" }, { v: "v2" }]);
   });
+
+  it("announces a new version even when its set.csv has the same hash as an earlier one", () => {
+    const db = openDb(":memory:");
+    queueLabelSetHash(db, "hedera:mainnet", manifest);
+    expect(queueLabelSetHash(db, "hedera:mainnet", { ...manifest, version: "v2" })).toBe(true);
+  });
 });

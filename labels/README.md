@@ -58,7 +58,9 @@ the snapshot was taken.
 | `0.0.3946833` | SaucerSwapV2Factory | DEX | [SaucerSwap deployments](https://docs.saucerswap.finance/developerx/contract-deployments) |
 | `0.0.3949434` | SaucerSwapV2SwapRouter | DEX | [SaucerSwap deployments](https://docs.saucerswap.finance/developerx/contract-deployments) |
 
-These are also the infrastructure where hop tracing (tier 5) stops. Preflight's own
+These are mainnet accounts, so they match only when the service runs on `hedera:mainnet`.
+On testnet only the tier 1 EVM rows apply. These are also the infrastructure where hop
+tracing (tier 5) stops. Preflight's own
 mainnet accounts join the list in the version cut after they exist.
 
 ## Files
@@ -94,8 +96,9 @@ deploy. The new hash is queued for HCS on startup.
 
 Through Dec 9, 2026, the `OFAC daily check` GitHub workflow
 (`.github/workflows/ofac-daily.yml`) runs `pnpm labels:check` every day at 08:00 COT. It
-compares the live OFAC and UK lists with the current version's snapshot and fails when an
-EVM address is added or removed. A failure means: cut a new version.
+compares the live OFAC and UK lists with the current version's snapshot, entry by entry,
+and fails on any change that alters a label row: an EVM or HBAR address listed or
+delisted, or a changed entry name, program or regime. A failure means: cut a new version.
 
 ## What it can't do
 
