@@ -55,8 +55,9 @@ describe("spendWithCap", () => {
     expect(cap.status().spentUsdMicro).toBe(900);
   });
 
-  it("keeps the debit when the call fails, and writes no row", async () => {
+  it("keeps the debit when the call fails, writes no row, and logs the spend as unbooked", async () => {
     const { db, cap } = setup();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     await expect(
       spendWithCap(db, cap, {
         reserveUsdMicro: 300,
@@ -69,12 +70,25 @@ describe("spendWithCap", () => {
     ).rejects.toThrow("provider down");
     expect(cap.status().spentUsdMicro).toBe(300);
     expect(readLedger(db, "hedera:testnet").rows).toHaveLength(0);
+    const logged = JSON.parse(String(errors.mock.calls.at(-1)?.[0]));
+    expect(logged).toMatchObject({ level: "error", event: "spend_unbooked", stage: "call_threw", purpose: "test spend", reserveUsdMicro: 300 });
+    expect(logged.error).toContain("provider down");
+    errors.mockRestore();
   });
 
-  it("writes no row when the call reports nothing billed", async () => {
+  it("writes no row when the call reports nothing billed, and logs the spend as unbooked", async () => {
     const { db, cap } = setup();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     await spendWithCap(db, cap, { reserveUsdMicro: 10, purpose: "test spend", call: async () => null, costRow: () => null });
     expect(readLedger(db, "hedera:testnet").rows).toHaveLength(0);
+    expect(JSON.parse(String(errors.mock.calls.at(-1)?.[0]))).toMatchObject({
+      level: "warn",
+      event: "spend_unbooked",
+      stage: "no_usage",
+      purpose: "test spend",
+      reserveUsdMicro: 10,
+    });
+    errors.mockRestore();
   });
 
   it("still returns what was bought when the cost row cannot be written", async () => {
@@ -83,7 +97,55 @@ describe("spendWithCap", () => {
     const bad = { ...row(5, "bad"), purpose: "" };
     const result = await spendWithCap(db, cap, { reserveUsdMicro: 10, purpose: "test spend", call: async () => "data", costRow: () => bad });
     expect(result).toBe("data");
-    expect(errors).toHaveBeenCalledWith(expect.stringContaining('"event":"cost_row_failed"'));
+    expect(JSON.parse(String(errors.mock.calls.at(-1)?.[0]))).toMatchObject({ event: "cost_row_failed", stage: "record", entry: bad });
+    errors.mockRestore();
+  });
+
+  it("logs a cost row that could not be built", async () => {
+    const { db, cap } = setup();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const costRow = () => {
+      throw new TypeError("no usage");
+    };
+    expect(await spendWithCap(db, cap, { reserveUsdMicro: 10, purpose: "test spend", call: async () => "data", costRow })).toBe("data");
+    const logged = JSON.parse(String(errors.mock.calls.at(-1)?.[0]));
+    expect(logged).toMatchObject({ event: "cost_row_failed", stage: "build", entry: null });
+    expect(logged.error).toContain("TypeError: no usage");
+    errors.mockRestore();
+  });
+
+  it("logs a cost row the ledger dropped as a duplicate", async () => {
+    const { db, cap } = setup();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const spend = { reserveUsdMicro: 10, purpose: "test spend", call: async () => "data", costRow: () => row(5, "same") };
+    await spendWithCap(db, cap, spend);
+    await spendWithCap(db, cap, spend);
+    expect(readLedger(db, "hedera:testnet").rows).toHaveLength(1);
+    expect(JSON.parse(String(errors.mock.calls.at(-1)?.[0]))).toMatchObject({ level: "error", event: "cost_row_duplicate", entry: row(5, "same") });
+    errors.mockRestore();
+  });
+
+  it("debits a billed cost over the reserve against the cap", async () => {
+    const { db, cap } = setup(1000);
+    await spendWithCap(db, cap, { reserveUsdMicro: 100, purpose: "test spend", call: async () => "data", costRow: () => row(150, "over") });
+    expect(cap.status().spentUsdMicro).toBe(150);
+    expect(readLedger(db, "hedera:testnet").rows).toHaveLength(1);
+  });
+
+  it("logs a billed excess the cap cannot take, and still books the row", async () => {
+    const { db, cap } = setup(120);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const result = await spendWithCap(db, cap, { reserveUsdMicro: 100, purpose: "test spend", call: async () => "data", costRow: () => row(150, "over") });
+    expect(result).toBe("data");
+    expect(cap.status().spentUsdMicro).toBe(100);
+    expect(readLedger(db, "hedera:testnet").rows).toHaveLength(1);
+    expect(JSON.parse(String(errors.mock.calls.at(-1)?.[0]))).toMatchObject({
+      level: "error",
+      event: "spend_over_reserve_uncapped",
+      purpose: "test spend",
+      reserveUsdMicro: 100,
+      usdMicro: 150,
+    });
     errors.mockRestore();
   });
 });
@@ -110,16 +172,31 @@ describe("inference cost", () => {
       usdMicro: 250,
       purpose: "Standard reasons for 0.0.456858 (claude-haiku-5-5)",
       evidence: { provider: "anthropic", requestId: "req_9", inputTokens: 2000, outputTokens: 100 },
-      dedupeKey: "inference:anthropic:req_9",
+      dedupeKey: expect.stringMatching(/^inference:[0-9a-f-]{36}$/),
     });
   });
 
-  it("marks a call the provider gave no request ID, and still books it once", () => {
-    const usage = { provider: "deepinfra", model: "m", requestId: null, inputTokens: 1, outputTokens: 1 };
+  it("keys every row uniquely, so a reused provider request ID never drops a real spend", () => {
+    const usage = { provider: "deepinfra", model: "m", requestId: "same", inputTokens: 1, outputTokens: 1 };
     const price = { inputPerMillionUsd: 0.2, outputPerMillionUsd: 0.6 };
-    const a = inferenceCostRow(usage, price, "p");
-    const b = inferenceCostRow(usage, price, "p");
-    expect((a.evidence as { requestId: string }).requestId).toMatch(/^unreported-/);
-    expect(a.dedupeKey).not.toBe(b.dedupeKey);
+    expect(inferenceCostRow(usage, price, "p").dedupeKey).not.toBe(inferenceCostRow(usage, price, "p").dedupeKey);
+  });
+
+  it("marks a call the provider gave no usable request ID as unreported", () => {
+    const price = { inputPerMillionUsd: 0.2, outputPerMillionUsd: 0.6 };
+    for (const requestId of [null, "", 42 as unknown as string]) {
+      const e = inferenceCostRow({ provider: "deepinfra", model: "m", requestId, inputTokens: 1, outputTokens: 1 }, price, "p");
+      expect((e.evidence as { requestId: string }).requestId).toMatch(/^unreported-/);
+    }
+  });
+
+  it("books an estimated cost when the caller gives one, and marks it", () => {
+    const e = inferenceCostRow(
+      { provider: "deepinfra", model: "m", requestId: "r", inputTokens: 0, outputTokens: 0 },
+      { inputPerMillionUsd: 0.2, outputPerMillionUsd: 0.6 },
+      "p",
+      { estimatedUsdMicro: 777 },
+    );
+    expect(e).toMatchObject({ usdMicro: 777, amountAtomic: "777", evidence: { requestId: "r", inputTokens: 0, outputTokens: 0, estimated: true } });
   });
 });

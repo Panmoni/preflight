@@ -1,11 +1,16 @@
 // Every outbound spend goes through spendWithCap: debit the hourly cap with the
 // worst-case cost, make the call, then write the cost ledger row for what was
-// actually billed.
+// actually billed. A billed cost over the reserve is debited too; if the cap
+// cannot take it, that is logged as spend_over_reserve_uncapped.
 //
 // A refused debit throws SpendCapExceeded before the call, so no money moves.
 // A debit is never refunded: a call that fails after its debit still counts
 // toward the hour. The debit commits on its own before the call (spendCap
 // refuses to run inside a transaction), so a later failure cannot undo it.
+//
+// A debited call that books no row is logged for manual repair: spend_unbooked
+// when the call threw or reported no usage, cost_row_failed when the row could
+// not be built or written, cost_row_duplicate when the ledger already held its key.
 
 import { randomUUID } from "node:crypto";
 import type { Db } from "./db.js";
@@ -18,30 +23,50 @@ export interface Spend<T> {
   purpose: string;
   /** The outbound call. Never runs when the debit is refused. */
   call: () => Promise<T>;
-  /** The cost row for what the call billed, or null when it billed nothing. */
+  /** The cost row for what the call billed, or null when it reported no usage. */
   costRow: (result: T) => LedgerEntry | null;
 }
 
+export const errorText = (err: unknown): string => (err instanceof Error ? (err.stack ?? String(err)) : String(err));
+
+const log = (level: "warn" | "error", fields: Record<string, unknown>) =>
+  console.error(JSON.stringify({ at: new Date().toISOString(), level, ...fields }));
+
 export async function spendWithCap<T>(db: Db, cap: SpendCap, spend: Spend<T>): Promise<T> {
-  cap.debit(spend.reserveUsdMicro, spend.purpose);
-  const result = await spend.call();
+  const { purpose, reserveUsdMicro } = spend;
+  cap.debit(reserveUsdMicro, purpose);
+  let result: T;
+  try {
+    result = await spend.call();
+  } catch (err) {
+    // The provider may have billed a call that then failed; nothing is booked for it.
+    log("error", { event: "spend_unbooked", stage: "call_threw", purpose, reserveUsdMicro, error: errorText(err) });
+    throw err;
+  }
+  // The money has moved and the caller holds what it bought, so the call still
+  // succeeds whatever happens to its row. Each failure is logged so the books can be repaired.
   let entry: LedgerEntry | null = null;
   try {
     entry = spend.costRow(result);
-    if (entry) {
-      if (entry.usdMicro > spend.reserveUsdMicro) {
-        console.error(
-          JSON.stringify({ at: new Date().toISOString(), level: "error", event: "spend_over_reserve", purpose: spend.purpose, reserveUsdMicro: spend.reserveUsdMicro, usdMicro: entry.usdMicro }),
-        );
-      }
-      recordLedgerRow(db, entry);
+    if (!entry) {
+      // The call may still have been billed.
+      log("warn", { event: "spend_unbooked", stage: "no_usage", purpose, reserveUsdMicro });
+      return result;
+    }
+    if (!recordLedgerRow(db, entry)) {
+      log("error", { event: "cost_row_duplicate", purpose, entry });
+      return result;
     }
   } catch (err) {
-    // The money has moved and the caller holds what it bought, so the call still
-    // succeeds. The full row goes to the error log so the books can be repaired.
-    console.error(
-      JSON.stringify({ at: new Date().toISOString(), level: "error", event: "cost_row_failed", purpose: spend.purpose, entry, error: String(err) }),
-    );
+    log("error", { event: "cost_row_failed", stage: entry ? "record" : "build", purpose, entry, error: errorText(err) });
+    return result;
+  }
+  if (entry.usdMicro > reserveUsdMicro) {
+    try {
+      cap.debit(entry.usdMicro - reserveUsdMicro, `${purpose} (over reserve)`);
+    } catch (err) {
+      log("error", { event: "spend_over_reserve_uncapped", purpose, reserveUsdMicro, usdMicro: entry.usdMicro, error: errorText(err) });
+    }
   }
   return result;
 }
@@ -66,12 +91,16 @@ export interface InferenceUsage {
   outputTokens: number;
 }
 
-/** The off-chain cost row for one inference call, with its usage as evidence. */
-export function inferenceCostRow(usage: InferenceUsage, price: TokenPrice, purpose: string): LedgerEntry {
-  // Without a provider request ID the row still needs a unique key, and must not
-  // pass off a made-up ID as the provider's.
-  const requestId = usage.requestId ?? `unreported-${randomUUID()}`;
-  const usdMicro = inferenceCostUsdMicro(price, usage.inputTokens, usage.outputTokens);
+/**
+ * The off-chain cost row for one inference call, with its usage as evidence.
+ * estimatedUsdMicro books that amount instead of the priced tokens, for a call
+ * whose reported token counts cannot be trusted; the evidence marks it estimated.
+ */
+export function inferenceCostRow(usage: InferenceUsage, price: TokenPrice, purpose: string, opts: { estimatedUsdMicro?: number } = {}): LedgerEntry {
+  // Without a provider request ID the row must not pass off a made-up ID as the provider's.
+  const requestId = typeof usage.requestId === "string" && usage.requestId !== "" ? usage.requestId : `unreported-${randomUUID()}`;
+  const estimated = opts.estimatedUsdMicro !== undefined;
+  const usdMicro = opts.estimatedUsdMicro ?? inferenceCostUsdMicro(price, usage.inputTokens, usage.outputTokens);
   return {
     kind: "cost",
     direction: "out",
@@ -80,7 +109,9 @@ export function inferenceCostRow(usage: InferenceUsage, price: TokenPrice, purpo
     asset: "USD",
     usdMicro,
     purpose: `${purpose} (${usage.model})`,
-    evidence: { provider: usage.provider, requestId, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens },
-    dedupeKey: `inference:${usage.provider}:${requestId}`,
+    evidence: { provider: usage.provider, requestId, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, ...(estimated && { estimated: true }) },
+    // No write is ever retried, so the key only has to be unique. Keying on the
+    // provider's request ID could only ever drop a real spend on a collision.
+    dedupeKey: `inference:${randomUUID()}`,
   };
 }
