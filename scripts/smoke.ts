@@ -7,8 +7,9 @@
 // Exits 0 and prints the HashScan link once the payment settles; exits 1 otherwise.
 
 import { x402Client, x402HTTPClient } from "@x402/core/client";
-import { createClientHederaSigner, PrivateKey } from "@x402/hedera";
+import { createClientHederaSigner, type PrivateKey } from "@x402/hedera";
 import { ExactHederaScheme } from "@x402/hedera/exact/client";
+import { parsePrivateKey } from "../src/hederaKey.js";
 
 const baseUrl = process.env.SMOKE_BASE_URL ?? "http://localhost:8402";
 const payer = process.env.SMOKE_PAYER_ACCOUNT_ID;
@@ -23,13 +24,11 @@ if (network !== "hedera:testnet") {
   process.exit(1);
 }
 
-// A DER key carries its own type; a raw 32-byte hex key is read as ECDSA, the portal's default.
-const rawHex = keyText.replace(/^0x/, "");
 let key: PrivateKey;
 try {
-  key = /^[0-9a-fA-F]{64}$/.test(rawHex) ? PrivateKey.fromStringECDSA(rawHex) : PrivateKey.fromStringDer(keyText);
+  key = parsePrivateKey("SMOKE_PAYER_PRIVATE_KEY", keyText);
 } catch (err) {
-  console.error(`SMOKE_PAYER_PRIVATE_KEY is neither raw ECDSA hex (64 chars) nor a DER key: ${String(err)}`);
+  console.error(String(err instanceof Error ? err.message : err));
   process.exit(1);
 }
 const signer = createClientHederaSigner(payer, key, { network: "testnet" });
