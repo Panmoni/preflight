@@ -39,14 +39,20 @@ export function usdToMicro(key: string, raw: string): number {
 
 function hosting(env: NodeJS.ProcessEnv): HostingConfig | null {
   const monthly = env.HOSTING_USD_PER_MONTH?.trim() ?? "";
-  if (monthly === "") return null;
   const provider = env.HOSTING_PROVIDER?.trim() ?? "";
   const invoiceLine = env.HOSTING_INVOICE_LINE?.trim() ?? "";
+  if (monthly === "") {
+    // A half-set hosting block would silently drop hosting from the books.
+    if (provider !== "" || invoiceLine !== "") throw new Error("HOSTING_USD_PER_MONTH must be set when HOSTING_PROVIDER or HOSTING_INVOICE_LINE is");
+    return null;
+  }
   if (provider === "" || invoiceLine === "") {
     throw new Error("HOSTING_PROVIDER and HOSTING_INVOICE_LINE must be set when HOSTING_USD_PER_MONTH is");
   }
   const startDate = env.HOSTING_START_DATE || "2026-12-03";
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || Number.isNaN(Date.parse(`${startDate}T00:00:00Z`))) {
+  const parsed = Date.parse(`${startDate}T00:00:00Z`);
+  // The round-trip rejects dates like 2026-02-31, which Date.parse rolls into March.
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || Number.isNaN(parsed) || new Date(parsed).toISOString().slice(0, 10) !== startDate) {
     throw new Error(`HOSTING_START_DATE must be a date like 2026-12-03, got "${startDate}"`);
   }
   return { provider, usdMicroPerMonth: usdToMicro("HOSTING_USD_PER_MONTH", monthly), invoiceLine, startDate };

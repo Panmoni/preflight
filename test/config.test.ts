@@ -32,6 +32,15 @@ describe("ledger and spend-cap config", () => {
     });
   });
 
+  it("refuses a half-set hosting block rather than drop hosting silently", () => {
+    expect(() => loadConfig({ ...base, HOSTING_PROVIDER: "Hetzner" })).toThrow(/HOSTING_USD_PER_MONTH must be set/);
+  });
+
+  it("refuses an impossible start date", () => {
+    const env = { ...base, HOSTING_USD_PER_MONTH: "6", HOSTING_PROVIDER: "p", HOSTING_INVOICE_LINE: "l", HOSTING_START_DATE: "2026-02-31" };
+    expect(() => loadConfig(env)).toThrow(/HOSTING_START_DATE/);
+  });
+
   it("treats an empty hosting start date as the default", () => {
     const env = { ...base, HOSTING_USD_PER_MONTH: "6", HOSTING_PROVIDER: "p", HOSTING_INVOICE_LINE: "l", HOSTING_START_DATE: "" };
     expect(loadConfig(env).hosting?.startDate).toBe("2026-12-03");
