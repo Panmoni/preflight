@@ -95,6 +95,8 @@ setInterval(evaluatePolicy, 60_000).unref();
 if (!config.hcs) log("warn", { event: "hcs_disabled", reason: "HCS_TOPIC_ID is not set" });
 const hcsWorker = createHcsWorker(db, config.hcs ? createHieroPublisher(config.network, config.hcs) : null, {
   notify: ntfyNotifier(alertConfig.ntfy),
+  // Each post spends HBAR, so it debits the hourly spend cap first.
+  spendCap: createSpendCap(db, config.spendCapUsdMicroPerHour),
 });
 hcsWorker.start();
 
@@ -107,11 +109,14 @@ const server = createApp({ config, db, facilitators, tokenCheck, addressCheck, s
 function shutdown(signal: string) {
   console.log(`preflight stopping on ${signal}`);
   monitor.stop();
-  hcsWorker.stop();
+  // A cycle mid-post must record its sequence number before the database closes.
+  const hcsIdle = hcsWorker.stop();
   server.close((err) => {
     if (err) console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "shutdown_close_failed", error: String(err) }));
-    db.close();
-    process.exit(err ? 1 : 0);
+    void hcsIdle.finally(() => {
+      db.close();
+      process.exit(err ? 1 : 0);
+    });
   });
   server.closeIdleConnections();
   setTimeout(() => {

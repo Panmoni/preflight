@@ -1,6 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDb, type Db } from "../src/db.js";
-import { ALERT_AFTER_FAILURES, createHcsWorker, drainOutbox, outboxStatus, retryDelayMs, type HcsPublisher } from "../src/hcs.js";
+import {
+  ALERT_AFTER_FAILURES,
+  createHcsWorker,
+  drainOutbox,
+  HCS_FEE_USD_MICRO,
+  outboxStatus,
+  retryDelayMs,
+  type HcsPublisher,
+} from "../src/hcs.js";
+import { createSpendCap } from "../src/spendCap.js";
 import { BATCH_MAX_AGE_MS, checkHash, readReceipt, recordReceipt } from "../src/receipts.js";
 
 class FakePublisher implements HcsPublisher {
@@ -38,7 +47,7 @@ let notified: string[];
 async function failTimes(n: number) {
   pub.failing = true;
   for (let i = 0; i < n; i++) {
-    await drainOutbox(db, pub, now, async (title) => void notified.push(title));
+    await drainOutbox(db, pub, { now, notify: async (title) => void notified.push(title) });
     clock += retryDelayMs(i + 1);
   }
   pub.failing = false;
@@ -60,27 +69,27 @@ describe("HCS outbox", () => {
 
   it("posts every row in order and records the topic and sequence number", async () => {
     enqueue(3);
-    expect(await drainOutbox(db, pub, now)).toBe(3);
+    expect(await drainOutbox(db, pub, { now })).toBe(3);
     expect(pub.sent).toEqual(['{"n":0}', '{"n":1}', '{"n":2}']);
     expect(rows().map((r) => [r.hcs_posted, r.sequence_number, r.topic_id])).toEqual([
       [1, 1, "0.0.9001"],
       [1, 2, "0.0.9001"],
       [1, 3, "0.0.9001"],
     ]);
-    expect(await drainOutbox(db, pub, now)).toBe(0);
+    expect(await drainOutbox(db, pub, { now })).toBe(0);
   });
 
   it("stops at a failed post, counts the retry, and waits out the backoff", async () => {
     enqueue(2);
     pub.failing = true;
-    expect(await drainOutbox(db, pub, now)).toBe(0);
+    expect(await drainOutbox(db, pub, { now })).toBe(0);
     pub.failing = false;
     expect(rows().map((r) => r.attempts)).toEqual([1, 0]);
     // Too soon: nothing is tried.
     clock += retryDelayMs(1) - 1;
-    expect(await drainOutbox(db, pub, now)).toBe(0);
+    expect(await drainOutbox(db, pub, { now })).toBe(0);
     clock += 1;
-    expect(await drainOutbox(db, pub, now)).toBe(2);
+    expect(await drainOutbox(db, pub, { now })).toBe(2);
     expect(pub.sent).toEqual(['{"n":0}', '{"n":1}']);
   });
 
@@ -91,19 +100,60 @@ describe("HCS outbox", () => {
     expect(alerts).toHaveLength(1);
     expect(JSON.parse(alerts[0]!)).toMatchObject({ alert: "hcs_post_failing", attempts: ALERT_AFTER_FAILURES, unposted: 2 });
     expect(notified).toEqual(["Preflight: HCS posts failing"]);
-    expect(outboxStatus(db)).toMatchObject({ unposted: 2, headAttempts: ALERT_AFTER_FAILURES + 1, headLastError: "Error: UNAVAILABLE" });
+    expect(outboxStatus(db)).toEqual({ unposted: 2, oldestUnpostedAt: expect.any(String), headAttempts: ALERT_AFTER_FAILURES + 1 });
 
-    expect(await drainOutbox(db, pub, now)).toBe(3);
+    expect(await drainOutbox(db, pub, { now })).toBe(3);
     const gap = JSON.parse(pub.sent[2]!);
     expect(gap).toMatchObject({ type: "preflight.gap", v: 1, from: new Date(T0).toISOString(), failedAttempts: 6, heldMessages: 1 });
     expect(Date.parse(gap.to)).toBeGreaterThan(T0);
     expect(rows().at(-1)).toMatchObject({ kind: "gap_notice", hcs_posted: 1 });
   });
 
+  it("alerts again after every 5 more failures", async () => {
+    enqueue(1);
+    await failTimes(ALERT_AFTER_FAILURES * 2);
+    expect(errors.filter((l) => JSON.parse(l).event === "alert")).toHaveLength(2);
+    expect(notified).toHaveLength(2);
+  });
+
+  it("debits the spend cap for each post and holds the queue once the cap is reached", async () => {
+    enqueue(3);
+    const cap = createSpendCap(db, HCS_FEE_USD_MICRO * 2, now);
+    expect(await drainOutbox(db, pub, { now, spendCap: cap })).toBe(2);
+    expect(cap.status().spentUsdMicro).toBe(HCS_FEE_USD_MICRO * 2);
+    // Held, not failed: no attempt is counted against the third row.
+    expect(rows().map((r) => [r.hcs_posted, r.attempts])).toEqual([
+      [1, 0],
+      [1, 0],
+      [0, 0],
+    ]);
+  });
+
+  it("backs off rather than repost every cycle when a posted message cannot be recorded", async () => {
+    enqueue(1);
+    db.exec("CREATE TRIGGER no_record BEFORE UPDATE OF hcs_posted ON hcs_outbox WHEN NEW.hcs_posted = 1 BEGIN SELECT RAISE(ABORT, 'disk'); END");
+    expect(await drainOutbox(db, pub, { now })).toBe(0);
+    expect(rows()[0]).toMatchObject({ hcs_posted: 0, attempts: 1 });
+    expect(await drainOutbox(db, pub, { now })).toBe(0);
+    expect(pub.sent).toHaveLength(1);
+  });
+
+  it("lets only one of two workers on the same database send a row", async () => {
+    enqueue(1);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const slow = { ...pub, topicId: pub.topicId, submit: async (m: string) => (await gate, pub.submit(m)) };
+    const first = drainOutbox(db, slow, { now });
+    const second = drainOutbox(db, slow, { now });
+    release();
+    expect(await Promise.all([first, second])).toEqual([1, 0]);
+    expect(pub.sent).toHaveLength(1);
+  });
+
   it("posts no gap notice after a short failure", async () => {
     enqueue(1);
     await failTimes(ALERT_AFTER_FAILURES - 1);
-    await drainOutbox(db, pub, now);
+    await drainOutbox(db, pub, { now });
     expect(rows().map((r) => r.kind)).toEqual(["ledger_row"]);
   });
 
@@ -155,6 +205,14 @@ describe("HCS worker cycle", () => {
     expect(outboxStatus(db).unposted).toBe(1);
   });
 
+  it("alerts when 5 cycles in a row fail", async () => {
+    const titles: string[] = [];
+    db.exec("DROP TABLE receipts");
+    const worker = createHcsWorker(db, null, { now, notify: async (t) => void titles.push(t) });
+    for (let i = 0; i < ALERT_AFTER_FAILURES; i++) await worker.runCycle();
+    expect(titles).toEqual(["Preflight: HCS worker failing"]);
+  });
+
   it("shares one cycle between overlapping calls", async () => {
     enqueue(1);
     let release!: () => void;
@@ -170,7 +228,14 @@ describe("HCS worker cycle", () => {
     const a = worker.runCycle();
     const b = worker.runCycle();
     expect(b).toBe(a);
+    // stop() waits for the cycle in flight, so the database can close after it.
+    let stopped = false;
+    const stopping = worker.stop().then(() => (stopped = true));
+    await Promise.resolve();
+    expect(stopped).toBe(false);
     release();
+    await stopping;
+    expect(stopped).toBe(true);
     await a;
     expect(rows()[0]!.hcs_posted).toBe(1);
   });
