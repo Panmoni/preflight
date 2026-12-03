@@ -116,11 +116,13 @@ HBAR or USDC payment of $100 or more:
   $1. Other tokens have no price and are skipped, and the count says how many.
 - **Credited pro rata.** In a transfer list with several senders, each recipient is
   credited its share of the traced account's outflow (the haircut method), so another
-  sender's money never reads as paid by it.
+  sender's money never reads as paid by it. A payment the sharing pushes under $100 is
+  counted as `dilutedBelowDust` in the manifest (0 in v2).
 - **Stops at infrastructure.** Must-pass accounts, contracts (DEXs, bridges) and system
   accounts `0.0.1`–`0.0.1000` are neither labelled nor traced through. Nor are exchanges:
-  an account with more than 5,000 transactions to scan from the payment on, or a deposit
-  account paid with 20 or more distinct numeric memos (customers' deposit tags). The
+  an account with at least 5,000 transactions to scan from the payment on, or a deposit
+  account paid by at least 20 senders with at least 20 distinct numeric memos
+  (customers' deposit tags). Memos from the traced accounts themselves don't count. The
   attacker and laundering accounts in v2 carry none; their memos are airdrop spam.
 - **Path stored.** The source column holds the hop path with each transaction ID, and the
   source URL points at the last transaction on HashScan.
