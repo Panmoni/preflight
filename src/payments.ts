@@ -11,7 +11,8 @@
 //   handler        records its result against the claim (claimed -> worked).
 //   before settle  a replay reuses the stored settle response, so it never settles
 //                  twice; a claim with no recorded result never settles.
-//   after settle   worked -> settled, storing the settle response.
+//   after settle   worked -> settled, storing the settle response. The revenue
+//                  ledger row is written in the same transaction.
 //   settle failed  -> settle_failed. The result is kept but never served; the
 //                  failure response (and its transaction, if one was broadcast) is
 //                  stored for reconciliation.
@@ -38,9 +39,25 @@ interface PaymentRow {
   status: Status;
   payload_sha256: string;
   request_sha256: string;
+  payer: string;
+  route: string;
+  network: string;
+  asset: string;
+  amount_atomic: string;
   result_json: string | null;
   settle_response_json: string | null;
   settle_tx: string | null;
+}
+
+/** A payment the facilitator has just settled on-chain. */
+export interface SettledPayment {
+  paymentId: string;
+  payer: string;
+  route: string;
+  network: string;
+  asset: string;
+  amountAtomic: string;
+  settleTx: string;
 }
 
 type WithPayload = { readonly payload: Readonly<Record<string, unknown>> };
@@ -96,9 +113,19 @@ export interface PaymentStore {
   recordResult(paymentId: string, result: unknown): void;
 }
 
-export function registerPaymentHooks(server: x402ResourceServer, db: Db, payerLimiter: RateLimiter): PaymentStore {
+/**
+ * `onSettled` runs inside the transaction that marks a payment settled, so its
+ * writes (the revenue ledger row) commit or roll back with that transition.
+ */
+export function registerPaymentHooks(
+  server: x402ResourceServer,
+  db: Db,
+  payerLimiter: RateLimiter,
+  onSettled: (p: SettledPayment) => void = () => {},
+): PaymentStore {
   const getRow = db.prepare(
-    `SELECT status, payload_sha256, request_sha256, result_json, settle_response_json, settle_tx
+    `SELECT status, payload_sha256, request_sha256, payer, route, network, asset, amount_atomic, result_json,
+       settle_response_json, settle_tx
      FROM consumed_payments WHERE payment_id = ?`,
   );
   const insertClaim = db.prepare(
@@ -130,7 +157,10 @@ export function registerPaymentHooks(server: x402ResourceServer, db: Db, payerLi
     }
   }
 
-  /** Move a payment between states, with its history row, in one transaction. False if the row is not in `from`. */
+  /**
+   * Move a payment between states, with its history row, in one transaction. False if the row is not in `from`.
+   * `alsoInTx` runs inside the same transaction, after the update.
+   */
   function transition(
     id: string,
     from: Status[],
@@ -138,6 +168,7 @@ export function registerPaymentHooks(server: x402ResourceServer, db: Db, payerLi
     reason: string,
     fields: Record<string, SQLInputValue> = {},
     detail: Record<string, unknown> = {},
+    alsoInTx: (row: PaymentRow) => void = () => {},
   ): boolean {
     const prior = inTransaction(() => {
       const row = get(id);
@@ -149,6 +180,7 @@ export function registerPaymentHooks(server: x402ResourceServer, db: Db, payerLi
           .join("")} WHERE payment_id = ?`,
       ).run(to, ...cols.map((c) => fields[c]!), id);
       insertEvent.run(id, row.status, to, reason, JSON.stringify(detail));
+      alsoInTx(row);
       return { ok: true as const, status: row.status };
     });
     log(prior.ok ? "info" : "error", {
@@ -246,10 +278,25 @@ export function registerPaymentHooks(server: x402ResourceServer, db: Db, payerLi
       const row = get(id);
       // A replay's skipped settle still reaches this hook; the row is already settled.
       if (row?.status === "settled" && row.settle_tx === ctx.result.transaction) return;
-      transition(id, ["worked"], "settled", "settled", {
-        settle_response_json: JSON.stringify(ctx.result),
-        settle_tx: ctx.result.transaction,
-      });
+      const settleTx = ctx.result.transaction;
+      transition(
+        id,
+        ["worked"],
+        "settled",
+        "settled",
+        { settle_response_json: JSON.stringify(ctx.result), settle_tx: settleTx },
+        {},
+        (r) =>
+          onSettled({
+            paymentId: id,
+            payer: r.payer,
+            route: r.route,
+            network: r.network,
+            asset: r.asset,
+            amountAtomic: r.amount_atomic,
+            settleTx,
+          }),
+      );
     } catch (err) {
       log("error", { event: "payment_settle_record_failed", transaction: ctx.result.transaction, error: String(err) });
     }

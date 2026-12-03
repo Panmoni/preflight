@@ -8,7 +8,8 @@ import { paymentMiddleware, x402ResourceServer } from "@x402/express";
 import { ExactHederaScheme } from "@x402/hedera/exact/server";
 import type { Config } from "./config.js";
 import type { Db } from "./db.js";
-import { paymentIdOf, registerPaymentHooks } from "./payments.js";
+import { recordLedgerRow } from "./ledger.js";
+import { paymentIdOf, registerPaymentHooks, type SettledPayment } from "./payments.js";
 import { createRateLimiter, ipRateLimit } from "./rateLimit.js";
 import { runTokenCheck, TOKEN_ID, type CheckResult, type TokenCheckInput } from "./checks/token.js";
 
@@ -35,8 +36,26 @@ export function createApp(deps: AppDeps): Express {
   const { config, db } = deps;
   const tokenCheck = deps.tokenCheck ?? runTokenCheck;
 
+  const builders = new Set(config.builderAccountIds);
+  const recordRevenue = (p: SettledPayment) => {
+    recordLedgerRow(db, {
+      kind: builders.has(p.payer) ? "revenue_builder" : "revenue_external",
+      direction: "in",
+      counterparty: p.payer,
+      amountAtomic: p.amountAtomic,
+      asset: p.asset,
+      // Prices are set in USD and settle in the network's default USDC (6 decimals),
+      // so one atomic unit is one micro-USD.
+      usdMicro: Number(p.amountAtomic),
+      purpose: `x402 payment for ${p.route}`,
+      txId: p.settleTx,
+      evidence: { paymentId: p.paymentId, network: p.network },
+      dedupeKey: `payment:${p.paymentId}`,
+    });
+  };
+
   const server = new x402ResourceServer(deps.facilitators).register(config.network, new ExactHederaScheme());
-  const payments = registerPaymentHooks(server, db, createRateLimiter(config.rateLimitPayerPerMin));
+  const payments = registerPaymentHooks(server, db, createRateLimiter(config.rateLimitPayerPerMin), recordRevenue);
 
   const app = express();
   app.disable("x-powered-by");

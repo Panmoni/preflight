@@ -24,6 +24,9 @@ const baseConfig: Config = {
   databasePath: ":memory:",
   rateLimitIpPerMin: 1000,
   rateLimitPayerPerMin: 1000,
+  builderAccountIds: [],
+  spendCapUsdMicroPerHour: 500_000,
+  hosting: null,
 };
 
 class FakeFacilitator implements FacilitatorClient {
@@ -128,6 +131,37 @@ describe("paid token check", () => {
     expect(facilitator.settleCalls).toBe(1);
     const row = db.prepare("SELECT status, settle_tx, payer FROM consumed_payments").get() as Record<string, unknown>;
     expect(row).toMatchObject({ status: "settled", settle_tx: "0.0.8001@1700000001.0", payer: "0.0.8001" });
+  });
+
+  it("writes one outside-revenue ledger row per settled payment, even on replay", async () => {
+    const app = make();
+    const header = await payFor(app);
+    await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN);
+    await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN);
+    const rows = db.prepare("SELECT kind, direction, counterparty, amount_atomic, usd_micro, tx_id FROM ledger").all();
+    expect(rows).toEqual([
+      {
+        kind: "revenue_external",
+        direction: "in",
+        counterparty: "0.0.8001",
+        amount_atomic: "1000",
+        usd_micro: 1000,
+        tx_id: "0.0.8001@1700000001.0",
+      },
+    ]);
+  });
+
+  it("files a builder-controlled payer's payment as builder revenue", async () => {
+    const app = make({ builderAccountIds: ["0.0.8001"] });
+    await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", await payFor(app)).send(TOKEN);
+    expect(db.prepare("SELECT kind FROM ledger").all()).toEqual([{ kind: "revenue_builder" }]);
+  });
+
+  it("writes no revenue row when settlement fails", async () => {
+    const app = make();
+    facilitator.settleFails = true;
+    await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", await payFor(app)).send(TOKEN);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM ledger").get()).toEqual({ n: 0 });
   });
 
   it("returns the cached result for a replayed payment and does no new work", async () => {
