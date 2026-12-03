@@ -159,6 +159,28 @@ describe("evaluateTx", () => {
     expect(r).toMatchObject({ verdict: "warn", confidence: "low", findings: [{ code: "type_not_decoded" }] });
   });
 
+  it("warns on a debit from an account other than the fee payer, which must sign for it", () => {
+    const tx: DecodedTx = {
+      ...base,
+      hbarTransfers: [
+        { account: "0.0.5005", tinybars: "-100000000000", approved: false },
+        { account: "0.0.1001", tinybars: "100000000000", approved: false },
+        { account: "0.0.6006", tinybars: "-5", approved: true },
+        { account: "0.0.1001", tinybars: "5", approved: true },
+      ],
+      tokenTransfers: [{ tokenId: "0.0.7", account: "0.0.5005", amount: "-3", approved: false }],
+    };
+    const r = evaluateTx({ tx, history: history(-1), payerFound: true });
+    expect(r.verdict).toBe("warn");
+    expect(codes(r)).toEqual(["debit_other_account"]);
+    expect(r.reasons[0]).toBe("This transaction takes 1000 HBAR, 3 base units of token 0.0.7 from 0.0.5005, which is not the fee payer and must sign for it.");
+  });
+
+  it("warns on a contract call whose effect was not decoded", () => {
+    const call: DecodedTx = { ...base, type: "contractCall", contractCall: { contractId: "0.0.7", payableTinybars: "0", selector: "0xa9059cbb" } };
+    expect(evaluateTx({ tx: call, history: history(), payerFound: true })).toMatchObject({ verdict: "warn", findings: [{ code: "contract_call" }] });
+  });
+
   it("notes a missing payer and existing signatures", () => {
     const r = evaluateTx({ tx: { ...base, signatureCount: 2 }, history: null, payerFound: false });
     expect(codes(r)).toEqual(["payer_not_found", "already_signed"]);

@@ -4,7 +4,7 @@
 
 import type { RecentTransaction } from "./addressRules.js";
 import type { Confidence, Finding, RulesResult, Verdict } from "./tokenRules.js";
-import type { DecodedTx } from "./txDecode.js";
+import { DECODED_TYPES, type DecodedTx } from "./txDecode.js";
 
 const BLOCK_AT = 70;
 const WARN_AT = 25;
@@ -64,7 +64,7 @@ export function payerOutflowTinybars(tx: DecodedTx): bigint {
 
 function allowanceFindings(tx: DecodedTx): Finding[] {
   return tx.allowances.map((a): Finding => {
-    const owner = a.owner ?? tx.payer ?? "the payer";
+    const owner = a.owner ?? tx.payer;
     const spender = a.spender ?? "an unnamed spender";
     if (a.kind === "hbar") {
       const amount = big(a.tinybars);
@@ -184,22 +184,12 @@ function contractFindings(tx: DecodedTx): Finding[] {
     {
       code: "contract_call",
       severity: "medium",
-      points: 10,
+      // What the contract does is unread, so it warns, as an undecoded type does.
+      points: WARN_AT,
       reason: `This transaction calls contract ${call.contractId ?? "(unnamed)"}; what the call does inside the contract was not decoded.`,
     },
   ];
 }
-
-const DECODED_TYPES = new Set([
-  "cryptoTransfer",
-  "cryptoApproveAllowance",
-  "cryptoUpdateAccount",
-  "cryptoDelete",
-  "tokenUpdate",
-  "consensusUpdateTopic",
-  "contractUpdateInstance",
-  "contractCall",
-]);
 
 /** Types the decoder reads only in outline: the rules cannot see what they move. */
 function typeFindings(tx: DecodedTx): Finding[] {
@@ -285,6 +275,31 @@ function tokenOutflowFindings(tx: DecodedTx): Finding[] {
   return out;
 }
 
+/**
+ * Debits from accounts other than the payer. Each such account must sign a transfer from it, so
+ * the buyer may be that account and not the fee payer. Spends of an allowance (approved) are signed
+ * by the spender, not the owner, and are left out.
+ */
+function otherDebitFindings(tx: DecodedTx): Finding[] {
+  const debits = new Map<string, string[]>();
+  const add = (account: string, what: string) => debits.set(account, [...(debits.get(account) ?? []), what]);
+  for (const t of tx.hbarTransfers) {
+    const amount = big(t.tinybars);
+    if (t.account !== tx.payer && !t.approved && amount < 0n) add(t.account, formatHbar(-amount));
+  }
+  for (const t of tx.tokenTransfers) {
+    const amount = big(t.amount);
+    if (t.account !== tx.payer && !t.approved && amount < 0n) add(t.account, `${-amount} base units of token ${t.tokenId}`);
+  }
+  for (const t of tx.nftTransfers) if (t.sender !== tx.payer && !t.approved) add(t.sender, `NFT ${t.tokenId} #${t.serial}`);
+  return [...debits].map(([account, what]) => ({
+    code: "debit_other_account",
+    severity: "medium",
+    points: WARN_AT,
+    reason: `This transaction takes ${what.slice(0, 5).join(", ")}${what.length > 5 ? ` and ${what.length - 5} more` : ""} from ${account}, which is not the fee payer and must sign for it.`,
+  }));
+}
+
 function payerFindings(tx: DecodedTx, payerFound: boolean | null): Finding[] {
   const out: Finding[] = [];
   if (payerFound === false) {
@@ -292,7 +307,7 @@ function payerFindings(tx: DecodedTx, payerFound: boolean | null): Finding[] {
       code: "payer_not_found",
       severity: "medium",
       points: 15,
-      reason: `The paying account ${tx.payer ?? "(unnamed)"} does not exist on this network, so the transaction cannot run here as built.`,
+      reason: `The paying account ${tx.payer} does not exist on this network or is deleted, so the transaction cannot run here as built.`,
     });
   }
   if (tx.signatureCount > 0) {
@@ -311,6 +326,7 @@ export function evaluateTx(f: TxFacts): RulesResult {
     ...typeFindings(f.tx),
     ...amountFindings(f.tx, f.history),
     ...tokenOutflowFindings(f.tx),
+    ...otherDebitFindings(f.tx),
     ...payerFindings(f.tx, f.payerFound),
   ];
   const findings = [...all].sort((a, b) => rank(a.severity) - rank(b.severity));

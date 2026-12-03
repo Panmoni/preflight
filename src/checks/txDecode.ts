@@ -67,7 +67,7 @@ export interface DecodedTx {
   type: string;
   transactionId: string | null;
   /** The account that pays the fee: the transaction ID's account. */
-  payer: string | null;
+  payer: string;
   validStart: string | null;
   validDurationSeconds: number;
   maxFeeTinybars: string | null;
@@ -131,19 +131,37 @@ function dataCase(tx: Transaction): string {
 
 const TOKEN_KEYS = ["adminKey", "kycKey", "freezeKey", "wipeKey", "supplyKey", "feeScheduleKey", "pauseKey", "metadataKey"] as const;
 
-/** Decode transaction bytes. Returns null when they are not a Hedera transaction. */
+/** Body types the decoder reads in full; anything else is decoded only in outline. */
+export const DECODED_TYPES = new Set([
+  "cryptoTransfer",
+  "cryptoApproveAllowance",
+  "cryptoUpdateAccount",
+  "cryptoDelete",
+  "tokenUpdate",
+  "consensusUpdateTopic",
+  "contractUpdateInstance",
+  "contractCall",
+]);
+
+/**
+ * Decode transaction bytes. Returns null when they are not a Hedera transaction with a payer.
+ * The reason is logged, never the bytes: an SDK regression must show in the logs, not only as 400s.
+ */
 export function decodeTransaction(bytes: Uint8Array): DecodedTx | null {
   let tx: Transaction;
   try {
     tx = Transaction.fromBytes(bytes);
-  } catch {
+  } catch (err) {
+    console.error(JSON.stringify({ at: new Date().toISOString(), level: "warn", event: "tx_decode_refused", error: err instanceof Error ? err.message : String(err) }));
     return null;
   }
   const id = tx.transactionId;
+  const payer = str(id?.accountId);
+  if (payer === null) return null;
   const out: DecodedTx = {
     type: dataCase(tx),
     transactionId: str(id),
-    payer: str(id?.accountId),
+    payer,
     validStart: id?.validStart ? id.validStart.toDate().toISOString() : null,
     validDurationSeconds: tx.transactionValidDuration,
     maxFeeTinybars: tx.maxTransactionFee ? tx.maxTransactionFee.toTinybars().toString() : null,
@@ -158,6 +176,20 @@ export function decodeTransaction(bytes: Uint8Array): DecodedTx | null {
     accountDelete: null,
     contractCall: null,
   };
+
+  // The type label comes from the body; the fields come from the class. They must agree, or a
+  // fully decoded label would be scored over lists the decoder never filled.
+  const matched = [
+    TransferTransaction,
+    AccountAllowanceApproveTransaction,
+    AccountUpdateTransaction,
+    AccountDeleteTransaction,
+    TokenUpdateTransaction,
+    TopicUpdateTransaction,
+    ContractUpdateTransaction,
+    ContractExecuteTransaction,
+  ].some((cls) => tx instanceof cls);
+  if (DECODED_TYPES.has(out.type) !== matched) throw new Error(`tx decode: body type ${out.type} and its class disagree`);
 
   if (tx instanceof TransferTransaction) {
     out.hbarTransfers = tx.hbarTransfersList.map((t) => ({ account: t.accountId.toString(), tinybars: t.amount.toTinybars().toString(), approved: t.isApproved }));
@@ -181,6 +213,7 @@ export function decodeTransaction(bytes: Uint8Array): DecodedTx | null {
         kind: "hbar",
         owner: str(a.ownerAccountId),
         spender: str(a.spenderAccountId),
+        // An unset amount is 0 on the wire, and a 0 allowance removes it (HIP-336).
         tinybars: a.amount ? a.amount.toTinybars().toString() : "0",
       })),
       ...tx.tokenApprovals.map((a): Allowance => ({
