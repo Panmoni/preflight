@@ -149,8 +149,10 @@ its key signs the login challenge locally and is never sent. Registration costs 
 held by that account. The script never buys them, because the broker's purchase call takes the raw
 private key, so on a shortfall it prints how many to buy at hol.org/registry. It prints the
 listing link for the submission checklist. Before registering it searches the directory for
-Preflight's endpoint or card, so a re-run after success prints the existing listing; if a
-registration's outcome is unclear (a timeout, a partial result), it says so and not to re-run yet.
+Preflight's endpoint or card, so a re-run after success prints the existing listing. If a
+registration's outcome is unclear (a timeout, a partial result), it records the attempt in
+`data/hol-register-attempt.json`, prints links to check, and refuses `--send` until you delete
+that file.
 
 Deploying to the VPS with Kamal: [docs/deploy.md](docs/deploy.md).
 
