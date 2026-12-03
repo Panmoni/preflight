@@ -5,7 +5,7 @@ import type { Client } from "@hiero-ledger/sdk";
 import type { Context, Plugin, Tool } from "@hashgraph/hedera-agent-kit";
 import type { ClientHederaSigner } from "@x402/hedera";
 import { z } from "zod";
-import { type CheckResult, createPreflightClient, type PreflightClient, PreflightError, resolveBaseUrl, summarize } from "./client.js";
+import { type CheckResult, createPreflightClient, MAX_TX_BYTES, type PreflightClient, PreflightError, resolveBaseUrl, summarize } from "./client.js";
 import { networkOf, operatorSigner } from "./operatorSigner.js";
 
 export interface PreflightPluginOptions {
@@ -61,7 +61,7 @@ const txParams = z.object({
   transaction: z
     .string()
     .min(1)
-    .max(2 + 6144 * 2)
+    .max(2 + MAX_TX_BYTES * 2)
     .regex(/^\s*(?:(?:0[xX])?[0-9a-fA-F]+|[A-Za-z0-9+/]+={0,2})\s*$/)
     .describe("The frozen, unsigned transaction's bytes as hex or base64: the Agent Kit's RETURN_BYTES output"),
 });

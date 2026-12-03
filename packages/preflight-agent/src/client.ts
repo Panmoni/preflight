@@ -37,12 +37,13 @@ export const USDC: Record<HederaNetwork, string> = {
  */
 export const DEFAULT_MAX_PAYMENT_USD = 0.05;
 /**
- * Most a Deep transaction check may cost, in USD, unless the caller sets its own cap. Base
- * price $0.10; Lean (+25%) and demand pricing (+50% by default) take it to $0.1875.
+ * Most a Deep transaction check may cost, in USD, unless the caller sets its own cap. At
+ * Preflight's default settings the $0.10 base price, with Lean (+25%) and demand pricing
+ * (+50%), comes to $0.1875; an operator who raises the uplifts gets price_above_cap instead.
  */
 export const DEFAULT_MAX_DEEP_PAYMENT_USD = 0.2;
-/** Preflight refuses larger transactions: Hedera caps a transaction at 6 KiB. */
-const MAX_TX_BYTES = 6144;
+/** The largest transaction Preflight's tx check reads (its own MAX_TX_BYTES, Hedera's 6 KiB limit). */
+export const MAX_TX_BYTES = 6144;
 /** Covers the paid call: Preflight settles on chain before it answers. */
 const TIMEOUT_MS = 60_000;
 
@@ -316,7 +317,9 @@ export function createPreflightClient(options: PreflightClientOptions): Prefligh
         ? " No payment was sent."
         : payment.settled === false
           ? ` Preflight's receipt says payment ${payment.transaction} did not settle.`
-          : ` Payment ${payment.transaction} was sent and can still settle until ${payment.expiresAt}; check it on HashScan after that, before paying again.`;
+          : payment.settled === true
+            ? ` Preflight's receipt says payment ${payment.transaction} settled.`
+            : ` Payment ${payment.transaction} was sent and can still settle until ${payment.expiresAt}; check it on HashScan after that, before paying again.`;
       return new PreflightError(status, code, text + tail, json, payment, { cause });
     };
 
@@ -373,14 +376,12 @@ export function createPreflightClient(options: PreflightClientOptions): Prefligh
       if (!bytes) throw new Error(`transaction must be the bytes of a frozen Hedera transaction, raw or as hex or base64, at most ${MAX_TX_BYTES} bytes`);
       const sha = createHash("sha256").update(bytes).digest("hex");
       // Sent as hex, so Preflight reads exactly the bytes hashed here.
-      return post("/v1/check/tx", { transaction: Buffer.from(bytes).toString("hex"), tier: "deep" }, deep, (r) =>
-        r.transaction?.bytesSha256 === sha
-          ? null
-          : {
-              code: "hash_mismatch",
-              detail: `Preflight's verdict covers bytes with SHA-256 ${String(r.transaction?.bytesSha256)}, not this transaction's ${sha}. Do not sign on this verdict`,
-            },
-      );
+      return post("/v1/check/tx", { transaction: Buffer.from(bytes).toString("hex"), tier: "deep" }, deep, (r) => {
+        const theirs = typeof r.transaction?.bytesSha256 === "string" ? r.transaction.bytesSha256.toLowerCase() : null;
+        if (r.check === "tx" && theirs === sha) return null;
+        const covers = r.check !== "tx" ? `is a ${String(r.check)} check` : theirs ? `covers bytes with SHA-256 ${theirs}` : "names no transaction hash";
+        return { code: "hash_mismatch", detail: `Preflight's verdict ${covers}, not this transaction's bytes (SHA-256 ${sha}). Do not sign on this verdict` };
+      });
     },
   };
 }

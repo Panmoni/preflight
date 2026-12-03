@@ -254,11 +254,53 @@ describe("check_tx", () => {
     expect(out.raw).toMatchObject({ status: "ERROR", error: "hash_mismatch" });
   });
 
+  it("says the payment settled when the receipt names it, on a mismatch", async () => {
+    const { fetchFn } = fake(deepResponse(() => "00".repeat(32)));
+    const out = await tools({ fetch: fetchFn }).check_tx!.execute(kitClient, {}, { transaction: hex });
+    expect(out.raw).toMatchObject({ payment: { settled: true } });
+    expect(out.humanMessage).toMatch(/receipt says payment \S+ settled\./);
+    expect(out.humanMessage).not.toContain("can still settle");
+  });
+
+  it("refuses a verdict on another kind of check, even with the right hash", async () => {
+    const { fetchFn } = fake(async (req: Request) => {
+      const ok = okResponse(req);
+      return new Response(JSON.stringify({ ...RESULT, transaction: { bytesSha256: sha } }), { status: 200, headers: ok.headers });
+    });
+    const out = await tools({ fetch: fetchFn }).check_tx!.execute(kitClient, {}, { transaction: hex });
+    expect(out.raw).toMatchObject({ status: "ERROR", error: "hash_mismatch" });
+    expect(out.humanMessage).toContain("is a token check");
+  });
+
+  it("accepts the hash in upper case", async () => {
+    const { fetchFn } = fake(deepResponse(() => sha.toUpperCase()));
+    const out = await tools({ fetch: fetchFn }).check_tx!.execute(kitClient, {}, { transaction: hex });
+    expect(out.raw).toMatchObject({ status: "SUCCESS", bytesMatch: true });
+  });
+
+  it("reads a string that is both hex and base64 as hex, as Preflight does", async () => {
+    const { fetchFn, requests } = fake();
+    await createPreflight({ accountId: PAYER, privateKey: key, baseUrl: BASE, fetch: fetchFn }).checkTx({ transaction: ` 0X${hex.toUpperCase()} ` });
+    expect(await requests[1]!.json()).toEqual({ transaction: hex, tier: "deep" });
+  });
+
   it("refuses bytes that are neither hex nor base64, before any request", () => {
     const params = tools({}).check_tx!.parameters;
     expect(params.safeParse({ transaction: hex }).success).toBe(true);
     expect(params.safeParse({ transaction: "not bytes!" }).success).toBe(false);
     expect(params.safeParse({ transaction: "" }).success).toBe(false);
+  });
+
+  it.each([
+    ["odd-length text", "abc"],
+    ["empty bytes", new Uint8Array()],
+    ["oversize bytes", new Uint8Array(6145)],
+    ["oversize hex", "00".repeat(6145)],
+  ])("sends nothing for %s", async (_name, transaction) => {
+    const { fetchFn, requests } = fake();
+    const preflight = createPreflight({ accountId: PAYER, privateKey: key, baseUrl: BASE, fetch: fetchFn });
+    await expect(preflight.checkTx({ transaction })).rejects.toThrow(/frozen Hedera transaction/);
+    expect(requests).toHaveLength(0);
   });
 
   it("refuses a Deep price above maxDeepPaymentUsd and sends no payment", async () => {
