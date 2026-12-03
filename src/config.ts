@@ -243,18 +243,23 @@ function policy(env: NodeJS.ProcessEnv, payTo: string): PolicyConfig {
   };
 }
 
-function hcs(env: NodeJS.ProcessEnv): HcsConfig | null {
+function hcs(env: NodeJS.ProcessEnv, payTo: string): HcsConfig | null {
   const topicId = env.HCS_TOPIC_ID?.trim() ?? "";
   const operatorId = env.HCS_OPERATOR_ID?.trim() ?? "";
   const hasKey = (env.HCS_OPERATOR_KEY?.trim() ?? "") !== "";
+  const hasSubmitKey = (env.HCS_SUBMIT_KEY?.trim() ?? "") !== "";
   if (topicId === "") {
     // A half-set block would leave the books unpublished without a word.
-    if (operatorId !== "" || hasKey) throw new Error("HCS_TOPIC_ID must be set when HCS_OPERATOR_ID or HCS_OPERATOR_KEY is");
+    if (operatorId !== "" || hasKey || hasSubmitKey) {
+      throw new Error("HCS_TOPIC_ID must be set when HCS_OPERATOR_ID, HCS_OPERATOR_KEY or HCS_SUBMIT_KEY is");
+    }
     return null;
   }
   if (!ACCOUNT_ID.test(topicId)) throw new Error(`HCS_TOPIC_ID must be a topic ID like 0.0.1234567, got "${topicId}"`);
   if (!ACCOUNT_ID.test(operatorId)) throw new Error("HCS_OPERATOR_ID must be a Hedera account ID when HCS_TOPIC_ID is set");
   if (!hasKey) throw new Error("HCS_OPERATOR_KEY must be set when HCS_TOPIC_ID is set");
+  // Key separation: HCS fees never come from the account that receives payments.
+  if (operatorId === payTo) throw new Error("HCS_OPERATOR_ID must be its own account, not PREFLIGHT_ACCOUNT_ID");
   return { topicId, operatorId };
 }
 
@@ -357,6 +362,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ensLookup: ensLookup(env),
     hcsTopicId,
     policy: policy(env, payTo),
-    hcs: hcs(env),
+    hcs: hcs(env, payTo),
   };
 }

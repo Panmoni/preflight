@@ -107,6 +107,8 @@ describe("HCS config", () => {
     expect(() => loadConfig({ ...hcsEnv, HCS_TOPIC_ID: "topic" })).toThrow(/HCS_TOPIC_ID must be a topic ID/);
     expect(() => loadConfig({ ...hcsEnv, HCS_OPERATOR_ID: "" })).toThrow(/HCS_OPERATOR_ID/);
     expect(() => loadConfig({ ...hcsEnv, HCS_OPERATOR_KEY: " " })).toThrow(/HCS_OPERATOR_KEY/);
+    expect(() => loadConfig({ ...base, HCS_SUBMIT_KEY: "302e" })).toThrow(/HCS_TOPIC_ID must be set/);
+    expect(() => loadConfig({ ...hcsEnv, HCS_OPERATOR_ID: base.PREFLIGHT_ACCOUNT_ID })).toThrow(/its own account/);
   });
 });
 
