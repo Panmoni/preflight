@@ -1,0 +1,85 @@
+{
+  "issuers": [
+    {
+      "token": "0.0.456858",
+      "symbol": "USDC",
+      "issuer": "Circle",
+      "accounts": ["0.0.439909"],
+      "sourceUrl": "https://developers.circle.com/stablecoins/usdc-contract-addresses"
+    }
+  ],
+  "mustPass": [
+    {
+      "account": "0.0.98",
+      "kind": "account",
+      "category": "hedera-system",
+      "name": "Hedera Network Admin Fee Account",
+      "sourceUrl": "https://docs.hedera.com/learn/core-concepts/accounts/network-accounts",
+      "sourceDate": "2026-12-03"
+    },
+    {
+      "account": "0.0.800",
+      "kind": "account",
+      "category": "hedera-system",
+      "name": "Hedera Staking Rewards Account",
+      "sourceUrl": "https://docs.hedera.com/learn/core-concepts/accounts/network-accounts",
+      "sourceDate": "2026-12-03"
+    },
+    {
+      "account": "0.0.801",
+      "kind": "account",
+      "category": "hedera-system",
+      "name": "Hedera Node Rewards Account",
+      "sourceUrl": "https://docs.hedera.com/learn/core-concepts/accounts/network-accounts",
+      "sourceDate": "2026-12-03"
+    },
+    {
+      "account": "0.0.802",
+      "kind": "account",
+      "category": "hedera-system",
+      "name": "Hedera Fee Collection Account",
+      "sourceUrl": "https://docs.hedera.com/learn/core-concepts/accounts/network-accounts",
+      "sourceDate": "2026-12-03"
+    },
+    {
+      "account": "0.0.439909",
+      "kind": "account",
+      "category": "stablecoin-issuer",
+      "name": "Circle USDC (0.0.456858) treasury, as named in the token's mirror-node record",
+      "sourceUrl": "https://developers.circle.com/stablecoins/usdc-contract-addresses",
+      "sourceDate": "2026-12-03"
+    },
+    {
+      "account": "0.0.1062784",
+      "kind": "contract",
+      "category": "dex",
+      "name": "SaucerSwapV1Factory",
+      "sourceUrl": "https://docs.saucerswap.finance/developerx/contract-deployments",
+      "sourceDate": "2026-12-03"
+    },
+    {
+      "account": "0.0.3045981",
+      "kind": "contract",
+      "category": "dex",
+      "name": "SaucerSwapV1RouterV3",
+      "sourceUrl": "https://docs.saucerswap.finance/developerx/contract-deployments",
+      "sourceDate": "2026-12-03"
+    },
+    {
+      "account": "0.0.3946833",
+      "kind": "contract",
+      "category": "dex",
+      "name": "SaucerSwapV2Factory",
+      "sourceUrl": "https://docs.saucerswap.finance/developerx/contract-deployments",
+      "sourceDate": "2026-12-03"
+    },
+    {
+      "account": "0.0.3949434",
+      "kind": "contract",
+      "category": "dex",
+      "name": "SaucerSwapV2SwapRouter",
+      "sourceUrl": "https://docs.saucerswap.finance/developerx/contract-deployments",
+      "sourceDate": "2026-12-03"
+    }
+  ]
+}
