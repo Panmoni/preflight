@@ -231,6 +231,12 @@ purpose and evidence.
   `MAX_PURCHASE_USD` caps one purchase. `pnpm buy` makes one by hand. Sellers and their
   fallback order: [docs/sellers.md](docs/sellers.md).
 
+- **Treasury guard:** the agent's treasury is a Bloxchain account on Sepolia. The agent can
+  pay only listed vendors, up to a daily cap enforced on-chain, and every withdrawal waits on
+  the owner's timelock. The `treasuryGuard` block shows the cap, today's spend and the
+  balance, read live; it is `null` until the `GUARD_*` variables are set. `pnpm guard local`
+  demos it with no keys. See [docs/bloxchain-guard.md](docs/bloxchain-guard.md).
+
 ## Published on HCS
 
 Ledger rows and check receipts go to one public HCS topic (`HCS_TOPIC_ID`), so anyone can
