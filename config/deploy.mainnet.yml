@@ -1,0 +1,30 @@
+# Mainnet instance (PAN-552), deployed with `kamal deploy -d mainnet`. See docs/deploy.md.
+#
+# Kamal merges this file over config/deploy.yml and reads secrets from
+# .kamal/secrets.mainnet instead of .kamal/secrets. The mainnet service runs beside the
+# testnet one on the same box, behind the same kamal-proxy, with its own service name,
+# hostname, database volume, agent account and signing key. Testnet stays up unchanged.
+
+service: preflight-mainnet
+
+proxy:
+  host: <%= ENV.fetch("PREFLIGHT_MAINNET_HOSTNAME") %>
+
+# Its own database: mainnet books, spend cap and payment claims never share a file with
+# testnet, and the service refuses a database that holds the other network's rows.
+volumes:
+  - preflight_mainnet_data:/app/data
+
+env:
+  clear:
+    HEDERA_NETWORK: hedera:mainnet
+    # Blocky402 settles mainnet payments; x402.org's facilitator is testnet only.
+    FACILITATOR_URLS: https://api.blocky402.com
+    PUBLIC_BASE_URL: https://<%= ENV.fetch("PREFLIGHT_MAINNET_HOSTNAME") %>
+    BUILDER_ACCOUNT_IDS: <%= ENV.fetch("MAINNET_BUILDER_ACCOUNT_IDS", "").to_json %>
+    # The ERC-8004 registration lives on testnet and points at the testnet card, so the
+    # mainnet card does not claim it.
+    ERC8004_AGENT_ID: ""
+    PREFLIGHT_SIGNING_PUBLIC_KEY: <%= ENV.fetch("MAINNET_SIGNING_PUBLIC_KEY", "").to_json %>
+    # The balance alert cannot be off on mainnet; the service refuses to boot without it.
+    BALANCE_CHECK_INTERVAL_MIN: 15
