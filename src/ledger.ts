@@ -7,6 +7,9 @@
 // On-chain rows carry their Hedera transaction ID and link to HashScan. Off-chain
 // rows carry the provider's usage record instead: token counts and a request ID
 // (inference), or the invoice line (hosting).
+//
+// Every row names its Hedera network. Each network runs as its own process with its
+// own database, and a read only ever returns the caller's network.
 
 import type { HederaNetwork } from "./config.js";
 import type { Db } from "./db.js";
@@ -29,6 +32,8 @@ export interface InvoiceEvidence {
 }
 
 export interface LedgerEntry {
+  /** The network of the process writing the row. */
+  network: HederaNetwork;
   kind: LedgerKind;
   direction: Direction;
   counterparty: string;
@@ -70,6 +75,7 @@ const KIND_DIRECTION: Record<LedgerKind, Direction | null> = {
 
 /** Throws if the entry breaks a ledger invariant. */
 export function validateEntry(e: LedgerEntry): void {
+  if (e.network !== "hedera:testnet" && e.network !== "hedera:mainnet") throw new Error(`ledger: unknown network ${String(e.network)}`);
   if (!Object.hasOwn(KIND_DIRECTION, e.kind)) throw new Error(`ledger: unknown kind ${String(e.kind)}`);
   if (e.direction !== "in" && e.direction !== "out") throw new Error(`ledger: unknown direction ${String(e.direction)}`);
   const want = KIND_DIRECTION[e.kind];
@@ -97,12 +103,13 @@ export function recordLedgerRow(db: Db, e: LedgerEntry): boolean {
   const { changes } = db
     .prepare(
       `INSERT INTO ledger
-         (created_at, kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose, tx_id, evidence_json, dedupe_key)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         (created_at, network, kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose, tx_id, evidence_json, dedupe_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (dedupe_key) DO NOTHING`,
     )
     .run(
       at,
+      e.network,
       e.kind,
       e.direction,
       e.counterparty,
@@ -138,6 +145,7 @@ export function formatUsd(micro: number): string {
 export interface LedgerRowView {
   id: number;
   timestamp: string;
+  network: HederaNetwork;
   kind: LedgerKind;
   direction: Direction;
   counterparty: string;
@@ -173,8 +181,8 @@ export const LEDGER_ROW_LIMIT = 5000;
 
 export function readLedger(db: Db, network: HederaNetwork): LedgerView {
   const sums = db
-    .prepare("SELECT kind, direction, COUNT(*) AS n, COALESCE(SUM(usd_micro), 0) AS usd FROM ledger GROUP BY kind, direction")
-    .all() as { kind: LedgerKind; direction: Direction; n: number; usd: number }[];
+    .prepare("SELECT kind, direction, COUNT(*) AS n, COALESCE(SUM(usd_micro), 0) AS usd FROM ledger WHERE network = ? GROUP BY kind, direction")
+    .all(network) as { kind: LedgerKind; direction: Direction; n: number; usd: number }[];
   const sum = (kind: LedgerKind, direction?: Direction) =>
     sums.filter((s) => s.kind === kind && (direction === undefined || s.direction === direction)).reduce((a, s) => a + s.usd, 0);
   const outside = sum("revenue_external");
@@ -183,9 +191,9 @@ export function readLedger(db: Db, network: HederaNetwork): LedgerView {
   const rows = db
     .prepare(
       `SELECT id, created_at, kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose, tx_id, evidence_json
-       FROM ledger ORDER BY created_at DESC, id DESC LIMIT ?`,
+       FROM ledger WHERE network = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
     )
-    .all(LEDGER_ROW_LIMIT) as {
+    .all(network, LEDGER_ROW_LIMIT) as {
     id: number;
     created_at: string;
     kind: LedgerKind;
@@ -212,6 +220,7 @@ export function readLedger(db: Db, network: HederaNetwork): LedgerView {
     rows: rows.map((r) => ({
       id: r.id,
       timestamp: r.created_at,
+      network,
       kind: r.kind,
       direction: r.direction,
       counterparty: r.counterparty,

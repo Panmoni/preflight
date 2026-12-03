@@ -5,6 +5,7 @@ import { formatUsd, hashscanUrl, readLedger, recordLedgerRow, type LedgerEntry }
 let key = 0;
 const revenue = (over: Partial<LedgerEntry> = {}): LedgerEntry => ({
   dedupeKey: `k${++key}`,
+  network: "hedera:testnet",
   kind: "revenue_external",
   direction: "in",
   counterparty: "0.0.8001",
@@ -18,6 +19,7 @@ const revenue = (over: Partial<LedgerEntry> = {}): LedgerEntry => ({
 
 const inference = (over: Partial<LedgerEntry> = {}): LedgerEntry => ({
   dedupeKey: `k${++key}`,
+  network: "hedera:testnet",
   kind: "cost",
   direction: "out",
   counterparty: "anthropic",
@@ -36,6 +38,7 @@ describe("ledger", () => {
     const [row] = readLedger(db, "hedera:testnet").rows;
     expect(row).toMatchObject({
       timestamp: "2026-12-03T18:00:00.000Z",
+      network: "hedera:testnet",
       kind: "revenue_external",
       direction: "in",
       counterparty: "0.0.8001",
@@ -74,6 +77,27 @@ describe("ledger", () => {
     expect(() => recordLedgerRow(db, revenue({ usdMicro: 1.5 }))).toThrow(/usdMicro/);
   });
 
+  it("refuses a row with no network or an unknown one", () => {
+    const db = openDb(":memory:");
+    expect(() => recordLedgerRow(db, revenue({ network: undefined as never }))).toThrow(/network/);
+    expect(() => recordLedgerRow(db, revenue({ network: "ethereum:1" as never }))).toThrow(/network/);
+  });
+
+  it("reads only its own network's rows, each linked to that network's HashScan", () => {
+    const db = openDb(":memory:");
+    recordLedgerRow(db, revenue({ usdMicro: 5000 }));
+    recordLedgerRow(db, revenue({ network: "hedera:mainnet", asset: "0.0.456858", usdMicro: 7000, txId: "0.0.8001@1700000002.0" }));
+    const mainnet = readLedger(db, "hedera:mainnet");
+    expect(mainnet.rowCount).toBe(1);
+    expect(mainnet.totals.outsideRevenueUsd).toBe("0.007000");
+    expect(mainnet.rows).toHaveLength(1);
+    expect(mainnet.rows[0]).toMatchObject({
+      network: "hedera:mainnet",
+      hashscanUrl: "https://hashscan.io/mainnet/transaction/0.0.8001-1700000002-000000000",
+    });
+    expect(readLedger(db, "hedera:testnet").totals.outsideRevenueUsd).toBe("0.005000");
+  });
+
   it("refuses a row with no dedupe key", () => {
     expect(() => recordLedgerRow(openDb(":memory:"), revenue({ dedupeKey: "" }))).toThrow(/dedupeKey/);
   });
@@ -83,7 +107,7 @@ describe("ledger", () => {
     const insert = (kind: string, direction: string, usd: number) =>
       db
         .prepare(
-          "INSERT INTO ledger (kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose) VALUES (?, ?, 'c', '1', 'USD', ?, 'p')",
+          "INSERT INTO ledger (network, kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose) VALUES ('hedera:testnet', ?, ?, 'c', '1', 'USD', ?, 'p')",
         )
         .run(kind, direction, usd);
     expect(() => insert("cost", "in", 1)).toThrow(/CHECK/);
@@ -105,6 +129,7 @@ describe("ledger", () => {
     recordLedgerRow(db, revenue({ kind: "revenue_builder", usdMicro: 70_000 }));
     recordLedgerRow(db, inference({ usdMicro: 2000 }));
     recordLedgerRow(db, {
+      network: "hedera:testnet",
       kind: "internal_transfer",
       direction: "in",
       counterparty: "0.0.9000",

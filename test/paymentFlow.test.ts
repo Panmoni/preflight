@@ -950,6 +950,7 @@ describe("adaptive policy at the paid route", () => {
   it("raises Standard by 25% in Lean and leaves Quick alone", async () => {
     balance = 10_000_000; // $10 at $1 a day: 10 days, Lean
     recordLedgerRow(db, {
+      network: "hedera:testnet",
       kind: "cost",
       direction: "out",
       counterparty: "DeepInfra",
@@ -970,6 +971,7 @@ describe("adaptive policy at the paid route", () => {
   it("takes only Quick in Survival", async () => {
     balance = 2_000_000; // $2 at $1 a day: 2 days, Survival
     recordLedgerRow(db, {
+      network: "hedera:testnet",
       kind: "cost",
       direction: "out",
       counterparty: "DeepInfra",
@@ -1027,6 +1029,7 @@ describe("adaptive policy at the paid route", () => {
 
     balance = 10_000_000; // $10 at $1 a day: Lean, Standard now $0.025
     recordLedgerRow(db, {
+      network: "hedera:testnet",
       kind: "cost",
       direction: "out",
       counterparty: "DeepInfra",

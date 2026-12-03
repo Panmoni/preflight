@@ -13,6 +13,7 @@
 // not be built or written, cost_row_duplicate when the ledger already held its key.
 
 import { randomUUID } from "node:crypto";
+import type { HederaNetwork } from "./config.js";
 import type { Db } from "./db.js";
 import { recordLedgerRow, type LedgerEntry } from "./ledger.js";
 import { SpendCapExceeded, type SpendCap } from "./spendCap.js";
@@ -107,12 +108,19 @@ export interface InferenceUsage {
  * estimatedUsdMicro books that amount instead of the priced tokens, for a call
  * whose reported token counts cannot be trusted; the evidence marks it estimated.
  */
-export function inferenceCostRow(usage: InferenceUsage, price: TokenPrice, purpose: string, opts: { estimatedUsdMicro?: number } = {}): LedgerEntry {
+export function inferenceCostRow(
+  usage: InferenceUsage,
+  price: TokenPrice,
+  purpose: string,
+  network: HederaNetwork,
+  opts: { estimatedUsdMicro?: number } = {},
+): LedgerEntry {
   // Without a provider request ID the row must not pass off a made-up ID as the provider's.
   const requestId = typeof usage.requestId === "string" && usage.requestId !== "" ? usage.requestId : `unreported-${randomUUID()}`;
   const estimated = opts.estimatedUsdMicro !== undefined;
   const usdMicro = opts.estimatedUsdMicro ?? inferenceCostUsdMicro(price, usage.inputTokens, usage.outputTokens);
   return {
+    network,
     kind: "cost",
     direction: "out",
     counterparty: usage.provider,

@@ -7,7 +7,7 @@ import { createBalanceMonitor, loadBalanceAlertConfig, ntfyNotifier } from "./ba
 import { createAddressCheck, pastVerdictsFromDb } from "./checks/address.js";
 import { createTokenCheck } from "./checks/token.js";
 import { loadConfig } from "./config.js";
-import { openDb } from "./db.js";
+import { assertDbNetwork, openDb } from "./db.js";
 import { createHcsWorker } from "./hcs.js";
 import { createHieroPublisher } from "./hcsHiero.js";
 import { accrueHosting } from "./hosting.js";
@@ -21,6 +21,7 @@ const log = (level: "info" | "warn", fields: Record<string, unknown>) =>
 
 const config = loadConfig();
 const db = openDb(config.databasePath);
+assertDbNetwork(db, config.network);
 if (!process.env.PUBLIC_BASE_URL?.trim()) {
   console.warn(`PUBLIC_BASE_URL is unset: the agent card and identity headers advertise ${config.publicBaseUrl}`);
 }
@@ -37,7 +38,7 @@ const hosting = config.hosting;
 if (hosting) {
   const accrue = () => {
     try {
-      const written = accrueHosting(db, hosting);
+      const written = accrueHosting(db, hosting, config.network);
       if (written > 0) console.log(JSON.stringify({ at: new Date().toISOString(), level: "info", event: "hosting_accrued", days: written }));
     } catch (err) {
       console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "hosting_accrual_failed", error: String(err) }));
@@ -59,11 +60,11 @@ if (signer.ephemeral) {
 const writers: ReasonWriter[] = [];
 if (config.deepinfraApiKey) {
   const writer = deepInfraWriter({ apiKey: config.deepinfraApiKey, model: config.deepinfraModel, timeoutMs: config.llmTimeoutMs });
-  writers.push(capWriter(writer, { db, cap: spendCap, price: config.deepinfraPrice }));
+  writers.push(capWriter(writer, { db, cap: spendCap, price: config.deepinfraPrice, network: config.network }));
 }
 if (config.anthropicApiKey) {
   const writer = anthropicWriter({ apiKey: config.anthropicApiKey, model: config.anthropicModel, timeoutMs: config.llmTimeoutMs });
-  writers.push(capWriter(writer, { db, cap: spendCap, price: config.anthropicPrice }));
+  writers.push(capWriter(writer, { db, cap: spendCap, price: config.anthropicPrice, network: config.network }));
 }
 if (writers.length === 0) log("warn", { event: "llm_unconfigured", message: "No LLM keys set; Standard checks will answer 503" });
 

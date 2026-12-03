@@ -14,8 +14,8 @@ const HBAR = 100_000_000; // tinybars
 
 function addCost(db: Db, usdMicro: number, createdAt: string) {
   db.prepare(
-    `INSERT INTO ledger (created_at, kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose)
-     VALUES (?, 'cost', 'out', 'seller', '1', 'USDC', ?, 'test')`,
+    `INSERT INTO ledger (created_at, network, kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose)
+     VALUES (?, 'hedera:testnet', 'cost', 'out', 'seller', '1', 'USDC', ?, 'test')`,
   ).run(createdAt, usdMicro);
 }
 

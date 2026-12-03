@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DatabaseSync } from "node:sqlite";
-import { openDb } from "../src/db.js";
+import { assertDbNetwork, openDb, SCHEMA_VERSION } from "../src/db.js";
 
 describe("openDb", () => {
   it("creates the tables", () => {
@@ -28,8 +28,8 @@ describe("openDb", () => {
   it("queues every ledger row for HCS in the same transaction as the insert", () => {
     const db = openDb(":memory:");
     db.prepare(
-      `INSERT INTO ledger (created_at, kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose, tx_id, evidence_json, dedupe_key)
-       VALUES ('2026-12-03T18:00:00.000Z', 'revenue_external', 'in', '0.0.8001', '1000', '0.0.429274', 1000, 'x402 payment', '0.0.8001@1.5', '{"paymentId":"p1"}', 'k1')`,
+      `INSERT INTO ledger (created_at, network, kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose, tx_id, evidence_json, dedupe_key)
+       VALUES ('2026-12-03T18:00:00.000Z', 'hedera:testnet', 'revenue_external', 'in', '0.0.8001', '1000', '0.0.429274', 1000, 'x402 payment', '0.0.8001@1.5', '{"paymentId":"p1"}', 'k1')`,
     ).run();
     const row = db.prepare("SELECT kind, message_json, hcs_posted, attempts FROM hcs_outbox").get() as Record<string, unknown>;
     expect(row).toMatchObject({ kind: "ledger_row", hcs_posted: 0, attempts: 0 });
@@ -51,8 +51,8 @@ describe("openDb", () => {
     });
     // A row the dedupe key turns away queues nothing.
     db.prepare(
-      `INSERT INTO ledger (kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose, dedupe_key)
-       VALUES ('cost', 'out', 'x', '1', 'USD', 1, 'p', 'k1') ON CONFLICT (dedupe_key) DO NOTHING`,
+      `INSERT INTO ledger (network, kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose, dedupe_key)
+       VALUES ('hedera:testnet', 'cost', 'out', 'x', '1', 'USD', 1, 'p', 'k1') ON CONFLICT (dedupe_key) DO NOTHING`,
     ).run();
     expect(db.prepare("SELECT COUNT(*) AS n FROM hcs_outbox").get()).toEqual({ n: 1 });
   });
@@ -70,7 +70,8 @@ describe("openDb", () => {
       PRAGMA user_version = 3;`);
     v2.close();
     const db = openDb(path);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: SCHEMA_VERSION });
+    expect(db.prepare("SELECT network FROM ledger").all()).toEqual([{ network: "hedera:testnet" }]);
     const rows = db.prepare("SELECT kind, message_json, hcs_posted FROM hcs_outbox ORDER BY id").all() as Record<string, unknown>[];
     expect(rows.map((r) => r.kind)).toEqual(["policy_event", "ledger_row"]);
     expect(JSON.parse(rows[0]!.message_json as string)).toEqual({ type: "preflight.policy", mode: "lean" });
@@ -126,9 +127,62 @@ describe("openDb", () => {
     expect(() =>
       db
         .prepare(
-          "INSERT INTO ledger (kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose) VALUES ('gift', 'in', 'x', '1', 'a', 1, 'p')",
+          "INSERT INTO ledger (network, kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose) VALUES ('hedera:testnet', 'gift', 'in', 'x', '1', 'a', 1, 'p')",
         )
         .run(),
     ).toThrow(/CHECK/);
+  });
+  it("refuses a ledger row with no network or an unknown one", () => {
+    const db = openDb(":memory:");
+    const insert = (network: string | null) =>
+      db
+        .prepare(
+          "INSERT INTO ledger (network, kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose) VALUES (?, 'cost', 'out', 'x', '1', 'USD', 1, 'p')",
+        )
+        .run(network);
+    expect(() => insert(null)).toThrow(/NOT NULL/);
+    expect(() => insert("ethereum:1")).toThrow(/CHECK/);
+    expect(() => insert("hedera:mainnet")).not.toThrow();
+  });
+
+  it("upgrades a version 4 database, tagging its rows as testnet", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "preflight-db-")), "p.sqlite");
+    // Rebuild the version 4 shape: the ledger had no network column.
+    const old = openDb(path);
+    old.exec("ALTER TABLE ledger DROP COLUMN network; PRAGMA user_version = 4;");
+    old
+      .prepare("INSERT INTO ledger (kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose) VALUES ('cost', 'out', 'x', '1', 'USD', 1, 'p')")
+      .run();
+    old.close();
+
+    const db = openDb(path);
+    expect((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(SCHEMA_VERSION);
+    expect(db.prepare("SELECT network FROM ledger").all()).toEqual([{ network: "hedera:testnet" }]);
+  });
+});
+
+describe("assertDbNetwork", () => {
+  const ledgerRow = (network: string) =>
+    `INSERT INTO ledger (network, kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose) VALUES ('${network}', 'cost', 'out', 'x', '1', 'USD', 1, 'p')`;
+
+  it("accepts an empty database and one holding only its own network", () => {
+    const db = openDb(":memory:");
+    expect(() => assertDbNetwork(db, "hedera:mainnet")).not.toThrow();
+    db.exec(ledgerRow("hedera:mainnet"));
+    expect(() => assertDbNetwork(db, "hedera:mainnet")).not.toThrow();
+  });
+
+  it("refuses a database holding another network's ledger rows", () => {
+    const db = openDb(":memory:");
+    db.exec(ledgerRow("hedera:testnet"));
+    expect(() => assertDbNetwork(db, "hedera:mainnet")).toThrow(/hedera:testnet.*DATABASE_PATH/);
+  });
+
+  it("refuses a database holding another network's payments", () => {
+    const db = openDb(":memory:");
+    db.exec(
+      "INSERT INTO consumed_payments (payment_id, payload_sha256, request_sha256, payer, route, network, asset, amount_atomic, status) VALUES ('0.0.5@1.2', 'p', 'q', '0.0.8', 'r', 'hedera:testnet', '0.0.1', '1', 'claimed')",
+    );
+    expect(() => assertDbNetwork(db, "hedera:mainnet")).toThrow(/hedera:testnet/);
   });
 });

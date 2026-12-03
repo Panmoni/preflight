@@ -258,7 +258,7 @@ describe("capWriter", () => {
   it("debits the worst case before the call and books the billed usage", async () => {
     const { db, cap } = setup(1_000_000);
     const inner = scripted("deepinfra", [ok]);
-    const out = await capWriter(inner, { db, cap, price }).write(REQ);
+    const out = await capWriter(inner, { db, cap, price, network: "hedera:testnet" }).write(REQ);
     expect(out.status).toBe("ok");
     expect(inner.calls).toBe(1);
     expect(cap.status().spentUsdMicro).toBe(reserve);
@@ -270,14 +270,14 @@ describe("capWriter", () => {
 
   it("books a parse failure, which was still billed", async () => {
     const { db, cap } = setup(1_000_000);
-    await capWriter(scripted("deepinfra", [bad]), { db, cap, price }).write(REQ);
+    await capWriter(scripted("deepinfra", [bad]), { db, cap, price, network: "hedera:testnet" }).write(REQ);
     expect(readLedger(db, "hedera:testnet").rows).toHaveLength(1);
   });
 
   it("books nothing for a down call with no usage but keeps its debit", async () => {
     const { db, cap } = setup(1_000_000);
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-    const out = await capWriter(scripted("deepinfra", [{ status: "down", detail: "HTTP 503" }]), { db, cap, price }).write(REQ);
+    const out = await capWriter(scripted("deepinfra", [{ status: "down", detail: "HTTP 503" }]), { db, cap, price, network: "hedera:testnet" }).write(REQ);
     expect(out.status).toBe("down");
     expect(readLedger(db, "hedera:testnet").rows).toHaveLength(0);
     expect(cap.status().spentUsdMicro).toBe(reserve);
@@ -287,7 +287,7 @@ describe("capWriter", () => {
 
   it("books a down call that still reported usage", async () => {
     const { db, cap } = setup(1_000_000);
-    await capWriter(scripted("deepinfra", [{ status: "down", detail: "no message content in response", usage }]), { db, cap, price }).write(REQ);
+    await capWriter(scripted("deepinfra", [{ status: "down", detail: "no message content in response", usage }]), { db, cap, price, network: "hedera:testnet" }).write(REQ);
     expect(readLedger(db, "hedera:testnet").rows).toMatchObject([{ amount: "32" }]);
   });
 
@@ -299,7 +299,7 @@ describe("capWriter", () => {
       { inputTokens: Number.NaN, outputTokens: 20 },
     ]) {
       const { db, cap } = setup(1_000_000);
-      await capWriter(scripted("deepinfra", [{ ...bad, usage: { ...usage, ...counts } }]), { db, cap, price }).write(REQ);
+      await capWriter(scripted("deepinfra", [{ ...bad, usage: { ...usage, ...counts } }]), { db, cap, price, network: "hedera:testnet" }).write(REQ);
       const rows = readLedger(db, "hedera:testnet").rows;
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({ amount: String(reserve), evidence: { inputTokens: 0, estimated: true } });
@@ -308,7 +308,7 @@ describe("capWriter", () => {
 
   it("books under one fixed purpose, so the public ledger never names the checked token", async () => {
     const { db, cap } = setup(1_000_000);
-    await capWriter(scripted("deepinfra", [ok]), { db, cap, price }).write(REQ);
+    await capWriter(scripted("deepinfra", [ok]), { db, cap, price, network: "hedera:testnet" }).write(REQ);
     const [row] = readLedger(db, "hedera:testnet").rows;
     expect(row?.purpose).toBe("Standard-tier reasons (m)");
     expect(JSON.stringify(row)).not.toContain(REQ.tokenId);
@@ -318,7 +318,7 @@ describe("capWriter", () => {
     const { db, cap } = setup(1_000_000);
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     const thrower: ReasonWriter = { provider: "deepinfra", model: "x", maxOutputTokens: 1000, write: async () => Promise.reject(new TypeError("boom")) };
-    await expect(capWriter(thrower, { db, cap, price }).write(REQ)).rejects.toThrow("boom");
+    await expect(capWriter(thrower, { db, cap, price, network: "hedera:testnet" }).write(REQ)).rejects.toThrow("boom");
     const logged = errors.mock.calls.map((c) => JSON.parse(String(c[0])));
     expect(logged.find((l) => l.event === "spend_failed")).toMatchObject({ level: "error", provider: "deepinfra", purpose: "Standard-tier reasons" });
     errors.mockRestore();
@@ -332,7 +332,7 @@ describe("capWriter", () => {
     const { db, cap } = setup(reserve - 1);
     const first = scripted("deepinfra", [ok]);
     const second = scripted("anthropic", [ok]);
-    const r = await writeStandardReasons([capWriter(first, { db, cap, price }), capWriter(second, { db, cap, price })], REQ);
+    const r = await writeStandardReasons([capWriter(first, { db, cap, price, network: "hedera:testnet" }), capWriter(second, { db, cap, price, network: "hedera:testnet" })], REQ);
     // A cap refusal answers 503 without settling and offers Quick at the Quick price.
     expect(r).toEqual({ status: "down", cause: "spend_cap" });
     expect(first.calls).toBe(0);

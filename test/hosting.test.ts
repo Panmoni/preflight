@@ -18,7 +18,7 @@ describe("hosting accrual", () => {
 
   it("writes one cost row per day through today, with the invoice line as evidence", () => {
     const db = openDb(":memory:");
-    expect(accrueHosting(db, hosting, new Date("2026-12-05T13:00:00Z"))).toBe(3);
+    expect(accrueHosting(db, hosting, "hedera:testnet", new Date("2026-12-05T13:00:00Z"))).toBe(3);
     const { rows, totals } = readLedger(db, "hedera:testnet");
     expect(rows.map((r) => r.timestamp)).toEqual([
       "2026-12-05T00:00:00.000Z",
@@ -43,18 +43,18 @@ describe("hosting accrual", () => {
 
   it("never writes a day twice", () => {
     const db = openDb(":memory:");
-    accrueHosting(db, hosting, new Date("2026-12-04T01:00:00Z"));
-    expect(accrueHosting(db, hosting, new Date("2026-12-04T23:00:00Z"))).toBe(0);
-    expect(accrueHosting(db, hosting, new Date("2026-12-05T00:00:01Z"))).toBe(1);
+    accrueHosting(db, hosting, "hedera:testnet", new Date("2026-12-04T01:00:00Z"));
+    expect(accrueHosting(db, hosting, "hedera:testnet", new Date("2026-12-04T23:00:00Z"))).toBe(0);
+    expect(accrueHosting(db, hosting, "hedera:testnet", new Date("2026-12-05T00:00:01Z"))).toBe(1);
     expect(readLedger(db, "hedera:testnet").rowCount).toBe(3);
   });
 
   it("writes nothing before the start date", () => {
-    expect(accrueHosting(openDb(":memory:"), hosting, new Date("2026-12-02T23:59:59Z"))).toBe(0);
+    expect(accrueHosting(openDb(":memory:"), hosting, "hedera:testnet", new Date("2026-12-02T23:59:59Z"))).toBe(0);
   });
 
   it("caps how far back it accrues", () => {
     const old = { ...hosting, startDate: "2020-01-01" };
-    expect(accrueHosting(openDb(":memory:"), old, new Date("2026-12-03T00:00:00Z"))).toBe(MAX_ACCRUAL_DAYS);
+    expect(accrueHosting(openDb(":memory:"), old, "hedera:testnet", new Date("2026-12-03T00:00:00Z"))).toBe(MAX_ACCRUAL_DAYS);
   });
 });

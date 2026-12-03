@@ -265,6 +265,7 @@ export function createBuyer(deps: BuyerDeps): Buyer {
       let booked = false;
       if (unbookedReason === null) {
         const entry: LedgerEntry = {
+          network: deps.network,
           kind: "cost",
           direction: "out",
           counterparty: term.payTo,

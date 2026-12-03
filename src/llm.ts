@@ -17,6 +17,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { RecentTransaction } from "./checks/addressRules.js";
 import type { Finding } from "./checks/tokenRules.js";
+import type { HederaNetwork } from "./config.js";
 import type { Db } from "./db.js";
 import { errorText, inferenceCostRow, inferenceCostUsdMicro, spendWithCap, type TokenPrice } from "./spend.js";
 import { SpendCapExceeded, type SpendCap } from "./spendCap.js";
@@ -151,7 +152,7 @@ const isCount = (n: number) => Number.isSafeInteger(n) && n >= 0;
  * call and reads as down, so the next provider is tried and, when all are
  * refused, the check is not settled and the buyer is offered Quick.
  */
-export function capWriter(writer: ReasonWriter, spend: { db: Db; cap: SpendCap; price: TokenPrice }): ReasonWriter {
+export function capWriter(writer: ReasonWriter, spend: { db: Db; cap: SpendCap; price: TokenPrice; network: HederaNetwork }): ReasonWriter {
   return {
     provider: writer.provider,
     model: writer.model,
@@ -169,11 +170,11 @@ export function capWriter(writer: ReasonWriter, spend: { db: Db; cap: SpendCap; 
             const usage = out.usage;
             if (!usage) return null;
             if (isCount(usage.inputTokens) && isCount(usage.outputTokens) && usage.inputTokens > 0) {
-              return inferenceCostRow(usage, spend.price, STANDARD_PURPOSE);
+              return inferenceCostRow(usage, spend.price, STANDARD_PURPOSE, spend.network);
             }
             // Counts that are missing (a real call always has input tokens) or unusable cannot be priced, so the reserve is booked as an estimate.
             const counts = { inputTokens: isCount(usage.inputTokens) ? usage.inputTokens : 0, outputTokens: isCount(usage.outputTokens) ? usage.outputTokens : 0 };
-            return inferenceCostRow({ ...usage, ...counts }, spend.price, STANDARD_PURPOSE, { estimatedUsdMicro: reserveUsdMicro });
+            return inferenceCostRow({ ...usage, ...counts }, spend.price, STANDARD_PURPOSE, spend.network, { estimatedUsdMicro: reserveUsdMicro });
           },
         });
       } catch (err) {

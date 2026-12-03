@@ -13,6 +13,7 @@ const MIN = 60_000;
 
 function cost(db: Db, usdMicro: number, at: string, key: string) {
   recordLedgerRow(db, {
+    network: "hedera:testnet",
     kind: "cost",
     direction: "out",
     counterparty: "DeepInfra",
@@ -61,7 +62,7 @@ describe("net burn", () => {
     const db = openDb(":memory:");
     cost(db, 500_000, "2026-12-05T10:00:00.000Z", "c1");
     cost(db, 900_000, "2026-12-04T10:00:00.000Z", "old"); // outside the 24h window
-    const base = { counterparty: "0.0.8001", amountAtomic: "1", asset: "0.0.429274", purpose: "p", txId: "0.0.8001@1.1" };
+    const base = { network: "hedera:testnet" as const, counterparty: "0.0.8001", amountAtomic: "1", asset: "0.0.429274", purpose: "p", txId: "0.0.8001@1.1" };
     recordLedgerRow(db, { ...base, kind: "revenue_external", direction: "in", usdMicro: 100_000, dedupeKey: "r1", at: "2026-12-05T11:00:00.000Z" });
     recordLedgerRow(db, { ...base, kind: "revenue_builder", direction: "in", usdMicro: 300_000, dedupeKey: "r2", at: "2026-12-05T11:00:00.000Z" });
     recordLedgerRow(db, { ...base, kind: "internal_transfer", direction: "in", usdMicro: 5_000_000, dedupeKey: "t1", at: "2026-12-05T11:00:00.000Z" });

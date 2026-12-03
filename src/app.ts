@@ -110,6 +110,7 @@ export function createApp(deps: AppDeps): Express {
     // own payers and old payments found by reconciliation cannot push prices up.
     if (live && !p.reconciled && !builders.has(p.payer)) policy.recordRequest();
     recordLedgerRow(db, {
+      network: config.network,
       kind: builders.has(p.payer) ? "revenue_builder" : "revenue_external",
       direction: "in",
       counterparty: p.payer,

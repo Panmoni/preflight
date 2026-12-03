@@ -12,6 +12,7 @@ function setup(capUsdMicro = 1000) {
 }
 
 const row = (usdMicro: number, key: string): LedgerEntry => ({
+  network: "hedera:testnet",
   kind: "cost",
   direction: "out",
   counterparty: "deepinfra",
@@ -164,8 +165,10 @@ describe("inference cost", () => {
       { provider: "anthropic", model: "claude-haiku-5-5", requestId: "req_9", inputTokens: 2000, outputTokens: 100 },
       { inputPerMillionUsd: 0.1, outputPerMillionUsd: 0.5 },
       "Standard reasons for 0.0.456858",
+      "hedera:testnet",
     );
     expect(e).toEqual({
+      network: "hedera:testnet",
       kind: "cost",
       direction: "out",
       counterparty: "anthropic",
@@ -181,13 +184,13 @@ describe("inference cost", () => {
   it("keys every row uniquely, so a reused provider request ID never drops a real spend", () => {
     const usage = { provider: "deepinfra", model: "m", requestId: "same", inputTokens: 1, outputTokens: 1 };
     const price = { inputPerMillionUsd: 0.2, outputPerMillionUsd: 0.6 };
-    expect(inferenceCostRow(usage, price, "p").dedupeKey).not.toBe(inferenceCostRow(usage, price, "p").dedupeKey);
+    expect(inferenceCostRow(usage, price, "p", "hedera:testnet").dedupeKey).not.toBe(inferenceCostRow(usage, price, "p", "hedera:testnet").dedupeKey);
   });
 
   it("marks a call the provider gave no usable request ID as unreported", () => {
     const price = { inputPerMillionUsd: 0.2, outputPerMillionUsd: 0.6 };
     for (const requestId of [null, "", 42 as unknown as string]) {
-      const e = inferenceCostRow({ provider: "deepinfra", model: "m", requestId, inputTokens: 1, outputTokens: 1 }, price, "p");
+      const e = inferenceCostRow({ provider: "deepinfra", model: "m", requestId, inputTokens: 1, outputTokens: 1 }, price, "p", "hedera:testnet");
       expect((e.evidence as { requestId: string }).requestId).toMatch(/^unreported-/);
     }
   });
@@ -197,6 +200,7 @@ describe("inference cost", () => {
       { provider: "deepinfra", model: "m", requestId: "r", inputTokens: 0, outputTokens: 0 },
       { inputPerMillionUsd: 0.2, outputPerMillionUsd: 0.6 },
       "p",
+      "hedera:testnet",
       { estimatedUsdMicro: 777 },
     );
     expect(e).toMatchObject({ usdMicro: 777, amountAtomic: "777", evidence: { requestId: "r", inputTokens: 0, outputTokens: 0, estimated: true } });
