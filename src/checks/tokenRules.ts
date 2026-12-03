@@ -63,6 +63,8 @@ export interface RulesResult {
   reasons: string[];
 }
 
+export const HOLDERS_UNREAD_REASON = "Holder balances could not be read, so holder concentration was not checked.";
+
 export const NO_EVIDENCE_REASON =
   "No evidence of risk found in this token's keys, custom fees, holder concentration or age.";
 
@@ -138,6 +140,8 @@ export function feeFindings(t: MirrorToken): Finding[] {
 }
 
 export function holderFindings(t: MirrorToken, holders: HolderSnapshot | null): Finding[] {
+  // An NFT's supply is a serial count, mostly held by its treasury until sold: not a concentration signal.
+  if (t.type === "NON_FUNGIBLE_UNIQUE") return [];
   const supply = Number(t.total_supply ?? 0);
   if (!holders || !(supply > 0)) return [];
   const top = [...holders.balances].sort((a, b) => b.balance - a.balance).slice(0, 10);
@@ -161,7 +165,8 @@ export function ageFindings(t: MirrorToken, nowMs: number): Finding[] {
     return [{ code: "token_age_new", severity: "high", points: 20, reason: "The token was created less than a day ago." }];
   }
   if (ageMs < 7 * DAY_MS) {
-    return [{ code: "token_age_young", severity: "medium", points: 10, reason: `The token was created ${Math.floor(ageMs / DAY_MS)} days ago.` }];
+    const days = Math.floor(ageMs / DAY_MS);
+    return [{ code: "token_age_young", severity: "medium", points: 10, reason: `The token was created ${days} day${days === 1 ? "" : "s"} ago.` }];
   }
   return [];
 }
@@ -206,6 +211,6 @@ export function evaluateToken(t: MirrorToken, holders: HolderSnapshot | null, no
   const confidence: Confidence = holders === null || holders.truncated || t.created_timestamp == null ? "medium" : "high";
 
   const reasons = findings.length > 0 ? findings.map((f) => f.reason) : [NO_EVIDENCE_REASON];
-  if (holders === null) reasons.push("Holder balances could not be read, so holder concentration was not checked.");
+  if (holders === null) reasons.push(HOLDERS_UNREAD_REASON);
   return { verdict, score, confidence, findings, reasons };
 }

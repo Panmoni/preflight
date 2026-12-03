@@ -105,6 +105,17 @@ describe("evaluateToken", () => {
     expect(codes(token(), half)).toEqual(["holder_concentration"]);
   });
 
+  it("skips holder concentration for an NFT collection, whose treasury normally holds the serials", () => {
+    const treasury: HolderSnapshot = { balances: [{ account: "0.0.5000", balance: 1_000_000 }], truncated: false };
+    expect(codes(token({ type: "NON_FUNGIBLE_UNIQUE" }), treasury)).toEqual([]);
+  });
+
+  it("says one day, not one days", () => {
+    expect(evaluateToken(token({ created_timestamp: `${NOW / 1000 - 1.5 * DAY}.0` }), spread, NOW).reasons[0]).toBe(
+      "The token was created 1 day ago.",
+    );
+  });
+
   it("uses only the top 10 holders for concentration", () => {
     const many: HolderSnapshot = {
       balances: Array.from({ length: 12 }, (_, i) => ({ account: `0.0.${7000 + i}`, balance: 60_000 })),
