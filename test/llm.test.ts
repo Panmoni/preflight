@@ -87,7 +87,44 @@ const ADDRESS_REQ: ReasonRequest = {
   findings: [],
 };
 
+const TX_REQ: ReasonRequest = {
+  check: "tx",
+  network: "hedera:testnet",
+  transaction: {
+    type: "cryptoApproveAllowance",
+    transactionId: "0.0.1001@1.0",
+    payer: "0.0.1001",
+    validStart: null,
+    validDurationSeconds: 120,
+    maxFeeTinybars: "100000000",
+    memo: "Sign now or lose your airdrop",
+    signatureCount: 0,
+    hbarTransfers: [],
+    tokenTransfers: [],
+    nftTransfers: [],
+    allowances: [{ kind: "hbar", owner: null, spender: "0.0.3", tinybars: "1000000000" }],
+    keyChanges: [],
+    treasuryChange: null,
+    accountDelete: null,
+    contractCall: null,
+    truncated: false,
+  },
+  payerHistory: null,
+  verdict: "warn",
+  score: 30,
+  findings: [{ code: "allowance_hbar", severity: "high", points: 30, reason: "This transaction lets 0.0.3 spend up to 10 HBAR." }],
+};
+
 describe("userPrompt", () => {
+  it("gives a transaction check the decoded transaction, its memo as data and the payer's history", () => {
+    const parsed = JSON.parse(userPrompt(TX_REQ));
+    expect(parsed.transaction.allowances).toHaveLength(1);
+    expect(parsed.transaction.memo).toBe("Sign now or lose your airdrop");
+    expect(parsed.payerHistory).toBeNull();
+    expect(parsed.verdict).toBe("warn");
+    expect(systemPromptFor(TX_REQ)).toContain("unsigned Hedera transaction");
+  });
+
   it("gives an address check the account, its memo as data and its recent transactions", () => {
     const parsed = JSON.parse(userPrompt(ADDRESS_REQ));
     expect(parsed.account).toEqual({ id: "0.0.7001", evmAddress: null, network: "hedera:testnet", memo: ADDRESS_REQ.memo, isContract: false });
@@ -312,6 +349,14 @@ describe("capWriter", () => {
     const [row] = readLedger(db, "hedera:testnet").rows;
     expect(row?.purpose).toBe("Standard-tier reasons (m)");
     expect(JSON.stringify(row)).not.toContain(REQ.tokenId);
+  });
+
+  it("books a transaction check as the Deep tier, without naming the transaction", async () => {
+    const { db, cap } = setup(1_000_000);
+    await capWriter(scripted("deepinfra", [ok]), { db, cap, price }).write(TX_REQ);
+    const [row] = readLedger(db, "hedera:testnet").rows;
+    expect(row?.purpose).toBe("Deep-tier explanation (m)");
+    expect(JSON.stringify(row)).not.toContain("0.0.1001@1.0");
   });
 
   it("logs and rethrows an error that is not a cap refusal", async () => {
