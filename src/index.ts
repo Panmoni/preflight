@@ -29,12 +29,11 @@ const log = (level: "info" | "warn", fields: Record<string, unknown>) =>
 
 const config = loadConfig();
 // The paying key holds the float and must never sit on the VPS as an HCS key (PAN-581).
-// A match throws and the service does not start; an unreadable mirror node skips the check.
-if (config.hcs) {
-  const keyCheck = await checkHcsKeysNotPayingKey(config.mirrorNodeUrl, config.payTo);
-  if (!keyCheck.checked) {
-    console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "hcs_paying_key_check_skipped", reason: keyCheck.reason }));
-  }
+// A match throws and the service does not start; an unreadable mirror node skips the check,
+// which is logged here and alerted once ntfy is up.
+const hcsKeyCheck = config.hcs ? await checkHcsKeysNotPayingKey(config.mirrorNodeUrl, config.payTo) : null;
+if (hcsKeyCheck?.checked === false) {
+  console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "hcs_paying_key_check_skipped", reason: hcsKeyCheck.reason }));
 }
 const db = openDb(config.databasePath);
 assertDbNetwork(db, config.network);
@@ -49,6 +48,11 @@ if (!alertConfig.ntfy) console.warn(JSON.stringify({ at: new Date().toISOString(
 const ntfy = ntfyNotifier(alertConfig.ntfy);
 // Testnet and mainnet may share one ntfy topic, so every alert title names its network.
 const notify: typeof ntfy = (title, message) => ntfy(`${title} [${config.network}]`, message);
+if (hcsKeyCheck?.checked === false) {
+  notify("Preflight: HCS key check skipped", `Started without checking that no HCS key is the paying key: ${hcsKeyCheck.reason}`).catch((err: unknown) => {
+    console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "alert_send_failed", alert: "hcs_paying_key_check_skipped", error: String(err) }));
+  });
+}
 const monitor = createBalanceMonitor({ db, config: alertConfig, notify });
 monitor.start();
 
