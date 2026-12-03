@@ -65,6 +65,7 @@ const books = (network: string, peers: string[] = []) => ({
   policyHistory: [{ at: "2026-12-03T10:00:00.000Z", mode: "healthy", reason: "first reading", balanceUsd: "5.000000", runwayDays: "unlimited" }],
   policy: { mode: "lean", runwayDays: 12.5, balanceUsd: "5.000000", netBurn24hUsd: "0.400000" },
   unbookedPayments: 1,
+  unsurePayments: 2,
   hcs: { topicId: "0.0.5001", unposted: 2, oldestUnpostedAt: "2026-12-03T10:00:00.000Z", headAttempts: 3, pendingReceipts: 4 },
   peers,
 });
@@ -122,6 +123,7 @@ describe("books page script", () => {
     expect(text).toContain("12.5 daysrunway · mode lean");
     expect(text).toContain("Builder-controlled revenue, shown and never counted: $0.005000.");
     expect(text).toContain("1 settled payment(s) not yet booked");
+    expect(text).toContain("2 payment(s) waiting on an on-chain check: any that landed are missing from revenue.");
     // A name is shown as given, never parsed as markup.
     expect(text).toContain("Team <b>Alpha</b>0.0.80011$0.005000");
     expect(text).toContain("1 not named (no permission given)");

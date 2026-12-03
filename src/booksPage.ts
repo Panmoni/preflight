@@ -76,6 +76,7 @@ function render(b, origin) {
   notes.push("Builder-controlled revenue, shown and never counted: " + usd(b.totals.builderRevenueUsd) + ".");
   if (b.policy && b.policy.balanceUsd !== null) notes.push("Balance " + usd(b.policy.balanceUsd) + ", 24h net burn " + usd(b.policy.netBurn24hUsd) + ".");
   if (b.unbookedPayments > 0) notes.push(b.unbookedPayments + " settled payment(s) not yet booked: revenue is understated by these.");
+  if (b.unsurePayments > 0) notes.push(b.unsurePayments + " payment(s) waiting on an on-chain check: any that landed are missing from revenue.");
   s.append(el("p", notes.join(" "), "muted"));
 
   s.append(el("h3", "By day"));
