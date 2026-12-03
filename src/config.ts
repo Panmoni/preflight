@@ -130,13 +130,17 @@ function publicPayers(raw: string | null): Map<string, string> {
   return payers;
 }
 
-/** Other networks' instances: https origins, fetched by the dashboard in the reader's browser. */
-function peerUrls(raw: string | null): string[] {
-  return (raw ?? "")
+/**
+ * Other networks' instances: https origins, fetched by the dashboard in the reader's browser.
+ * Duplicates and this instance's own origin are dropped, so one env file can serve both.
+ */
+function peerUrls(raw: string | null, self: string): string[] {
+  const origins = (raw ?? "")
     .split(",")
     .map((u) => u.trim())
     .filter(Boolean)
     .map((u) => httpsOrigin("BOOKS_PEER_URLS", u, "https://mainnet.preflight.example"));
+  return [...new Set(origins)].filter((o) => o !== self);
 }
 
 function agentId(raw: string | null): number | null {
@@ -402,6 +406,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (maxPurchaseUsdMicro <= 0) throw new Error("MAX_PURCHASE_USD must be above zero");
 
   const port = int(env, "PORT", 8402);
+  const baseUrl = publicBaseUrl(optional(env, "PUBLIC_BASE_URL"), port);
   return {
     port,
     trustProxyHops: int(env, "TRUST_PROXY_HOPS", 0),
@@ -417,7 +422,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     spendCapUsdMicroPerHour: usdToMicro("SPEND_CAP_USD_PER_HOUR", env.SPEND_CAP_USD_PER_HOUR || "0.50"),
     maxPurchaseUsdMicro,
     hosting: hosting(env),
-    publicBaseUrl: publicBaseUrl(optional(env, "PUBLIC_BASE_URL"), port),
+    publicBaseUrl: baseUrl,
     erc8004AgentId: agentId(optional(env, "ERC8004_AGENT_ID")),
     hcs14Uaid: uaid(optional(env, "HCS14_UAID")),
     signingPublicKey: publicKey(optional(env, "PREFLIGHT_SIGNING_PUBLIC_KEY")),
@@ -434,7 +439,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ensName: ensName(optional(env, "ENS_NAME")),
     ensLookup: ensLookup(env),
     booksPublicPayers: publicPayers(optional(env, "BOOKS_PUBLIC_PAYERS")),
-    booksPeerUrls: peerUrls(optional(env, "BOOKS_PEER_URLS")),
+    booksPeerUrls: peerUrls(optional(env, "BOOKS_PEER_URLS"), baseUrl),
     policy: policy(env, payTo),
     hcs: hcs(env, payTo),
     treasuryGuard: treasuryGuard(env),

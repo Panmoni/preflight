@@ -256,6 +256,10 @@ describe("public books config", () => {
       "https://mainnet.preflight.example",
       "http://localhost:8403",
     ]);
+    // One env file on both instances: each drops its own origin, and duplicates go.
+    const shared = { ...base, BOOKS_PEER_URLS: "https://testnet.example,https://mainnet.example,https://mainnet.example/" };
+    expect(loadConfig({ ...shared, PUBLIC_BASE_URL: "https://testnet.example" }).booksPeerUrls).toEqual(["https://mainnet.example"]);
+    expect(loadConfig({ ...shared, PUBLIC_BASE_URL: "https://mainnet.example" }).booksPeerUrls).toEqual(["https://testnet.example"]);
     for (const raw of ["http://mainnet.preflight.example", "https://a.example/books", "https://u:p@a.example", "not a url"]) {
       expect(() => loadConfig({ ...base, BOOKS_PEER_URLS: raw })).toThrow(/BOOKS_PEER_URLS/);
     }
