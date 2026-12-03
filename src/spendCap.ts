@@ -1,5 +1,5 @@
 // Hourly spend cap (R25). Every outbound spend must debit the current hour's window
-// before any money moves (no spend path exists yet; each one calls debit() first),
+// before any money moves (the x402 buyer in buyer.ts calls debit() before it signs),
 // with one conditional UPDATE:
 //
 //   UPDATE spend_cap SET spent = spent + cost WHERE window = ? AND cap - spent >= cost

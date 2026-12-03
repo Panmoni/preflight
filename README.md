@@ -106,8 +106,12 @@ purpose and evidence.
   the invoice line for hosting. Hosting is pro-rated to one row per UTC day.
 - **Hourly spend cap:** every outbound spend must debit the hour first with one conditional
   `UPDATE` (`remaining >= cost`). Zero rows updated means the spend is refused and logged.
-  `SPEND_CAP_USD_PER_HOUR` sets it; the default is $0.50. No spend path exists yet; each one
-  calls `debit()` before it pays.
+  `SPEND_CAP_USD_PER_HOUR` sets it; the default is $0.50. Every spend path calls `debit()`
+  before it pays.
+- **Data purchases (R4):** the agent buys x402 data from Hedera-settled sellers with its own
+  account, only data a check reads, and books each one as a `cost` row linked to HashScan.
+  `MAX_PURCHASE_USD` caps one purchase. `pnpm buy` makes one by hand. Sellers and their
+  fallback order: [docs/sellers.md](docs/sellers.md).
 
 Schema version 2 added the ledger's dedupe key. A local database from an earlier build refuses
 to open: delete `./data/preflight.sqlite` and restart.
