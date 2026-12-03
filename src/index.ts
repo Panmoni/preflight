@@ -69,14 +69,15 @@ const tokenCheck = createTokenCheck({
     log("warn", { event: "llm_failed", provider: writer.provider, model: writer.model, status: outcome.status, detail: outcome.detail }),
 });
 
-// The adaptive policy re-reads the balance and the books every minute. The first
-// evaluation runs before the server listens, so the first 402 already carries its prices.
+// The adaptive policy re-reads the balance and the books every minute, starting now. Until the
+// first read lands, prices are the base prices. Not awaited, so the signal handlers below
+// register at once.
 const policy = createDefaultPolicy(config, db);
 const evaluatePolicy = () =>
   policy.evaluate().catch((err: unknown) => {
     console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "policy_evaluate_failed", error: String(err) }));
   });
-await evaluatePolicy();
+void evaluatePolicy();
 setInterval(evaluatePolicy, 60_000).unref();
 
 const server = createApp({ config, db, facilitators, tokenCheck, signer, policy }).listen(config.port, () => {

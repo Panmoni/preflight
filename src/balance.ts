@@ -15,7 +15,8 @@ export function mirrorUsdcBalance(
   if (usdc.decimals !== 6) throw new Error(`expected USDC with 6 decimals on ${network}, got ${usdc.decimals}`);
   const url = `${mirrorNodeUrl.replace(/\/+$/, "")}/api/v1/accounts/${encodeURIComponent(accountId)}/tokens?token.id=${encodeURIComponent(usdc.asset)}`;
   return async () => {
-    const res = await fetchFn(url, { signal: AbortSignal.timeout(5_000) });
+    // No redirects: the balance must come from the configured mirror node itself.
+    const res = await fetchFn(url, { signal: AbortSignal.timeout(5_000), redirect: "error" });
     if (!res.ok) throw new Error(`mirror node returned ${res.status} for ${accountId}'s USDC balance`);
     const body = (await res.json()) as { tokens?: { token_id?: string; balance?: unknown }[] };
     if (!Array.isArray(body.tokens)) throw new Error("mirror node response has no tokens list");

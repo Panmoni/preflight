@@ -56,7 +56,7 @@ export interface PolicyConfig {
   instance: "main" | "demo";
   /** DAILY_FIXED_COST_USD, shared with the balance alert; Hibernate is judged against it. */
   fixedCostUsdMicroPerDay: number;
-  /** Paid-route requests per minute above which demand pricing switches on. */
+  /** Settled paid checks per minute above which demand pricing switches on. */
   demandRpmThreshold: number;
   /** How far demand pricing raises prices, in percent. */
   demandPriceUpPct: number;
@@ -203,12 +203,15 @@ function policy(env: NodeJS.ProcessEnv, payTo: string): PolicyConfig {
     if (main === payTo) throw new Error("The demo instance must use its own account: PREFLIGHT_ACCOUNT_ID equals MAIN_AGENT_ACCOUNT_ID");
   }
   const demandRpmThreshold = int(env, "DEMAND_RPM_THRESHOLD", 30);
-  if (demandRpmThreshold < 2) throw new Error("DEMAND_RPM_THRESHOLD must be at least 2");
+  if (demandRpmThreshold < 2 || demandRpmThreshold > 100_000) throw new Error("DEMAND_RPM_THRESHOLD must be from 2 to 100000");
+  const demandPriceUpPct = int(env, "DEMAND_PRICE_UP_PCT", 50);
+  // A typo like 5000 would charge 51 times the price.
+  if (demandPriceUpPct > 500) throw new Error("DEMAND_PRICE_UP_PCT must be from 0 to 500");
   return {
     instance,
     fixedCostUsdMicroPerDay: dailyFixedCost(env),
     demandRpmThreshold,
-    demandPriceUpPct: int(env, "DEMAND_PRICE_UP_PCT", 50),
+    demandPriceUpPct,
   };
 }
 

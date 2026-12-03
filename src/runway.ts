@@ -7,6 +7,7 @@
 //   Survival   enter < 3 days             leave > 4 days
 //   Hibernate  balance < 1 day fixed cost leave > 2 days fixed cost
 //
+// Thresholds from docs/planning/Preflight — Plan & Requirements.md, "Adaptive policy".
 // These functions are pure; policy.ts adds the 15-minute hold and the books.
 
 export type Mode = "healthy" | "lean" | "survival" | "hibernate";

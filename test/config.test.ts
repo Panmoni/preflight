@@ -124,6 +124,8 @@ describe("policy config", () => {
     expect(() => loadConfig({ ...base, HCS_TOPIC_ID: "topic" })).toThrow(/HCS_TOPIC_ID/);
     expect(loadConfig({ ...base, HCS_TOPIC_ID: "0.0.42" }).hcsTopicId).toBe("0.0.42");
     expect(() => loadConfig({ ...base, DEMAND_RPM_THRESHOLD: "1" })).toThrow(/DEMAND_RPM_THRESHOLD/);
+    expect(() => loadConfig({ ...base, DEMAND_RPM_THRESHOLD: "100001" })).toThrow(/DEMAND_RPM_THRESHOLD/);
+    expect(() => loadConfig({ ...base, DEMAND_PRICE_UP_PCT: "501" })).toThrow(/DEMAND_PRICE_UP_PCT/);
   });
 
   it("shares DAILY_FIXED_COST_USD with the balance alert and refuses zero", () => {
