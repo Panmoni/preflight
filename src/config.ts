@@ -328,6 +328,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     .map((u) => u.trim())
     .filter(Boolean);
   if (facilitatorUrls.length === 0) throw new Error("FACILITATOR_URLS must name at least one facilitator");
+  // The facilitator settles real payments on mainnet: https only, no credentials, and never
+  // a testnet one (x402.org's default facilitator is testnet only, as above).
+  for (const raw of facilitatorUrls) {
+    const url = httpsUrl("FACILITATOR_URLS", raw, "an entry not shown here (it may hold credentials)");
+    if (url.username || url.password) throw new Error("FACILITATOR_URLS entries must not carry credentials");
+    if (network === "hedera:mainnet" && (url.hostname === "x402.org" || url.hostname.split(".").includes("testnet"))) {
+      throw new Error(`FACILITATOR_URLS names a testnet facilitator (${url.hostname}) on mainnet`);
+    }
+  }
   const priceQuickUsd = price(env, "PRICE_QUICK_USD", "0.005");
   const priceStandardUsd = price(env, "PRICE_STANDARD_USD", "0.02");
   if (Number(priceStandardUsd) < Number(priceQuickUsd)) {

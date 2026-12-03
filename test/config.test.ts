@@ -176,6 +176,16 @@ describe("loadConfig", () => {
     });
   });
 
+  it("accepts Blocky402 on mainnet and refuses a testnet, plain-http or credentialed facilitator", () => {
+    const mainnet = { ...base, HEDERA_NETWORK: "hedera:mainnet" };
+    expect(loadConfig({ ...mainnet, FACILITATOR_URLS: "https://api.blocky402.com" }).facilitatorUrls).toEqual(["https://api.blocky402.com"]);
+    expect(() => loadConfig({ ...mainnet, FACILITATOR_URLS: "https://x402.org/facilitator" })).toThrow(/testnet facilitator \(x402.org\)/);
+    expect(() => loadConfig({ ...mainnet, FACILITATOR_URLS: "https://api.testnet.blocky402.com" })).toThrow(/testnet facilitator/);
+    expect(() => loadConfig({ ...base, FACILITATOR_URLS: "http://facilitator.example" })).toThrow(/https/);
+    expect(() => loadConfig({ ...base, FACILITATOR_URLS: "https://u:p@facilitator.example" })).toThrow(/credentials/);
+    expect(loadConfig(base).facilitatorUrls).toEqual(["https://x402.org/facilitator"]);
+  });
+
   it("refuses a Standard price below Quick", () => {
     expect(() => loadConfig({ ...base, PRICE_QUICK_USD: "0.02", PRICE_STANDARD_USD: "0.01" })).toThrow("must not be below");
   });
