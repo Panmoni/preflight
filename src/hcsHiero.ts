@@ -88,14 +88,25 @@ export async function checkKeysNotPayingKey(
   timeoutMs = 4000,
 ): Promise<PayingKeyCheck> {
   const url = `${mirrorUrl.replace(/\/+$/, "")}/api/v1/accounts/${payTo}`;
-  let answer: { status: number; body: { account?: unknown; key?: { key?: unknown } | null } | null };
+  let status: number;
+  let text: string | null;
   try {
     const res = await fetchImpl(url, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
-    answer = { status: res.status, body: res.ok ? ((await res.json()) as typeof answer.body) : null };
+    status = res.status;
+    text = res.ok ? await res.text() : null;
   } catch (err) {
     return { checked: false, reason: `mirror node could not be read for ${payTo}: ${err instanceof Error ? err.message : String(err)}` };
   }
-  const { status, body } = answer;
+  // Parsed outside the outage catch: a 200 that is not JSON is a wrong answer, not an outage.
+  type AccountBody = { account?: unknown; key?: { key?: unknown } | null } | null;
+  let body: AccountBody = null;
+  if (text !== null) {
+    try {
+      body = JSON.parse(text) as AccountBody;
+    } catch {
+      throw new Error(`mirror node returned an unreadable body for PREFLIGHT_ACCOUNT_ID ${payTo}; check MIRROR_NODE_URL`);
+    }
+  }
   // Only an outage skips. Any other answer is definite about this account, so it stops the boot.
   if (status >= 500 || status === 429) return { checked: false, reason: `mirror node returned ${status} for ${payTo}` };
   if (!body) throw new Error(`mirror node returned ${status} for PREFLIGHT_ACCOUNT_ID ${payTo}; check MIRROR_NODE_URL and PREFLIGHT_ACCOUNT_ID`);

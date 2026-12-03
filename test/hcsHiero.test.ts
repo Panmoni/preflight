@@ -143,6 +143,8 @@ describe("checkKeysNotPayingKey", () => {
       [answer({ account: "0.0.9", key: { _type: "ED25519", key: ed.publicKey.toStringRaw() } }), /answered for 0\.0\.9 when asked for/],
       // A hollow account has no key on the mirror node yet.
       [answer({ account: payTo, key: null }), /shows no key for PREFLIGHT_ACCOUNT_ID/],
+      // A 200 the mirror node did answer, but not with JSON, is not an outage.
+      [(async () => new Response("<html>portal</html>", { status: 200 })) as typeof fetch, /unreadable body for PREFLIGHT_ACCOUNT_ID/],
     ] as const) {
       await expect(check(other, fetchImpl)).rejects.toThrow(pattern);
     }
