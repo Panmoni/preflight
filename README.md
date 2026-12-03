@@ -109,7 +109,8 @@ purpose and evidence.
   `SPEND_CAP_USD_PER_HOUR` sets it; the default is $0.50. Every spend path calls `debit()`
   before it pays.
 - **Data purchases (R4):** the agent buys x402 data from Hedera-settled sellers with its own
-  account, only data a check reads, and books each one as a `cost` row linked to HashScan.
+  account, only data a check is built to read, and books each one as a `cost` row linked to
+  HashScan.
   `MAX_PURCHASE_USD` caps one purchase. `pnpm buy` makes one by hand. Sellers and their
   fallback order: [docs/sellers.md](docs/sellers.md).
 

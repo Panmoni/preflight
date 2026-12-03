@@ -5,7 +5,11 @@ over x402 from other teams' services, and only data a check reads. This page lis
 sellers found, the order Preflight uses them in, and the ones it leaves out.
 
 Probed Dec 2–3, 2026, with unpaid calls only. Every seller below answered with a valid x402 v2
-`402` carrying Hedera terms.
+`402` carrying Hedera terms. The full probe notes are the Dec 2 seller-hunt comment on PAN-547
+in Linear. Prices are read from each seller's live terms.
+
+All payable products are on testnet. With `HEDERA_NETWORK=hedera:mainnet` the buyer refuses
+them, and no mainnet seller sells data a check reads.
 
 ## Fallback order
 
@@ -16,11 +20,15 @@ Probed Dec 2–3, 2026, with unpaid calls only. Every seller below answered with
 | 3 | h402 `POST /api/protected/basic` | testnet | $0.0001 USDC | Standard-check inference | Live 402 on Dec 3. **Not payable as-is:** its terms carry no `extra.feePayer`, which the `@x402/hedera` client requires |
 | 4 | Agent Weather `pulse/*` | **mainnet** | $0.001–0.003 USDC | nothing a check reads today | Left out: buying it only to show a payment would be a circular buy |
 
-hbar402 is the primary R4 purchase. It is the only seller whose data the checks use, and one
-team runs it. If hbar402 goes down, the checks read the same facts from the Hedera mirror node
-for free, so verdicts do not depend on it. Only R4 does: h402 is then the second
-Hedera-settled seller, once a Standard check sends its inference there and the buyer supports
-terms with no fee payer.
+hbar402 is the primary R4 purchase. It is the only seller whose data the checks are built to
+read, and one team runs it. The token and address checks should not depend on it for a
+verdict: the same facts are on the Hedera mirror node for free, so a check that loses hbar402
+can fall back to it. If hbar402 goes down, h402 is the second Hedera-settled seller for R4,
+once a Standard check sends its inference there and the buyer supports terms with no fee
+payer.
+
+The buyer pins each seller's payee account. If hbar402 changes it, buys fail with a `terms`
+error until `src/sellers.ts` is updated.
 
 Use the Vercel host for hbar402. Its custom domain, `hbar402.okeyamy.xyz`, redirects to itself.
 
@@ -30,10 +38,15 @@ Use the Vercel host for hbar402. Its custom domain, `hbar402.okeyamy.xyz`, redir
 data, and the buyer accepts nothing else. Each purchase:
 
 1. takes the USDC term on the agent's network, never HBAR, so its cost in USD needs no price
-   lookup;
+   lookup, and refuses terms paying anyone but the pinned payee;
 2. refuses a price over `MAX_PURCHASE_USD` (default $0.01);
 3. debits the hourly spend cap before it signs;
-4. books the settled transaction as a `cost` row in the ledger, linked to HashScan.
+4. logs the signed transaction's ID before sending it;
+5. books that transaction as a `cost` row linked to HashScan, once the seller's receipt names
+   it. The public row names the product and check, not the token or account looked up.
+
+A buy that may have settled without a row is logged as `x402_purchase_unbooked` with its
+transaction ID.
 
 ## The first purchase
 
@@ -44,7 +57,8 @@ pnpm buy                          # hbar402 token-snapshot of testnet USDC
 pnpm buy whale-watch 0.0.5864587  # hbar402 whale-watch of an account
 ```
 
-It prints the HashScan link, and the cost row shows on `GET /v1/ledger`.
+It prints the HashScan link, and the cost row shows on `GET /v1/ledger`. It exits 1 whenever
+the cost is not booked.
 
 ## Bounty winners checked and left out
 
