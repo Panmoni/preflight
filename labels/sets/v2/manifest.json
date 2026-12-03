@@ -1,0 +1,89 @@
+{
+  "version": "v2",
+  "sha256": "c9422cd2bd06c9cfdaf7a146e7c26e87e95f64798a69f4b35bd5ec1ff9709a3d",
+  "rows": 152,
+  "snapshot": "2026-12-03b",
+  "counts": {
+    "tiers": {
+      "1": 134,
+      "2": 0,
+      "3": 5,
+      "4": 9,
+      "5": 4
+    },
+    "ofac": {
+      "publishDate": "2026-12-02",
+      "publishedRecordCount": 19630,
+      "parsedRecordCount": 19630,
+      "digitalCurrencyAddresses": 1082,
+      "bySymbol": {
+        "ARB": 1,
+        "BCH": 7,
+        "BNB": 1,
+        "BSC": 1,
+        "BSV": 1,
+        "BTG": 1,
+        "DASH": 5,
+        "DOGE": 2,
+        "ETC": 1,
+        "ETH": 124,
+        "LTC": 14,
+        "SOL": 4,
+        "TRX": 273,
+        "USDC": 2,
+        "USDT": 94,
+        "XBT": 534,
+        "XMR": 11,
+        "XRP": 1,
+        "XVG": 1,
+        "ZEC": 4
+      },
+      "hbarAddresses": 0,
+      "evmAddresses": 127,
+      "evmOnHedera": 0
+    },
+    "uk": {
+      "dateGenerated": "2026-12-02",
+      "designations": 6475,
+      "evmAddresses": 6,
+      "evmOnHedera": 0
+    },
+    "issuers": [
+      {
+        "token": "0.0.456858",
+        "symbol": "USDC",
+        "issuer": "Circle",
+        "freezeTxs": 0,
+        "kycRevokeTxs": 0,
+        "frozenNow": 0,
+        "kycRevokedNow": 0
+      }
+    ],
+    "mustPass": {
+      "listed": 9,
+      "verified": 9
+    },
+    "exploits": {
+      "listed": 5,
+      "confirmed": 5,
+      "unconfirmed": []
+    },
+    "hops": {
+      "seeds": 5,
+      "oneHop": 3,
+      "twoHop": 1,
+      "dustSkipped": 131,
+      "unpricedSkipped": 68,
+      "stoppedMustPass": 0,
+      "stoppedContract": 4,
+      "stoppedBusy": [
+        "0.0.1325168",
+        "0.0.180409",
+        "0.0.16952",
+        "0.0.1873771",
+        "0.0.10148108"
+      ],
+      "seedsTruncated": []
+    }
+  }
+}

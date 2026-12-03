@@ -1,0 +1,38 @@
+{
+  "snapshot": "2026-12-03b",
+  "mirrorNode": "https://mainnet.mirrornode.hedera.com",
+  "files": [
+    {
+      "name": "ofac-sdn",
+      "file": "ofac-sdn.xml.gz",
+      "source": "https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.XML",
+      "fetchedAt": "2026-12-03T21:06:31.489Z",
+      "sha256": "9f16afc9ae4af5bd81f984ceccc81774dbd3218def62bcd553dfd1e3aea87274",
+      "bytes": 29659526
+    },
+    {
+      "name": "uk-sanctions",
+      "file": "uk-sanctions.xml.gz",
+      "source": "https://sanctionslist.fcdo.gov.uk/docs/UK-Sanctions-List.xml",
+      "fetchedAt": "2026-12-03T21:06:33.570Z",
+      "sha256": "af8acf7d5babcc80b02c86bc699d09817b45e6c78ef025c22ec005ab8c4321a4",
+      "bytes": 22294404
+    },
+    {
+      "name": "curated",
+      "file": "curated.json",
+      "source": "labels/curated.json",
+      "fetchedAt": "2026-12-03T21:16:58.069Z",
+      "sha256": "00c462f30f772745f18fe99699e2c5aba9ec849cd782d550c0618c735a0c0117",
+      "bytes": 4528
+    },
+    {
+      "name": "mirror",
+      "file": "mirror.json.gz",
+      "source": "https://mainnet.mirrornode.hedera.com",
+      "fetchedAt": "2026-12-03T21:06:34.276Z",
+      "sha256": "f24cd3bafe73ca162eee03aaa9a480d2496222ebd67e7084f6ab93ea1e838749",
+      "bytes": 28409088
+    }
+  ]
+}

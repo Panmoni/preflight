@@ -1,0 +1,127 @@
+{
+  "issuers": [
+    {
+      "token": "0.0.456858",
+      "symbol": "USDC",
+      "issuer": "Circle",
+      "accounts": ["0.0.439909"],
+      "sourceUrl": "https://developers.circle.com/stablecoins/usdc-contract-addresses"
+    }
+  ],
+  "mustPass": [
+    {
+      "account": "0.0.98",
+      "kind": "account",
+      "category": "hedera-system",
+      "name": "Hedera Network Admin Fee Account",
+      "sourceUrl": "https://docs.hedera.com/learn/core-concepts/accounts/network-accounts",
+      "sourceDate": "2026-12-03"
+    },
+    {
+      "account": "0.0.800",
+      "kind": "account",
+      "category": "hedera-system",
+      "name": "Hedera Staking Rewards Account",
+      "sourceUrl": "https://docs.hedera.com/learn/core-concepts/accounts/network-accounts",
+      "sourceDate": "2026-12-03"
+    },
+    {
+      "account": "0.0.801",
+      "kind": "account",
+      "category": "hedera-system",
+      "name": "Hedera Node Rewards Account",
+      "sourceUrl": "https://docs.hedera.com/learn/core-concepts/accounts/network-accounts",
+      "sourceDate": "2026-12-03"
+    },
+    {
+      "account": "0.0.802",
+      "kind": "account",
+      "category": "hedera-system",
+      "name": "Hedera Fee Collection Account",
+      "sourceUrl": "https://docs.hedera.com/learn/core-concepts/accounts/network-accounts",
+      "sourceDate": "2026-12-03"
+    },
+    {
+      "account": "0.0.439909",
+      "kind": "account",
+      "category": "stablecoin-issuer",
+      "name": "Circle USDC (0.0.456858) treasury, as named in the token's mirror-node record",
+      "sourceUrl": "https://developers.circle.com/stablecoins/usdc-contract-addresses",
+      "sourceDate": "2026-12-03"
+    },
+    {
+      "account": "0.0.1062784",
+      "kind": "contract",
+      "category": "dex",
+      "name": "SaucerSwapV1Factory",
+      "sourceUrl": "https://docs.saucerswap.finance/developerx/contract-deployments",
+      "sourceDate": "2026-12-03"
+    },
+    {
+      "account": "0.0.3045981",
+      "kind": "contract",
+      "category": "dex",
+      "name": "SaucerSwapV1RouterV3",
+      "sourceUrl": "https://docs.saucerswap.finance/developerx/contract-deployments",
+      "sourceDate": "2026-12-03"
+    },
+    {
+      "account": "0.0.3946833",
+      "kind": "contract",
+      "category": "dex",
+      "name": "SaucerSwapV2Factory",
+      "sourceUrl": "https://docs.saucerswap.finance/developerx/contract-deployments",
+      "sourceDate": "2026-12-03"
+    },
+    {
+      "account": "0.0.3949434",
+      "kind": "contract",
+      "category": "dex",
+      "name": "SaucerSwapV2SwapRouter",
+      "sourceUrl": "https://docs.saucerswap.finance/developerx/contract-deployments",
+      "sourceDate": "2026-12-03"
+    }
+  ],
+  "exploits": [
+    {
+      "account": "0.0.2015705",
+      "category": "exploit",
+      "name": "Hedera HSCS precompile exploit, March 2023: attacker account that deployed the exploit contract",
+      "txId": "0.0.2015705-1678215654-200464051",
+      "sourceUrl": "https://hedera.com/blog/analysis-remediation-of-the-precompile-attack-on-the-hedera-network",
+      "sourceDate": "2023-03-11"
+    },
+    {
+      "account": "0.0.2015717",
+      "category": "exploit",
+      "name": "Hedera HSCS precompile exploit, March 2023: attacker account that received the drained pool tokens",
+      "txId": "0.0.2015717-1678354301-249281606",
+      "sourceUrl": "https://hedera.com/blog/analysis-remediation-of-the-precompile-attack-on-the-hedera-network",
+      "sourceDate": "2023-03-11"
+    },
+    {
+      "account": "0.0.2015837",
+      "category": "exploit",
+      "name": "Hedera HSCS precompile exploit, March 2023: attacker's authorization contract",
+      "txId": "0.0.2015705-1678215654-200464051",
+      "sourceUrl": "https://hedera.com/blog/analysis-remediation-of-the-precompile-attack-on-the-hedera-network",
+      "sourceDate": "2023-03-11"
+    },
+    {
+      "account": "0.0.2015850",
+      "category": "exploit",
+      "name": "Hedera HSCS precompile exploit, March 2023: attacker's token-extraction contract",
+      "txId": "0.0.2015717-1678295172-757995189",
+      "sourceUrl": "https://hedera.com/blog/analysis-remediation-of-the-precompile-attack-on-the-hedera-network",
+      "sourceDate": "2023-03-11"
+    },
+    {
+      "account": "0.0.10633526",
+      "category": "exploit",
+      "name": "Bonzo Lend oracle exploit, July 2026: attacker wallet that received the drained USDC",
+      "txId": "0.0.995584-1783731103-632042789",
+      "sourceUrl": "https://rekt.news/bonzo-finance-rekt",
+      "sourceDate": "2026-07-14"
+    }
+  ]
+}
