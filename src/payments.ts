@@ -455,6 +455,11 @@ export function registerPaymentHooks(
       let written = 0;
       for (const r of unbooked.all() as Record<string, string>[]) {
         const id = r.payment_id!;
+        // Only a payment's own transaction is booked; the row stays counted as unbooked.
+        if (r.settle_tx !== id) {
+          log("error", { event: "ledger_backfill_refused", paymentId: id, transaction: r.settle_tx, reason: "settle_tx_mismatch" });
+          continue;
+        }
         try {
           inTransaction(() => {
             onSettled({

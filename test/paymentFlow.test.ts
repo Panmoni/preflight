@@ -420,6 +420,26 @@ describe("paid token check", () => {
     expect(last2).toEqual({ reason: "ledger_backfilled" });
   });
 
+  it("never backfills revenue for a settled row naming another transaction", async () => {
+    const app = make();
+    db.exec("CREATE TRIGGER fail_ledger BEFORE INSERT ON ledger BEGIN SELECT RAISE(ABORT, 'ledger down'); END");
+    const errors: string[] = [];
+    const orig = console.error;
+    console.error = (l: string) => errors.push(l);
+    try {
+      await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", await payFor(app)).send(TOKEN);
+      db.exec("DROP TRIGGER fail_ledger");
+      // A row settled before settle transactions were checked.
+      db.prepare("UPDATE consumed_payments SET settle_tx = '0.0.8001@1600000000.1'").run();
+      const ledger = (await request(make()).get("/v1/ledger")).body;
+      expect(ledger.unbookedPayments).toBe(1);
+      expect(ledger.rowCount).toBe(0);
+    } finally {
+      console.error = orig;
+    }
+    expect(errors.some((l) => JSON.parse(l).event === "ledger_backfill_refused")).toBe(true);
+  });
+
   it("writes no revenue row when settlement fails", async () => {
     const app = make();
     facilitator.settleFails = true;
