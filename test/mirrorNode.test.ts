@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createMirrorNode, longZeroAddress, summariseTransactions } from "../src/mirrorNode.js";
+import { createMirrorNode, createTxReader, longZeroAddress, summariseTransactions, toMirrorTxId } from "../src/mirrorNode.js";
 
 const BASE = "https://mirror.example";
 
@@ -199,5 +199,98 @@ describe("summariseTransactions", () => {
       { at: "2023-11-14T22:13:20.500Z", type: "CRYPTOTRANSFER", result: "SUCCESS", hbarDelta: -1 },
       { at: "2023-11-14T22:13:21.000Z", type: null, result: null, hbarDelta: 0 },
     ]);
+  });
+});
+
+describe("mirror node transaction reader", () => {
+  const TX = "0.0.7002@1700000000.5";
+  const MIRROR_TX = "0.0.7002-1700000000-000000005";
+  const TX_URL = `${BASE}/api/v1/transactions/${MIRROR_TX}`;
+  const parent = (over: Record<string, unknown> = {}) => ({
+    transaction_id: MIRROR_TX,
+    consensus_timestamp: "1700000003.000000001",
+    result: "SUCCESS",
+    nonce: 0,
+    scheduled: false,
+    transfers: [{ account: "0.0.3", amount: 10 }],
+    token_transfers: [
+      { token_id: "0.0.429274", account: "0.0.8001", amount: -5000 },
+      { token_id: "0.0.429274", account: "0.0.7001", amount: 5000 },
+    ],
+    ...over,
+  });
+
+  it("reads a landed transaction and its transfers", async () => {
+    const { impl, calls } = fakeFetch({ [TX_URL]: json({ transactions: [parent()] }) });
+    const r = await createTxReader(BASE, impl).readTransaction(TX);
+    expect(calls).toEqual([TX_URL]);
+    expect(r).toEqual({
+      kind: "landed",
+      consensusTimestamp: "1700000003.000000001",
+      source: TX_URL,
+      transfers: [
+        { asset: "0.0.0", account: "0.0.3", amount: 10n },
+        { asset: "0.0.429274", account: "0.0.8001", amount: -5000n },
+        { asset: "0.0.429274", account: "0.0.7001", amount: 5000n },
+      ],
+    });
+  });
+
+  it("reports a consensus failure, and prefers the success when a duplicate also failed", async () => {
+    const failedOnly = fakeFetch({ [TX_URL]: json({ transactions: [parent({ result: "INSUFFICIENT_TOKEN_BALANCE" })] }) });
+    expect(await createTxReader(BASE, failedOnly.impl).readTransaction(TX)).toMatchObject({
+      kind: "failed",
+      result: "INSUFFICIENT_TOKEN_BALANCE",
+    });
+    const dup = fakeFetch({
+      [TX_URL]: json({ transactions: [parent({ result: "DUPLICATE_TRANSACTION" }), parent()] }),
+    });
+    expect((await createTxReader(BASE, dup.impl).readTransaction(TX)).kind).toBe("landed");
+  });
+
+  it("ignores child and scheduled entries when judging the outcome", async () => {
+    const { impl } = fakeFetch({
+      [TX_URL]: json({ transactions: [parent({ result: "REVERTED", nonce: 1 }), parent({ result: "FAIL", scheduled: true }), parent()] }),
+    });
+    expect((await createTxReader(BASE, impl).readTransaction(TX)).kind).toBe("landed");
+  });
+
+  it("reports an unknown transaction as absent only on the mirror node's own not-found body", async () => {
+    const { impl } = fakeFetch({});
+    expect(await createTxReader(BASE, impl).readTransaction(TX)).toEqual({ kind: "absent", source: TX_URL });
+    const proxy = fakeFetch({ [TX_URL]: () => new Response("nope", { status: 404 }) });
+    await expect(createTxReader(BASE, proxy.impl).readTransaction(TX)).rejects.toThrow(/not-found body/);
+  });
+
+  it("fails closed on an error, a foreign answer, or a list with no user-submitted entry", async () => {
+    const err = fakeFetch({ [TX_URL]: json({}, 503) });
+    await expect(createTxReader(BASE, err.impl).readTransaction(TX)).rejects.toThrow(/503/);
+    const foreign = fakeFetch({ [TX_URL]: json({ transactions: [parent({ transaction_id: "0.0.1-1-000000000" })] }) });
+    await expect(createTxReader(BASE, foreign.impl).readTransaction(TX)).rejects.toThrow(/answered for/);
+    const childOnly = fakeFetch({ [TX_URL]: json({ transactions: [parent({ nonce: 1 })] }) });
+    await expect(createTxReader(BASE, childOnly.impl).readTransaction(TX)).rejects.toThrow(/no user-submitted entry/);
+    const unsafe = fakeFetch({ [TX_URL]: json({ transactions: [parent({ transfers: [{ account: "0.0.3", amount: 2 ** 60 }] })] }) });
+    await expect(createTxReader(BASE, unsafe.impl).readTransaction(TX)).rejects.toThrow(/safe integer/);
+  });
+
+  it("refuses an ID that is not a Hedera transaction ID", async () => {
+    const { impl, calls } = fakeFetch({});
+    await expect(createTxReader(BASE, impl).readTransaction("sha256:abc")).rejects.toThrow(/not a Hedera transaction ID/);
+    expect(calls).toEqual([]);
+  });
+
+  it("reads the newest consensus second", async () => {
+    const { impl, calls } = fakeFetch({
+      [`${BASE}/api/v1/transactions?limit=1&order=desc`]: json({ transactions: [{ consensus_timestamp: "1700000500.123456789" }] }),
+    });
+    expect(await createTxReader(BASE, impl).latestConsensusSeconds()).toBe(1700000500);
+    expect(calls).toEqual([`${BASE}/api/v1/transactions?limit=1&order=desc`]);
+    const empty = fakeFetch({ [`${BASE}/api/v1/transactions?limit=1&order=desc`]: json({ transactions: [] }) });
+    await expect(createTxReader(BASE, empty.impl).latestConsensusSeconds()).rejects.toThrow(/no latest/);
+  });
+
+  it("converts SDK transaction IDs to the mirror-node form", () => {
+    expect(toMirrorTxId("0.0.7002@1700000000.5")).toBe("0.0.7002-1700000000-000000005");
+    expect(toMirrorTxId("sha256:abc")).toBeNull();
   });
 });

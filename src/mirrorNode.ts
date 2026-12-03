@@ -1,4 +1,4 @@
-// Hedera mirror-node reads for the token and address checks. Free, public REST; no key.
+// Hedera mirror-node reads for the token and address checks, and for payment reconciliation. Free, public REST; no key.
 
 import type { ActivitySnapshot, MirrorAccount, RecentTransaction } from "./checks/addressRules.js";
 import { HOLDER_THRESHOLD, mirrorTimestampMs, type HolderSnapshot, type MirrorToken } from "./checks/tokenRules.js";
@@ -88,6 +88,105 @@ function isMirrorNotFound(body: unknown): boolean {
 
 function warn(fields: Record<string, unknown>): void {
   console.error(JSON.stringify({ at: new Date().toISOString(), level: "warn", ...fields }));
+}
+
+/**
+ * The mirror-node form of a Hedera transaction ID: `0.0.123@1700000000.5` becomes
+ * `0.0.123-1700000000-000000005`. Null for anything that is not an SDK-form ID.
+ */
+export function toMirrorTxId(txId: string): string | null {
+  const m = /^(\d+\.\d+\.\d+)@(\d+)\.(\d{1,9})$/.exec(txId);
+  return m ? `${m[1]}-${m[2]}-${m[3]!.padStart(9, "0")}` : null;
+}
+
+/** One balance change in a transaction. HBAR is asset `0.0.0`, in tinybars. */
+export interface Transfer {
+  asset: string;
+  account: string;
+  amount: bigint;
+}
+
+export type TxOutcome =
+  /** Reached consensus with SUCCESS: the transfers happened. */
+  | { kind: "landed"; consensusTimestamp: string; transfers: Transfer[]; source: string }
+  /** Reached consensus and failed: nothing moved but the network fee. */
+  | { kind: "failed"; result: string; consensusTimestamp: string; source: string }
+  /** The mirror node has no record of it (yet). */
+  | { kind: "absent"; source: string };
+
+export interface TxReader {
+  /** The transaction's consensus outcome. Throws when the mirror node fails or answers for another transaction. */
+  readTransaction(txId: string): Promise<TxOutcome>;
+  /** Consensus time, in whole seconds, of the newest transaction the mirror node holds. */
+  latestConsensusSeconds(): Promise<number>;
+}
+
+interface MirrorTx {
+  transaction_id?: string;
+  consensus_timestamp?: string;
+  result?: string;
+  nonce?: number;
+  scheduled?: boolean;
+  transfers?: Array<{ account?: string; amount?: unknown }>;
+  token_transfers?: Array<{ token_id?: string; account?: string; amount?: unknown }>;
+}
+
+function toAmount(v: unknown): bigint {
+  if (!Number.isSafeInteger(v)) throw new Error(`mirror node gave a transfer amount that is not a safe integer: ${String(v)}`);
+  return BigInt(v as number);
+}
+
+function transfersOf(tx: MirrorTx): Transfer[] {
+  return [
+    ...(tx.transfers ?? []).map((t) => ({ asset: "0.0.0", account: String(t.account), amount: toAmount(t.amount) })),
+    ...(tx.token_transfers ?? []).map((t) => ({ asset: String(t.token_id), account: String(t.account), amount: toAmount(t.amount) })),
+  ];
+}
+
+/** Reads transaction outcomes, for reconciling payments whose settlement went unconfirmed. */
+export function createTxReader(baseUrl: string, fetchImpl: typeof fetch = fetch, timeoutMs = 4000): TxReader {
+  const base = baseUrl.replace(/\/+$/, "");
+  // No redirects: the outcome must come from the configured mirror node itself.
+  const get = (url: string) =>
+    fetchImpl(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs), redirect: "error" });
+
+  return {
+    async readTransaction(txId) {
+      const mirrorId = toMirrorTxId(txId);
+      if (mirrorId === null) throw new Error(`not a Hedera transaction ID: ${txId}`);
+      const source = `${base}/api/v1/transactions/${mirrorId}`;
+      const res = await get(source);
+      if (res.status === 404) {
+        if (isMirrorNotFound(await res.json().catch(() => null))) return { kind: "absent", source };
+        throw new Error(`mirror node returned a 404 without its not-found body for transaction ${txId}; check MIRROR_NODE_URL`);
+      }
+      if (!res.ok) throw new Error(`mirror node returned ${res.status} for transaction ${txId}`);
+      const body = (await res.json()) as { transactions?: MirrorTx[] };
+      if (!Array.isArray(body.transactions)) throw new Error(`mirror node response for ${txId} has no transactions list`);
+      // The user-submitted transaction itself, not a child or scheduled one. A resubmission
+      // of the same ID shows up as a second entry that failed as a duplicate.
+      const parents = body.transactions.filter((t) => t.nonce === 0 && t.scheduled === false);
+      if (parents.length === 0) throw new Error(`mirror node listed transaction ${mirrorId} with no user-submitted entry`);
+      for (const t of parents) {
+        if (t.transaction_id !== mirrorId) throw new Error(`mirror node answered for ${String(t.transaction_id)} when asked for ${mirrorId}`);
+        if (typeof t.consensus_timestamp !== "string" || typeof t.result !== "string") {
+          throw new Error(`mirror node gave transaction ${mirrorId} without a consensus timestamp or result`);
+        }
+      }
+      const ok = parents.find((t) => t.result === "SUCCESS");
+      if (ok) return { kind: "landed", consensusTimestamp: ok.consensus_timestamp!, transfers: transfersOf(ok), source };
+      return { kind: "failed", result: parents[0]!.result!, consensusTimestamp: parents[0]!.consensus_timestamp!, source };
+    },
+
+    async latestConsensusSeconds() {
+      const res = await get(`${base}/api/v1/transactions?limit=1&order=desc`);
+      if (!res.ok) throw new Error(`mirror node returned ${res.status} for its latest transaction`);
+      const body = (await res.json()) as { transactions?: MirrorTx[] };
+      const seconds = Number(/^(\d+)\./.exec(body.transactions?.[0]?.consensus_timestamp ?? "")?.[1]);
+      if (!Number.isSafeInteger(seconds)) throw new Error("mirror node gave no latest consensus timestamp");
+      return seconds;
+    },
+  };
 }
 
 export function createMirrorNode(baseUrl: string, fetchImpl: typeof fetch = fetch, timeoutMs = 4000): MirrorNode {

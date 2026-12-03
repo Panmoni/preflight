@@ -10,6 +10,7 @@
 
 import type { HederaNetwork } from "./config.js";
 import type { Db } from "./db.js";
+import { toMirrorTxId } from "./mirrorNode.js";
 
 export type LedgerKind = "revenue_external" | "revenue_builder" | "cost" | "internal_transfer";
 export type Direction = "in" | "out";
@@ -123,8 +124,7 @@ export function recordLedgerRow(db: Db, e: LedgerEntry): boolean {
  */
 export function hashscanUrl(network: HederaNetwork, txId: string): string {
   const net = network === "hedera:mainnet" ? "mainnet" : "testnet";
-  const m = /^(\d+\.\d+\.\d+)@(\d+)\.(\d+)$/.exec(txId);
-  const id = m ? `${m[1]}-${m[2]}-${m[3]!.padStart(9, "0")}` : txId;
+  const id = toMirrorTxId(txId) ?? txId;
   return `https://hashscan.io/${net}/transaction/${encodeURIComponent(id)}`;
 }
 
