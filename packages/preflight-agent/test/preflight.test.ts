@@ -1,7 +1,8 @@
-import { Client, PrivateKey, Transaction, TransferTransaction } from "@hiero-ledger/sdk";
+import { AccountId, Client, PrivateKey, Transaction, TransactionId, TransferTransaction } from "@hiero-ledger/sdk";
 import { decodePaymentSignatureHeader, encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
 import type { PaymentRequirements } from "@x402/core/types";
 import { HEDERA_TESTNET_USDC } from "@x402/hedera";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { createPreflight } from "../src/fetch.js";
@@ -106,10 +107,10 @@ describe("operatorSigner", () => {
 });
 
 describe("preflightPlugin", () => {
-  it("is an Agent Kit plugin with check_token, check_address and check_agent", () => {
+  it("is an Agent Kit plugin with check_token, check_address, check_agent and check_tx", () => {
     const plugin = preflightPlugin({ baseUrl: BASE });
     expect(plugin).toMatchObject({ name: "preflight-agent", version: expect.any(String), description: expect.any(String) });
-    expect(plugin.tools({}).map((t) => t.method)).toEqual(["check_token", "check_address", "check_agent"]);
+    expect(plugin.tools({}).map((t) => t.method)).toEqual(["check_token", "check_address", "check_agent", "check_tx"]);
   });
 
   it("check_token pays from the operator's account and returns the verdict", async () => {
@@ -187,11 +188,102 @@ describe("preflightPlugin", () => {
   it("fails at registration without a URL, and reads PREFLIGHT_URL when set", () => {
     expect(() => preflightPlugin().tools({})).toThrow(/PREFLIGHT_URL/);
     process.env.PREFLIGHT_URL = BASE;
-    expect(preflightPlugin().tools({})).toHaveLength(3);
+    expect(preflightPlugin().tools({})).toHaveLength(4);
   });
 
   it("refuses a plain-http URL that is not localhost", () => {
     expect(() => preflightPlugin({ baseUrl: "http://preflight.test" }).tools({})).toThrow(/https/);
+  });
+});
+
+describe("check_tx", () => {
+  // A frozen, unsigned transfer, as the kit's RETURN_BYTES mode hands it back.
+  const frozen = new TransferTransaction()
+    .addHbarTransfer(PAYER, -100)
+    .addHbarTransfer(PAY_TO, 100)
+    .setNodeAccountIds([new AccountId(3)])
+    .setTransactionId(TransactionId.generate(PAYER))
+    .freeze()
+    .toBytes();
+  const sha = createHash("sha256").update(frozen).digest("hex");
+  const hex = Buffer.from(frozen).toString("hex");
+  const deepTerms = terms({ amount: "100000" });
+
+  /** The Deep answer, naming the hash Preflight computed over the bytes it received. */
+  const deepResponse =
+    (hash: (body: { transaction: string }) => string = (b) => createHash("sha256").update(Buffer.from(b.transaction, "hex")).digest("hex")) =>
+    async (req: Request) => {
+      const ok = okResponse(req);
+      const body = (await req.json()) as { transaction: string };
+      const result = { ...RESULT, check: "tx", tier: "deep", transaction: { type: "cryptoTransfer", payer: PAYER, bytesSha256: hash(body) } };
+      return new Response(JSON.stringify(result), { status: 200, headers: ok.headers });
+    };
+  const fake = (reply = deepResponse()) => fakePreflight([deepTerms], reply as unknown as (req: Request) => Response);
+
+  it("pays the Deep price and posts the bytes, and says they match", async () => {
+    const { fetchFn, requests } = fake();
+    const out = await tools({ fetch: fetchFn }).check_tx!.execute(kitClient, {}, { transaction: Buffer.from(frozen).toString("base64") });
+    expect(requests[1]!.url).toBe(`${BASE}/v1/check/tx`);
+    expect(await requests[1]!.json()).toEqual({ transaction: hex, tier: "deep" });
+    expect(signedTransfer(requests[1]!).tokenTransfers.get(HEDERA_TESTNET_USDC)!.get(PAYER)!.toString()).toBe("-100000");
+    expect(out.raw).toMatchObject({ status: "SUCCESS", check: "tx", bytesMatch: true, transaction: { bytesSha256: sha } });
+    expect(out.humanMessage).toContain(sha);
+    expect(out.humanMessage).toContain("covers exactly these bytes");
+  });
+
+  it("takes hex with or without 0x", async () => {
+    const { fetchFn, requests } = fake();
+    await tools({ fetch: fetchFn }).check_tx!.execute(kitClient, {}, { transaction: `0x${hex}` });
+    expect(await requests[1]!.json()).toEqual({ transaction: hex, tier: "deep" });
+  });
+
+  it("tells the agent not to sign when the verdict covers other bytes", async () => {
+    const { fetchFn } = fake(deepResponse(() => "00".repeat(32)));
+    const out = await tools({ fetch: fetchFn }).check_tx!.execute(kitClient, {}, { transaction: hex });
+    expect(out.raw).toMatchObject({ status: "ERROR", error: "hash_mismatch", paymentTx: expect.stringMatching(/^0\.0\.9185802@/) });
+    expect(out.humanMessage).toContain("Do not sign");
+  });
+
+  it("treats a verdict with no hash as a mismatch", async () => {
+    const noHash = async (req: Request) => {
+      const ok = okResponse(req);
+      return new Response(JSON.stringify({ ...RESULT, check: "tx", tier: "deep" }), { status: 200, headers: ok.headers });
+    };
+    const { fetchFn } = fake(noHash);
+    const out = await tools({ fetch: fetchFn }).check_tx!.execute(kitClient, {}, { transaction: hex });
+    expect(out.raw).toMatchObject({ status: "ERROR", error: "hash_mismatch" });
+  });
+
+  it("refuses bytes that are neither hex nor base64, before any request", () => {
+    const params = tools({}).check_tx!.parameters;
+    expect(params.safeParse({ transaction: hex }).success).toBe(true);
+    expect(params.safeParse({ transaction: "not bytes!" }).success).toBe(false);
+    expect(params.safeParse({ transaction: "" }).success).toBe(false);
+  });
+
+  it("refuses a Deep price above maxDeepPaymentUsd and sends no payment", async () => {
+    const { fetchFn, requests } = fakePreflight([terms({ amount: "250000" })]);
+    const out = await tools({ fetch: fetchFn }).check_tx!.execute(kitClient, {}, { transaction: hex });
+    expect(out.raw).toMatchObject({ error: "price_above_cap", paymentTx: null });
+    expect(out.humanMessage).toContain("maxDeepPaymentUsd ($0.2)");
+    expect(requests).toHaveLength(1);
+  });
+
+  it("keeps the lower cap for the other checks", async () => {
+    const { fetchFn, requests } = fakePreflight([deepTerms]);
+    const out = await tools({ fetch: fetchFn }).check_token!.execute(kitClient, {}, { tokenId: "0.0.456858" });
+    expect(out.raw).toMatchObject({ error: "price_above_cap" });
+    expect(requests).toHaveLength(1);
+  });
+
+  it("works without the kit", async () => {
+    const { fetchFn } = fake();
+    const result = await createPreflight({ accountId: PAYER, privateKey: key, baseUrl: BASE, fetch: fetchFn }).checkTx({ transaction: frozen });
+    expect(result.transaction).toMatchObject({ bytesSha256: sha });
+  });
+
+  it.each([Number.POSITIVE_INFINITY, 0, Number.NaN])("refuses a Deep cap of %s", (maxDeepPaymentUsd) => {
+    expect(() => createPreflight({ accountId: PAYER, privateKey: key, baseUrl: BASE, maxDeepPaymentUsd })).toThrow(/maxDeepPaymentUsd/);
   });
 });
 

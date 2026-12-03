@@ -1,4 +1,4 @@
-// The Hedera Agent Kit plugin: check_token, check_address and check_agent tools. Each call pays Preflight
+// The Hedera Agent Kit plugin: check_token, check_address, check_agent and check_tx tools. Each call pays Preflight
 // in USDC over x402 from the account the kit's client runs as.
 
 import type { Client } from "@hiero-ledger/sdk";
@@ -13,6 +13,8 @@ export interface PreflightPluginOptions {
   baseUrl?: string;
   /** Refuse any check priced above this, in USD. Default $0.05. */
   maxPaymentUsd?: number;
+  /** Refuse a Deep transaction check (check_tx) priced above this, in USD. Default $0.20. */
+  maxDeepPaymentUsd?: number;
   /** Pays instead of the kit client's operator, for clients that hold no operator key. */
   signer?: ClientHederaSigner;
   fetch?: typeof fetch;
@@ -55,6 +57,15 @@ const agentParams = z
   })
   .refine((p) => (p.agentId === undefined) !== (p.uaid === undefined), { message: "Give exactly one of agentId or uaid" });
 
+const txParams = z.object({
+  transaction: z
+    .string()
+    .min(1)
+    .max(2 + 6144 * 2)
+    .regex(/^\s*(?:(?:0[xX])?[0-9a-fA-F]+|[A-Za-z0-9+/]+={0,2})\s*$/)
+    .describe("The frozen, unsigned transaction's bytes as hex or base64: the Agent Kit's RETURN_BYTES output"),
+});
+
 type Envelope = { raw: Record<string, unknown>; humanMessage: string };
 
 function failure(err: unknown): Envelope {
@@ -72,6 +83,16 @@ function failure(err: unknown): Envelope {
 
 function success(subject: string, result: CheckResult): Envelope {
   return { raw: { ...result, status: "SUCCESS" }, humanMessage: summarize(subject, result) };
+}
+
+/** A tx check whose client already matched transaction.bytesSha256 to the bytes it sent. */
+function txSuccess(result: CheckResult): Envelope {
+  const sha = result.transaction!.bytesSha256;
+  const envelope = success(`transaction ${sha.slice(0, 16)}`, result);
+  return {
+    raw: { ...envelope.raw, bytesMatch: true },
+    humanMessage: `${envelope.humanMessage} The verdict covers exactly these bytes (SHA-256 ${sha}); sign only these bytes, unchanged.`,
+  };
 }
 
 /** Reads a tool's JSON output back into the kit's { raw, humanMessage } shape. */
@@ -96,6 +117,7 @@ export function preflightPlugin(options: PreflightPluginOptions = {}): Plugin {
       network: networkOf(client),
       signer: options.signer ?? operatorSigner(client),
       maxPaymentUsd: options.maxPaymentUsd,
+      maxDeepPaymentUsd: options.maxDeepPaymentUsd,
       fetch: options.fetch,
     });
   };
@@ -103,7 +125,7 @@ export function preflightPlugin(options: PreflightPluginOptions = {}): Plugin {
   return {
     name: "preflight-agent",
     version: "0.1.0",
-    description: "Paid risk checks on Hedera tokens, addresses and agents from Preflight, settled over x402 from your own account",
+    description: "Paid risk checks on Hedera tokens, addresses, agents and unsigned transactions from Preflight, settled over x402 from your own account",
     tools: (_context: Context): Tool[] => {
       // Fail at registration, not at the first paid call, when no URL is configured.
       resolveBaseUrl(options.baseUrl);
@@ -154,6 +176,22 @@ export function preflightPlugin(options: PreflightPluginOptions = {}): Plugin {
               const id = params.agentId !== undefined ? { agentId: params.agentId } : { uaid: params.uaid! };
               const subject = "agentId" in id ? `ERC-8004 agent ${id.agentId}` : id.uaid;
               return success(subject, await clientFor(client, ctx).checkAgent({ ...id, tier }));
+            } catch (err) {
+              return failure(err);
+            }
+          },
+        },
+        {
+          method: "check_tx",
+          name: "Preflight transaction check",
+          description:
+            "Before you sign a Hedera transaction, have Preflight read it: pass the frozen, unsigned bytes (the RETURN_BYTES output) and get what it does in plain language, compared with the payer's history, with allow, warn or block. Deep tier, base price $0.10 in USDC, paid from your account; busy periods cost more. The tool checks that the verdict covers exactly the bytes you passed; if it reports hash_mismatch, do not sign.",
+          parameters: txParams,
+          toolType: "transaction",
+          outputParser,
+          execute: async (client: Client, ctx: Context, params: z.infer<typeof txParams>) => {
+            try {
+              return txSuccess(await clientFor(client, ctx).checkTx(params));
             } catch (err) {
               return failure(err);
             }
