@@ -54,6 +54,7 @@ interface PaymentRow {
   result_json: string | null;
   settle_response_json: string | null;
   settle_tx: string | null;
+  updated_at: string;
 }
 
 /** A payment the facilitator has just settled on-chain. */
@@ -69,9 +70,16 @@ export interface SettledPayment {
   reconciled?: boolean;
 }
 
-/** The x402 payment timeout. A claim older than this has no request still waiting on it. */
+/**
+ * The x402 payment timeout: @x402/core's default maxTimeoutSeconds (`|| 300`), which the paid
+ * route does not override. A claim untouched for longer has no request still waiting on it.
+ */
 export const X402_TIMEOUT_SECONDS = 300;
-/** Hedera refuses a transaction more than this long after its valid start. */
+/**
+ * Hedera's maximum transactionValidDuration: the network refuses a transaction whose consensus
+ * would fall more than this long after its valid start (docs.hedera.com, "Transaction
+ * properties"). A payer that set a shorter window only makes the sweep wait longer.
+ */
 const HEDERA_MAX_VALID_SECONDS = 180;
 
 /** The valid-start second inside an SDK-form transaction ID, or null for any other ID. */
@@ -145,7 +153,7 @@ export function registerPaymentHooks(
 ): PaymentStore {
   const getRow = db.prepare(
     `SELECT status, payload_sha256, request_sha256, payer, route, network, asset, amount_atomic, result_json,
-       settle_response_json, settle_tx
+       settle_response_json, settle_tx, updated_at
      FROM consumed_payments WHERE payment_id = ?`,
   );
   const insertClaim = db.prepare(
@@ -179,7 +187,8 @@ export function registerPaymentHooks(
 
   /**
    * Move a payment between states, with its history row, in one transaction. False if the row is not in `from`.
-   * `alsoInTx` runs inside the same transaction, after the update.
+   * `alsoInTx` runs inside the same transaction, after the update. With `unchangedSince`, the row
+   * must also still carry that updated_at, so a row read before an await is not moved after it changed.
    */
   function transition(
     id: string,
@@ -189,10 +198,13 @@ export function registerPaymentHooks(
     fields: Record<string, SQLInputValue> = {},
     detail: Record<string, unknown> = {},
     alsoInTx: (row: PaymentRow) => void = () => {},
+    unchangedSince?: string,
   ): boolean {
     const prior = inTransaction(() => {
       const row = get(id);
-      if (!row || !from.includes(row.status)) return { ok: false as const, status: row?.status ?? null };
+      if (!row || !from.includes(row.status) || (unchangedSince !== undefined && row.updated_at !== unchangedSince)) {
+        return { ok: false as const, status: row?.status ?? null };
+      }
       const cols = Object.keys(fields);
       db.prepare(
         `UPDATE consumed_payments SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')${cols
@@ -394,12 +406,13 @@ export function registerPaymentHooks(
   const unbooked = db.prepare(`SELECT payment_id, payer, route, network, asset, amount_atomic, settle_tx ${unbookedSql}`);
   const countUnbooked = db.prepare(`SELECT COUNT(*) AS n ${unbookedSql}`);
   // Payments whose outcome is unsure: a settle that reported failure (it may still have
-  // landed), and claims that outlived every request that could still settle them.
+  // landed), and claims that outlived every request that could still settle them. Age
+  // counts from the last change, so a released payment reclaimed by a retry is fresh again.
   const unsure = db.prepare(
     `SELECT payment_id FROM consumed_payments
      WHERE status = 'settle_failed'
-        OR (status IN ('claimed', 'worked') AND created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${X402_TIMEOUT_SECONDS} seconds'))
-     ORDER BY created_at`,
+        OR (status IN ('claimed', 'worked') AND updated_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${X402_TIMEOUT_SECONDS} seconds'))
+     ORDER BY updated_at`,
   );
   let sweeping = false;
 
@@ -441,25 +454,32 @@ export function registerPaymentHooks(
       if (sweeping) return 0;
       sweeping = true;
       let changed = 0;
-      // Read once per sweep, and only when a transaction is missing.
+      // The mirror node's newest consensus second, read once per sweep BEFORE any transaction
+      // lookup: a transaction missing from a later lookup was then missing at this time too.
       let latest: number | undefined;
       try {
         for (const { payment_id: id } of unsure.all() as { payment_id: string }[]) {
           try {
             const row = get(id);
             if (!row) continue;
-            // The facilitator submits the payer's own signed transaction, so the payment ID is
-            // the transaction to look for when the settle response named none.
-            const txId = row.settle_tx || id;
+            // The payment ID is the payer's own signed transaction, and the facilitator submits
+            // it unchanged (@x402/hedera createHederaSignAndSubmitTransaction co-signs and
+            // executes those bytes). Look that up, never a transaction the facilitator named:
+            // one transaction can then settle only its own payment. Claims only follow a verified
+            // crypto-transfer payload, so a payment ID in any other form has nothing to look up.
+            const txId = id;
             const validStart = validStartOf(txId);
             if (validStart === null) continue;
+            latest ??= await reader.latestConsensusSeconds();
             const outcome = await reader.readTransaction(txId);
+            const reported = row.settle_tx && row.settle_tx !== txId ? { facilitatorReported: row.settle_tx } : {};
 
             if (outcome.kind === "landed") {
               const amount = BigInt(row.amount_atomic);
               const toPayTo = netOf(outcome.transfers, row.asset, payTo);
               const fromPayer = netOf(outcome.transfers, row.asset, row.payer);
-              if (toPayTo !== amount || fromPayer !== -amount) {
+              // At least the price reached payTo, out of the payer's account.
+              if (toPayTo < amount || fromPayer > -amount) {
                 // A transaction ID is not proof of payment: only the agreed transfer is.
                 log("error", {
                   event: "payment_reconcile_mismatch",
@@ -471,7 +491,14 @@ export function registerPaymentHooks(
                 continue;
               }
               const response: SettleResponse = { success: true, transaction: txId, network: row.network as SettleResponse["network"], payer: row.payer };
-              const evidence = { transaction: txId, consensusTimestamp: outcome.consensusTimestamp, mirror: outcome.source };
+              const evidence = {
+                transaction: txId,
+                consensusTimestamp: outcome.consensusTimestamp,
+                toPayTo: String(toPayTo),
+                fromPayer: String(fromPayer),
+                mirror: outcome.source,
+                ...reported,
+              };
               if (
                 transition(
                   id,
@@ -481,6 +508,7 @@ export function registerPaymentHooks(
                   { settle_tx: txId, settle_response_json: JSON.stringify(response) },
                   evidence,
                   (r) => bookRevenue(id, r, txId, true),
+                  row.updated_at,
                 )
               ) {
                 changed++;
@@ -490,16 +518,15 @@ export function registerPaymentHooks(
 
             let evidence: Record<string, unknown>;
             if (outcome.kind === "failed") {
-              evidence = { transaction: txId, result: outcome.result, consensusTimestamp: outcome.consensusTimestamp, mirror: outcome.source };
+              evidence = { transaction: txId, result: outcome.result, consensusTimestamp: outcome.consensusTimestamp, mirror: outcome.source, ...reported };
             } else {
-              // Missing is only final once the mirror node holds consensus past the last
+              // Missing is only final once the mirror node held consensus past the last
               // moment the network would still accept the transaction.
-              latest ??= await reader.latestConsensusSeconds();
               const expiry = validStart + HEDERA_MAX_VALID_SECONDS;
               if (latest <= expiry) continue;
-              evidence = { transaction: txId, result: "not_found_after_expiry", validUntil: expiry, mirrorLatest: latest, mirror: outcome.source };
+              evidence = { transaction: txId, result: "not_found_after_expiry", validUntil: expiry, mirrorLatest: latest, mirror: outcome.source, ...reported };
             }
-            if (transition(id, [row.status], "released", "reconciled_failed", {}, evidence)) changed++;
+            if (transition(id, [row.status], "released", "reconciled_failed", {}, evidence, () => {}, row.updated_at)) changed++;
           } catch (err) {
             log("error", { event: "payment_reconcile_failed", paymentId: id, error: String(err) });
           }

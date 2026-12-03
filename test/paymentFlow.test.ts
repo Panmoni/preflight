@@ -660,9 +660,9 @@ describe("reconciling unsure settle outcomes", () => {
     expect(JSON.parse(lastEvent().detail_json!)).toMatchObject({ result: "not_found_after_expiry", validUntil: validStart + 180 });
   });
 
-  it("checks claimed and worked rows only once they pass the x402 timeout", async () => {
+  it("checks claimed and worked rows only once untouched past the x402 timeout", async () => {
     const insert = db.prepare(
-      `INSERT INTO consumed_payments (payment_id, payload_sha256, request_sha256, payer, route, network, asset, amount_atomic, status, result_json, created_at)
+      `INSERT INTO consumed_payments (payment_id, payload_sha256, request_sha256, payer, route, network, asset, amount_atomic, status, result_json, updated_at)
        VALUES (?, 'p', 'r', '0.0.8001', '/v1/check/token', 'hedera:testnet', '0.0.429274', '5000', ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?))`,
     );
     insert.run("0.0.8001@1700000000.1", "worked", '{"checkId":"old"}', "-301 seconds");
@@ -677,6 +677,61 @@ describe("reconciling unsure settle outcomes", () => {
     expect(status("0.0.8001@1700000000.1")).toBe("settled");
     expect(status("0.0.8001@1700000000.3")).toBe("worked");
     expect(reader.reads).toEqual(["0.0.8001@1700000000.1", "0.0.8001@1700000000.2"]);
+  });
+
+  it("reads the newest consensus time before looking a transaction up", async () => {
+    const { id } = await settleFailedPayment();
+    const validStart = Number(/@(\d+)\./.exec(id)![1]);
+    // The mirror node ingests the transaction (and moves past its expiry) between the two reads.
+    const order: string[] = [];
+    const racing: TxReader = {
+      async latestConsensusSeconds() {
+        order.push("latest");
+        return order.includes("tx") ? validStart + 500 : validStart + 10;
+      },
+      async readTransaction() {
+        order.push("tx");
+        return { kind: "absent", source: "m" };
+      },
+    };
+    make(racing);
+    await vi.waitFor(() => expect(order).toEqual(["latest", "tx"]));
+    await new Promise((r) => setImmediate(r));
+    expect(row().status).toBe("settle_failed");
+  });
+
+  it("looks up the payment's own transaction, never one the facilitator named", async () => {
+    const { id } = await settleFailedPayment();
+    // Another real transaction from the same payer to payTo, reported by a faulty facilitator.
+    db.prepare("UPDATE consumed_payments SET settle_tx = '0.0.8001@1600000000.1'").run();
+    reader.outcomes.set("0.0.8001@1600000000.1", paid(row()));
+    reader.outcomes.set(id, { kind: "failed", result: "INSUFFICIENT_TOKEN_BALANCE", consensusTimestamp: "1.0", source: "m" });
+    make(reader);
+    await vi.waitFor(() => expect(row().status).toBe("released"));
+    expect(reader.reads).toEqual([id]);
+    expect(JSON.parse(lastEvent().detail_json!)).toMatchObject({ transaction: id, facilitatorReported: "0.0.8001@1600000000.1" });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM ledger").get()).toEqual({ n: 0 });
+  });
+
+  it("does not move a row that changed while its transaction was being read", async () => {
+    const { id } = await settleFailedPayment();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const slow: TxReader = {
+      latestConsensusSeconds: async () => 0,
+      async readTransaction() {
+        await gate;
+        return paid(row());
+      },
+    };
+    make(slow);
+    await new Promise((r) => setImmediate(r));
+    // Same status, but the row was touched meanwhile.
+    db.prepare("UPDATE consumed_payments SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+1 seconds')").run();
+    release();
+    await vi.waitFor(() => expect(errors.some((l) => JSON.parse(l).event === "payment_transition_refused")).toBe(true));
+    expect(row().status).toBe("settle_failed");
+    expect(db.prepare("SELECT COUNT(*) AS n FROM ledger").get()).toEqual({ n: 0 });
   });
 
   it("logs one JSON line per row it changes", async () => {
