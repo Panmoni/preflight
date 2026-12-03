@@ -107,7 +107,8 @@ async function confirmedTx(mirror: MirrorGet, txId: string, account: string): Pr
 // Tier 5 hop tracing.
 const USDC_MAINNET = "0.0.456858"; // 6 decimals, priced at $1
 const DUST_CENTS = 10_000n; // transfers under $100 are skipped: dusting taints innocent accounts
-const HOP_MAX_PAGES = 10; // an account with more than 1,000 transfers to scan is treated as an exchange
+const SEED_MAX_PAGES = 100; // a tier 1-3 account is traced through its first 10,000 transfers
+const HOP_MAX_PAGES = 50; // a recipient with more than 5,000 transfers to scan is treated as an exchange
 const SYSTEM_MAX = 1000; // 0.0.1-0.0.1000 are nodes and fee accounts
 
 /** A tier 1-3 account, or an account found 1 hop out, that tracing starts from. */
@@ -132,13 +133,13 @@ interface Payment {
   asset: string;
 }
 
-/** Up to HOP_MAX_PAGES pages of the account's successful crypto transfers since a timestamp, oldest first. */
-async function transfersSince(mirror: MirrorGet, account: string, since: string): Promise<{ txs: Array<Record<string, unknown>>; busy: boolean }> {
+/** Up to maxPages pages of the account's successful crypto transfers since a timestamp, oldest first. */
+async function transfersSince(mirror: MirrorGet, account: string, since: string, maxPages: number): Promise<{ txs: Array<Record<string, unknown>>; busy: boolean }> {
   const txs: Array<Record<string, unknown>> = [];
   let path: string | null =
     `/api/v1/transactions?account.id=${account}&transactiontype=CRYPTOTRANSFER&result=success&limit=100&order=asc` + (since === "0" ? "" : `&timestamp=gte:${since}`);
   for (let pages = 0; path !== null; pages++) {
-    if (pages >= HOP_MAX_PAGES) return { txs, busy: true };
+    if (pages >= maxPages) return { txs, busy: true };
     const r = await mirror(path);
     if (r.status !== 200) throw new Error(`mirror node answered ${r.status} for ${path}`);
     const body = obj(r.body);
@@ -372,7 +373,7 @@ export async function buildRows({ ofacXml, ukXml, curated, mirror }: BuildInputs
     for (const from of frontier) {
       let txs = scanned.get(from.account);
       if (!txs) {
-        const scan = await transfersSince(mirror, from.account, from.since);
+        const scan = await transfersSince(mirror, from.account, from.since, SEED_MAX_PAGES);
         if (scan.busy) hops.seedsTruncated.push(from.account);
         txs = scan.txs;
       }
@@ -396,7 +397,7 @@ export async function buildRows({ ofacXml, ukXml, curated, mirror }: BuildInputs
           continue;
         }
         // An account with too many transfers to scan is an exchange or similar hub: neither labelled nor traced.
-        const scan = await transfersSince(mirror, p.to, p.at);
+        const scan = await transfersSince(mirror, p.to, p.at, HOP_MAX_PAGES);
         if (scan.busy) {
           hops.stoppedBusy.push(p.to);
           continue;
