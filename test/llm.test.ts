@@ -352,7 +352,7 @@ describe("capWriter", () => {
 
   it("books a transaction check as the Deep tier, without naming the transaction", async () => {
     const { db, cap } = setup(1_000_000);
-    await capWriter(scripted("deepinfra", [ok]), { db, cap, price }).write(TX_REQ);
+    await capWriter(scripted("deepinfra", [ok]), { db, cap, price, network: "hedera:testnet" }).write(TX_REQ);
     const [row] = readLedger(db, "hedera:testnet").rows;
     expect(row?.purpose).toBe("Deep-tier explanation (m)");
     expect(JSON.stringify(row)).not.toContain("0.0.1001@1.0");
