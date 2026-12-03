@@ -22,6 +22,10 @@
 //                  failed, when settle preflight failed, and when an after-verify
 //                  hook aborted. Only the request that owns the claim releases it
 //                  (-> released), so a refused duplicate never touches the original.
+//   reconcile      a sweep reads unsure payments back from the mirror node: every
+//                  settle_failed row, and claimed or worked rows past the x402
+//                  timeout. A transaction that paid payTo -> settled, with its
+//                  revenue row; one that failed, or can no longer land -> released.
 //
 // Core logs and swallows errors thrown from most hooks, so those hooks catch their
 // own errors: after verify fails closed (abort), the others log at error level.
@@ -33,6 +37,7 @@ import type { SettleResponse } from "@x402/core/types";
 import { inspectHederaTransaction, isCryptoTransferPayload } from "@x402/hedera";
 import { canonicalHash } from "./canonical.js";
 import type { Db } from "./db.js";
+import type { Transfer, TxReader } from "./mirrorNode.js";
 import type { RateLimiter } from "./rateLimit.js";
 
 type Status = "claimed" | "worked" | "settled" | "settle_failed" | "released";
@@ -60,6 +65,24 @@ export interface SettledPayment {
   asset: string;
   amountAtomic: string;
   settleTx: string;
+  /** Booked by the reconcile sweep, after the request that paid is long gone. */
+  reconciled?: boolean;
+}
+
+/** The x402 payment timeout. A claim older than this has no request still waiting on it. */
+export const X402_TIMEOUT_SECONDS = 300;
+/** Hedera refuses a transaction more than this long after its valid start. */
+const HEDERA_MAX_VALID_SECONDS = 180;
+
+/** The valid-start second inside an SDK-form transaction ID, or null for any other ID. */
+function validStartOf(txId: string): number | null {
+  const m = /^\d+\.\d+\.\d+@(\d+)\.\d{1,9}$/.exec(txId);
+  return m ? Number(m[1]) : null;
+}
+
+/** Net change for one account in one asset. */
+function netOf(transfers: Transfer[], asset: string, account: string): bigint {
+  return transfers.filter((t) => t.asset === asset && t.account === account).reduce((sum, t) => sum + t.amount, 0n);
 }
 
 type WithPayload = { readonly payload: Readonly<Record<string, unknown>> };
@@ -102,6 +125,11 @@ export interface PaymentStore {
   backfillRevenue(): number;
   /** Settled payments with no revenue row yet. */
   unbookedCount(): number;
+  /**
+   * Check every unsure payment against the chain and settle or release it. Returns how
+   * many rows it changed. A sweep that starts while another runs does nothing.
+   */
+  reconcile(reader: TxReader, payTo: string): Promise<number>;
 }
 
 /**
@@ -183,6 +211,36 @@ export function registerPaymentHooks(
       reason,
     });
     return prior.ok;
+  }
+
+  /**
+   * Write the revenue row inside a settling transaction. The money has moved, so a failed
+   * revenue write must never undo the settled record: it rolls back to its own savepoint
+   * and leaves a loud, queryable trail.
+   */
+  function bookRevenue(id: string, r: PaymentRow, settleTx: string, reconciled: boolean): void {
+    db.exec("SAVEPOINT revenue");
+    try {
+      onSettled({
+        paymentId: id,
+        payer: r.payer,
+        route: r.route,
+        network: r.network,
+        asset: r.asset,
+        amountAtomic: r.amount_atomic,
+        settleTx,
+        reconciled,
+      });
+      db.exec("RELEASE revenue");
+    } catch (err) {
+      // Some SQLite faults (full disk, I/O) roll back the whole transaction; then
+      // there is no savepoint to return to, and the real error must surface.
+      if (!db.isTransaction) throw err;
+      db.exec("ROLLBACK TO revenue");
+      db.exec("RELEASE revenue");
+      insertEvent.run(id, "settled", "settled", "ledger_write_failed", JSON.stringify({ error: String(err) }));
+      log("error", { event: "ledger_write_failed", paymentId: id, transaction: settleTx, error: String(err) });
+    }
   }
 
   // Payloads whose claim this process made. The same object reaches every hook of one request.
@@ -278,31 +336,7 @@ export function registerPaymentHooks(
         "settled",
         { settle_response_json: JSON.stringify(ctx.result), settle_tx: settleTx },
         {},
-        (r) => {
-          // The money has moved, so a failed revenue write must never undo the settled
-          // record. It rolls back to its own savepoint and leaves a loud, queryable trail.
-          db.exec("SAVEPOINT revenue");
-          try {
-            onSettled({
-              paymentId: id,
-              payer: r.payer,
-              route: r.route,
-              network: r.network,
-              asset: r.asset,
-              amountAtomic: r.amount_atomic,
-              settleTx,
-            });
-            db.exec("RELEASE revenue");
-          } catch (err) {
-            // Some SQLite faults (full disk, I/O) roll back the whole transaction; then
-            // there is no savepoint to return to, and the real error must surface.
-            if (!db.isTransaction) throw err;
-            db.exec("ROLLBACK TO revenue");
-            db.exec("RELEASE revenue");
-            insertEvent.run(id, "settled", "settled", "ledger_write_failed", JSON.stringify({ error: String(err) }));
-            log("error", { event: "ledger_write_failed", paymentId: id, transaction: settleTx, error: String(err) });
-          }
-        },
+        (r) => bookRevenue(id, r, settleTx, false),
       );
     } catch (err) {
       log("error", {
@@ -359,6 +393,15 @@ export function registerPaymentHooks(
      AND NOT EXISTS (SELECT 1 FROM ledger l WHERE l.dedupe_key = 'payment:' || c.payment_id)`;
   const unbooked = db.prepare(`SELECT payment_id, payer, route, network, asset, amount_atomic, settle_tx ${unbookedSql}`);
   const countUnbooked = db.prepare(`SELECT COUNT(*) AS n ${unbookedSql}`);
+  // Payments whose outcome is unsure: a settle that reported failure (it may still have
+  // landed), and claims that outlived every request that could still settle them.
+  const unsure = db.prepare(
+    `SELECT payment_id FROM consumed_payments
+     WHERE status = 'settle_failed'
+        OR (status IN ('claimed', 'worked') AND created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${X402_TIMEOUT_SECONDS} seconds'))
+     ORDER BY created_at`,
+  );
+  let sweeping = false;
 
   return {
     recordResult(paymentId, result) {
@@ -393,6 +436,78 @@ export function registerPaymentHooks(
     },
     unbookedCount() {
       return (countUnbooked.get() as { n: number }).n;
+    },
+    async reconcile(reader, payTo) {
+      if (sweeping) return 0;
+      sweeping = true;
+      let changed = 0;
+      // Read once per sweep, and only when a transaction is missing.
+      let latest: number | undefined;
+      try {
+        for (const { payment_id: id } of unsure.all() as { payment_id: string }[]) {
+          try {
+            const row = get(id);
+            if (!row) continue;
+            // The facilitator submits the payer's own signed transaction, so the payment ID is
+            // the transaction to look for when the settle response named none.
+            const txId = row.settle_tx || id;
+            const validStart = validStartOf(txId);
+            if (validStart === null) continue;
+            const outcome = await reader.readTransaction(txId);
+
+            if (outcome.kind === "landed") {
+              const amount = BigInt(row.amount_atomic);
+              const toPayTo = netOf(outcome.transfers, row.asset, payTo);
+              const fromPayer = netOf(outcome.transfers, row.asset, row.payer);
+              if (toPayTo !== amount || fromPayer !== -amount) {
+                // A transaction ID is not proof of payment: only the agreed transfer is.
+                log("error", {
+                  event: "payment_reconcile_mismatch",
+                  paymentId: id,
+                  transaction: txId,
+                  expected: { asset: row.asset, amountAtomic: row.amount_atomic, from: row.payer, to: payTo },
+                  got: { toPayTo: String(toPayTo), fromPayer: String(fromPayer) },
+                });
+                continue;
+              }
+              const response: SettleResponse = { success: true, transaction: txId, network: row.network as SettleResponse["network"], payer: row.payer };
+              const evidence = { transaction: txId, consensusTimestamp: outcome.consensusTimestamp, mirror: outcome.source };
+              if (
+                transition(
+                  id,
+                  [row.status],
+                  "settled",
+                  "reconciled_settled",
+                  { settle_tx: txId, settle_response_json: JSON.stringify(response) },
+                  evidence,
+                  (r) => bookRevenue(id, r, txId, true),
+                )
+              ) {
+                changed++;
+              }
+              continue;
+            }
+
+            let evidence: Record<string, unknown>;
+            if (outcome.kind === "failed") {
+              evidence = { transaction: txId, result: outcome.result, consensusTimestamp: outcome.consensusTimestamp, mirror: outcome.source };
+            } else {
+              // Missing is only final once the mirror node holds consensus past the last
+              // moment the network would still accept the transaction.
+              latest ??= await reader.latestConsensusSeconds();
+              const expiry = validStart + HEDERA_MAX_VALID_SECONDS;
+              if (latest <= expiry) continue;
+              evidence = { transaction: txId, result: "not_found_after_expiry", validUntil: expiry, mirrorLatest: latest, mirror: outcome.source };
+            }
+            if (transition(id, [row.status], "released", "reconciled_failed", {}, evidence)) changed++;
+          } catch (err) {
+            log("error", { event: "payment_reconcile_failed", paymentId: id, error: String(err) });
+          }
+        }
+      } finally {
+        sweeping = false;
+      }
+      return changed;
     },
   };
 }
