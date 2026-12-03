@@ -612,6 +612,42 @@ describe("adaptive policy at the paid route", () => {
     expect(facilitator.settleCalls).toBe(1);
   });
 
+  it("answers a retried payment at the price it was taken at, after a reprice", async () => {
+    const app = make();
+    await policy.evaluate(); // healthy: Standard at $0.02
+    const STD = { ...TOKEN, tier: "standard" };
+    const res402 = await request(app).post("/v1/check/token").send(STD);
+    const required = decodePaymentRequiredHeader(res402.headers["payment-required"] ?? "");
+    expect(required.accepts[0]!.amount).toBe("20000");
+    const header = await payFor(app);
+    // payFor asked for Quick terms; re-sign for the Standard terms just quoted.
+    const decoded = JSON.parse(Buffer.from(header, "base64").toString()) as { accepted: unknown };
+    decoded.accepted = required.accepts[0];
+    const stdHeader = Buffer.from(JSON.stringify(decoded)).toString("base64");
+    expect((await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", stdHeader).send(STD)).status).toBe(200);
+
+    balance = 10_000_000; // $10 at $1 a day: Lean, Standard now $0.025
+    recordLedgerRow(db, {
+      kind: "cost",
+      direction: "out",
+      counterparty: "DeepInfra",
+      amountAtomic: "1000000",
+      asset: "USD",
+      usdMicro: 1_000_000,
+      purpose: "inference",
+      evidence: { invoiceLine: "test" },
+      dedupeKey: "burn",
+      at: new Date(now).toISOString(),
+    });
+    now += MODE_HOLD_MS;
+    expect((await policy.evaluate()).mode).toBe("lean");
+
+    const replay = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", stdHeader).send(STD);
+    expect(replay.status).toBe(200);
+    expect(replay.body.checkId).toBe("c1");
+    expect(facilitator.settleCalls).toBe(1);
+  });
+
   it("serves the mode, runway and prices at GET /v1/policy", async () => {
     await policy.evaluate();
     const res = await request(make()).get("/v1/policy");

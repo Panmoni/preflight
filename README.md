@@ -137,7 +137,9 @@ burn is zero or negative, runway is unlimited. The runway sets the mode:
   Nothing is published until the first balance read sets a mode.
 - **Demand pricing.** Prices rise `DEMAND_PRICE_UP_PCT` (default 50%) while settled paid checks
   exceed `DEMAND_RPM_THRESHOLD` per minute (default 30). They fall back once that drops to half
-  the threshold, after at least 5 minutes. Unpaid requests never count.
+  the threshold, after at least 5 minutes. Unpaid requests and builder payers never count.
+- **A retry keeps its price.** A retried payment that was already taken is quoted at the amount
+  it was taken at, so a reprice in between never makes a buyer pay twice.
 - **Refused work is never charged.** A request the mode does not take gets a 503 before the
   402. A paid replay of finished work is still answered from the payment record.
 - **On HCS.** Each mode or price change writes a `policy_events` row and an HCS outbox message

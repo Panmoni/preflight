@@ -79,9 +79,12 @@ export function createApp(deps: AppDeps): Express {
     return Number(p.amountAtomic);
   };
   const builders = new Set(config.builderAccountIds);
+  // False while old payments are backfilled at boot, so they are not counted as new demand.
+  let live = false;
   const recordRevenue = (p: SettledPayment) => {
-    // Demand is measured in settled checks, so unpaid requests cannot push prices up.
-    policy.recordRequest();
+    // Demand is measured in outside buyers' settled checks: unpaid requests and the builder's
+    // own payers cannot push prices up.
+    if (live && !builders.has(p.payer)) policy.recordRequest();
     recordLedgerRow(db, {
       kind: builders.has(p.payer) ? "revenue_builder" : "revenue_external",
       direction: "in",
@@ -100,6 +103,7 @@ export function createApp(deps: AppDeps): Express {
   const payments = registerPaymentHooks(server, db, createRateLimiter(config.rateLimitPayerPerMin), recordRevenue);
   // Settled payments whose revenue row failed earlier get another try at each start.
   payments.backfillRevenue();
+  live = true;
 
   const app = express();
   app.disable("x-powered-by");
@@ -152,19 +156,23 @@ export function createApp(deps: AppDeps): Express {
   app.use(express.json({ limit: "16kb" }));
 
   const settledPayment = db.prepare("SELECT 1 FROM consumed_payments WHERE payment_id = ? AND status = 'settled'");
+  const takenPayment = db.prepare("SELECT amount_atomic, asset FROM consumed_payments WHERE payment_id = ? AND status <> 'released'");
+  /** The payment ID a header names, or null when there is none or it does not decode. */
+  const paymentIdIn = (header: string | undefined): string | null => {
+    if (!header) return null;
+    try {
+      return paymentIdOf(decodePaymentSignatureHeader(header));
+    } catch {
+      return null; // Not a decodable payment; the paywall rejects it on its own terms.
+    }
+  };
   // Refuses work the current mode does not take (Survival: Quick only; Hibernate: nothing).
   // A paid replay of finished work is still answered from the payment record.
   const policyGate: RequestHandler = (req, res, next) => {
     const tier = tierOf(req.body);
     if (policy.allows(tier)) return next();
-    const header = req.get("payment-signature") ?? req.get("x-payment");
-    if (header) {
-      try {
-        if (settledPayment.get(paymentIdOf(decodePaymentSignatureHeader(header))) !== undefined) return next();
-      } catch {
-        // An undecodable header is not a replay; refuse it like any new request.
-      }
-    }
+    const paymentId = paymentIdIn(req.get("payment-signature") ?? req.get("x-payment"));
+    if (paymentId !== null && settledPayment.get(paymentId) !== undefined) return next();
     const { mode } = policy.state();
     res
       .status(503)
@@ -186,7 +194,15 @@ export function createApp(deps: AppDeps): Express {
             payTo: config.payTo,
             // Priced per tier from the validated body; a payment made for Quick does not match Standard.
             // getBody is called unconditionally: an adapter without it must fail, never default to the Quick price.
-            price: (ctx) => priceOf(tierOf((ctx.adapter as { getBody(): unknown }).getBody())),
+            // A retry of a payment already taken keeps the amount it was taken at, so a reprice in
+            // between never turns a lost response into a second charge; the payment hooks still pin
+            // the exact payload and request.
+            price: (ctx) => {
+              const tier = tierOf((ctx.adapter as { getBody(): unknown }).getBody());
+              const paymentId = paymentIdIn(ctx.paymentHeader);
+              const taken = paymentId === null ? undefined : (takenPayment.get(paymentId) as { amount_atomic: string; asset: string } | undefined);
+              return taken ? { amount: taken.amount_atomic, asset: taken.asset } : priceOf(tier);
+            },
           },
           description: "Preflight token risk check (Quick: rules only; Standard: rules plus LLM-written reasons)",
           mimeType: "application/json",
