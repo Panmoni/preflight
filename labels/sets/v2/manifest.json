@@ -1,15 +1,15 @@
 {
   "version": "v2",
-  "sha256": "c9422cd2bd06c9cfdaf7a146e7c26e87e95f64798a69f4b35bd5ec1ff9709a3d",
-  "rows": 152,
-  "snapshot": "2026-12-03b",
+  "sha256": "830f28cb6f6f3ec19f3de977c97664853727d912f84f3db921a181f09a5938d8",
+  "rows": 150,
+  "snapshot": "2026-12-03c",
   "counts": {
     "tiers": {
       "1": 134,
       "2": 0,
       "3": 5,
       "4": 9,
-      "5": 4
+      "5": 2
     },
     "ofac": {
       "publishDate": "2026-12-02",
@@ -70,18 +70,18 @@
     },
     "hops": {
       "seeds": 5,
-      "oneHop": 3,
-      "twoHop": 1,
-      "dustSkipped": 131,
-      "unpricedSkipped": 68,
+      "oneHop": 2,
+      "twoHop": 0,
+      "dustSkipped": 206,
+      "unpricedSkipped": 72,
       "stoppedMustPass": 0,
-      "stoppedContract": 4,
-      "stoppedBusy": [
+      "stoppedContract": 6,
+      "stoppedExchange": [
         "0.0.1325168",
         "0.0.180409",
         "0.0.16952",
-        "0.0.1873771",
-        "0.0.10148108"
+        "0.0.3824814",
+        "0.0.4735544"
       ],
       "seedsTruncated": []
     }

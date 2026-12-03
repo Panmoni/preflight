@@ -1,9 +1,9 @@
 {
   "version": "v2",
-  "sha256": "c9422cd2bd06c9cfdaf7a146e7c26e87e95f64798a69f4b35bd5ec1ff9709a3d",
+  "sha256": "830f28cb6f6f3ec19f3de977c97664853727d912f84f3db921a181f09a5938d8",
   "network": "hedera:mainnet",
   "mirrorUrl": "https://mainnet-public.mirrornode.hedera.com",
-  "ranAt": "2026-12-03T21:20:08.176Z",
+  "ranAt": "2026-12-03T21:40:40.183Z",
   "groups": [
     {
       "group": "tier 1",

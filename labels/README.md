@@ -8,20 +8,20 @@ version, never an edit.
 
 | | |
 | --- | --- |
-| Version | `v2`, built from snapshot `2026-12-03b` |
-| SHA-256 of `sets/v2/set.csv` | `c9422cd2bd06c9cfdaf7a146e7c26e87e95f64798a69f4b35bd5ec1ff9709a3d` |
-| Rows | 152: tier 1 = 134, tier 2 = 0, tier 3 = 5, tier 4 = 9, tier 5 = 4 |
+| Version | `v2`, built from snapshot `2026-12-03c` |
+| SHA-256 of `sets/v2/set.csv` | `830f28cb6f6f3ec19f3de977c97664853727d912f84f3db921a181f09a5938d8` |
+| Rows | 150: tier 1 = 134, tier 2 = 0, tier 3 = 5, tier 4 = 9, tier 5 = 2 |
 | HCS | Queued on startup, as for v1 |
 
 v2 keeps every v1 source (the OFAC, UK and issuer counts are unchanged) and adds:
 
 - **Tier 3, exploits.** 5 listed in `curated.json`, 5 confirmed: the report's named
   transaction succeeded on the mirror node and involves the account.
-- **Tier 5, hop exposure.** Traced from the 5 tier 3 accounts: 3 accounts 1 hop out and
-  1 account 2 hops out. 131 transfers were skipped as dust (under $100) and 68 as tokens
-  with no price. Tracing stopped at 4 contracts and at 5 accounts with more than 5,000
-  transfers to scan (`0.0.1325168`, `0.0.180409`, `0.0.16952`, `0.0.1873771`,
-  `0.0.10148108`).
+- **Tier 5, hop exposure.** Traced from the 5 tier 3 accounts, none truncated: 2 accounts
+  1 hop out, 0 at 2 hops. `0.0.2022732`, created four days after the 2023 exploit, took
+  $20,338.71 in HBAR from the attacker. 206 payments were skipped as dust (under $100)
+  and 72 as tokens with no price. Tracing stopped at 6 contracts and 5 exchanges
+  (`0.0.1325168`, `0.0.180409`, `0.0.16952`, `0.0.3824814`, `0.0.4735544`).
 
 Self-benchmark (`labels/benchmarks/v2.json`, `pnpm labels:benchmark v2`): the Quick
 address check blocks all 134 tier 1–3 addresses (5 of 5 tier 3, too few to judge) and
@@ -107,17 +107,21 @@ row.
 
 ## Hop exposure (tier 5)
 
-From every tier 1–3 Hedera account, the build reads its successful crypto transfers from
-the time of its evidence (the confirming or freezing transaction; a sanctioned account's
-whole history) and follows every HBAR or USDC payment of $100 or more:
+From every tier 1–3 Hedera account, the build reads its successful transactions of every
+type from the time of its evidence (the confirming or freezing transaction; a sanctioned
+account's whole history, which wins when an account is under two tiers) and follows every
+HBAR or USDC payment of $100 or more:
 
 - **Priced at the time.** HBAR uses the mirror node's exchange rate for that hour; USDC is
   $1. Other tokens have no price and are skipped, and the count says how many.
-- **Credited no more than the traced account sent.** In a transfer with several senders,
-  a recipient never looks paid by the traced account beyond its own outflow.
-- **Stops at infrastructure.** Must-pass accounts, contracts (DEXs, bridges), system
-  accounts `0.0.1`–`0.0.1000` and any account with more than 5,000 transfers to scan
-  (an exchange) are neither labelled nor traced through.
+- **Credited pro rata.** In a transfer list with several senders, each recipient is
+  credited its share of the traced account's outflow (the haircut method), so another
+  sender's money never reads as paid by it.
+- **Stops at infrastructure.** Must-pass accounts, contracts (DEXs, bridges) and system
+  accounts `0.0.1`–`0.0.1000` are neither labelled nor traced through. Nor are exchanges:
+  an account with more than 5,000 transactions to scan from the payment on, or a deposit
+  account paid with 20 or more distinct numeric memos (customers' deposit tags). The
+  attacker and laundering accounts in v2 carry none; their memos are airdrop spam.
 - **Path stored.** The source column holds the hop path with each transaction ID, and the
   source URL points at the last transaction on HashScan.
 - **The nearest hop wins.** An account found 1 hop out is not also labelled 2 hops out.
@@ -142,7 +146,7 @@ whole history) and follows every HBAR or USDC payment of $100 or more:
 
 ```sh
 pnpm labels:build v1 2026-12-03   # offline; exit 0 means it rebuilt to the frozen SHA-256
-pnpm labels:build v2 2026-12-03b
+pnpm labels:build v2 2026-12-03c
 ```
 
 ## Cut a new version
@@ -172,6 +176,8 @@ delisted, or a changed entry name, program or regime. A failure means: cut a new
 - **Tier 3 covers only reported incidents** that name a Hedera account. Most phishing and
   drainer reports name none.
 - **Tier 5 can't see through an exchange or a swap.** Funds that pass through a contract
-  or a busy hub are not followed, and a payment in an unpriced token is not counted.
-- **A seed's scan stops at 10,000 transfers.** The build records any tier 1–3 account it
+  or an exchange are not followed, and a payment in an unpriced token is not counted. An
+  exchange paid just before the snapshot, with few transactions since and no memo
+  deposits yet, could be labelled; its row names the payment, so it can be challenged.
+- **A seed's scan stops at 10,000 transactions.** The build records any tier 1–3 account it
   could not scan to the end (`seedsTruncated` in the manifest; none in v2).
