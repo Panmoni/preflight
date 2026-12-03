@@ -74,12 +74,16 @@ export function buildAgentCard(config: Config) {
         method: "POST",
         url: config.publicBaseUrl + "/v1/check/token",
         description: "Token risk check",
-        input: { tokenId: "Hedera token ID, e.g. 0.0.456858" },
+        input: { tokenId: "Hedera token ID, e.g. 0.0.456858", tier: '"quick" (default, rules only) or "standard" (rules plus LLM-written reasons)' },
         payment: {
           protocol: "x402",
           scheme: "exact",
           network: config.network,
-          price: { amount: config.priceCheckUsd, currency: "USD", settlesIn: "USDC" },
+          price: { amount: config.priceQuickUsd, currency: "USD", settlesIn: "USDC" },
+          tiers: {
+            quick: { amount: config.priceQuickUsd, currency: "USD" },
+            standard: { amount: config.priceStandardUsd, currency: "USD" },
+          },
           payTo: config.payTo,
         },
       },

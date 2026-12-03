@@ -72,7 +72,7 @@ describe("identity config", () => {
     ["ERC8004_AGENT_ID", "1e3"],
     ["HCS14_UAID", "did:hedera:mainnet:0.0.1"],
     ["HCS14_UAID", "uaid:aid:abc\r\nX-Evil: 1"],
-    ["PRICE_CHECK_USD", "0.0000019"],
+    ["PRICE_QUICK_USD", "0.0000019"],
     ["PREFLIGHT_SIGNING_PUBLIC_KEY", "not-hex"],
     ["PREFLIGHT_SIGNING_PUBLIC_KEY", "abc"],
     ["PREFLIGHT_SIGNING_PUBLIC_KEY", "ab".repeat(32)], // raw 32 bytes: could be a private key
@@ -90,7 +90,8 @@ describe("agent card", () => {
     ERC8004_AGENT_ID: "42",
     HCS14_UAID: deriveUaid(preflightUaidInput("0.0.1234567")),
     PREFLIGHT_SIGNING_PUBLIC_KEY: "02" + "ab".repeat(32),
-    PRICE_CHECK_USD: "0.002",
+    PRICE_QUICK_USD: "0.002",
+    PRICE_STANDARD_USD: "0.008",
   });
 
   it("is an ERC-8004 registration file listing endpoints, prices, networks and the signing key", () => {
@@ -101,7 +102,13 @@ describe("agent card", () => {
     expect(card.endpoints[0]).toMatchObject({
       method: "POST",
       url: "https://preflight.example/v1/check/token",
-      payment: { protocol: "x402", network: "hedera:testnet", price: { amount: "0.002", currency: "USD" }, payTo: "0.0.7001" },
+      payment: {
+        protocol: "x402",
+        network: "hedera:testnet",
+        price: { amount: "0.002", currency: "USD" },
+        tiers: { quick: { amount: "0.002" }, standard: { amount: "0.008" } },
+        payTo: "0.0.7001",
+      },
     });
     expect(card.signingKey?.publicKey).toBe("02" + "ab".repeat(32));
     expect(card.services).toContainEqual({ name: "DID", endpoint: config.hcs14Uaid, version: "hcs-14" });

@@ -9,7 +9,8 @@ import { AccountId, Hbar, TransactionId, TransferTransaction } from "@x402/heder
 import { createApp } from "../src/app.js";
 import type { Config } from "../src/config.js";
 import { openDb, type Db } from "../src/db.js";
-import type { CheckResult } from "../src/checks/token.js";
+import type { TokenCheckInput, TokenCheckOutcome } from "../src/checks/token.js";
+import { createSigner, verifySignedResult } from "../src/signing.js";
 
 const PAY_TO = "0.0.7001";
 const FEE_PAYER = "0.0.7002";
@@ -20,7 +21,8 @@ const baseConfig: Config = {
   network: "hedera:testnet",
   payTo: PAY_TO,
   facilitatorUrls: ["http://fake"],
-  priceCheckUsd: "0.001",
+  priceQuickUsd: "0.005",
+  priceStandardUsd: "0.02",
   databasePath: ":memory:",
   rateLimitIpPerMin: 1000,
   rateLimitPayerPerMin: 1000,
@@ -31,7 +33,39 @@ const baseConfig: Config = {
   erc8004AgentId: null,
   hcs14Uaid: null,
   signingPublicKey: null,
+  mirrorNodeUrl: "http://mirror.fake",
+  signingPrivateKey: undefined,
+  deepinfraApiKey: undefined,
+  deepinfraModel: "deepseek-ai/DeepSeek-V4.1-Flash",
+  anthropicApiKey: undefined,
+  anthropicModel: "claude-haiku-5-5",
+  llmTimeoutMs: 1000,
+  labelSetVersion: "none",
 };
+
+const signer = createSigner(undefined, "hedera:testnet");
+
+function fakeOutcome(checkId: string, input: TokenCheckInput): TokenCheckOutcome {
+  return {
+    kind: "result",
+    result: {
+      checkId,
+      check: "token",
+      tier: input.tier,
+      network: "hedera:testnet",
+      token: { id: input.tokenId, name: null, symbol: null },
+      verdict: "allow",
+      score: 0,
+      confidence: "high",
+      reasons: ["No evidence of risk found."],
+      findings: [],
+      evidence: [],
+      llm: "not_used",
+      labelSetVersion: "none",
+      checkedAt: "2026-12-03T00:00:00.000Z",
+    },
+  };
+}
 
 class FakeFacilitator implements FacilitatorClient {
   verifyCalls = 0;
@@ -67,12 +101,13 @@ interface PayOptions {
   payer?: string;
   txId?: TransactionId;
   tinybars?: number;
+  body?: object;
 }
 
 /** Ask for the 402, then build a signed-shape payment for it from a Hedera transaction. */
 async function payFor(app: Parameters<typeof request>[0], opts: PayOptions = {}): Promise<string> {
   const payer = opts.payer ?? "0.0.8001";
-  const res = await request(app).post("/v1/check/token").send(TOKEN);
+  const res = await request(app).post("/v1/check/token").send(opts.body ?? TOKEN);
   expect(res.status).toBe(402);
   const required = decodePaymentRequiredHeader(res.headers["payment-required"] ?? "");
   const accepted = required.accepts[0]!;
@@ -96,18 +131,18 @@ describe("paid token check", () => {
   let db: Db;
   let facilitator: FakeFacilitator;
   let checkRuns: number;
-  let tokenCheck: () => Promise<CheckResult>;
+  let tokenCheck: (input: TokenCheckInput) => Promise<TokenCheckOutcome>;
 
   const make = (overrides: Partial<Config> = {}) =>
-    createApp({ config: { ...baseConfig, ...overrides }, db, facilitators: facilitator, tokenCheck: () => tokenCheck() });
+    createApp({ config: { ...baseConfig, ...overrides }, db, facilitators: facilitator, signer, tokenCheck: (i) => tokenCheck(i) });
 
   beforeEach(() => {
     db = openDb(":memory:");
     facilitator = new FakeFacilitator();
     checkRuns = 0;
-    tokenCheck = async () => {
+    tokenCheck = async (input) => {
       checkRuns++;
-      return { checkId: `c${checkRuns}`, verdict: "warn", score: 50, confidence: "none", reasons: [], evidence: [] };
+      return fakeOutcome(`c${checkRuns}`, input);
     };
   });
 
@@ -148,8 +183,8 @@ describe("paid token check", () => {
         kind: "revenue_external",
         direction: "in",
         counterparty: "0.0.8001",
-        amount_atomic: "1000",
-        usd_micro: 1000,
+        amount_atomic: "5000",
+        usd_micro: 5000,
         tx_id: "0.0.8001@1700000001.0",
       },
     ]);
@@ -170,7 +205,7 @@ describe("paid token check", () => {
     expect(res.headers["payment-required"]).toBeUndefined();
     expect(res.body.network).toBe("hedera:testnet");
     expect(res.body.rowCount).toBe(2);
-    expect(res.body.totals).toMatchObject({ outsideRevenueUsd: "0.001000", builderRevenueUsd: "0.001000", netUsd: "0.001000" });
+    expect(res.body.totals).toMatchObject({ outsideRevenueUsd: "0.005000", builderRevenueUsd: "0.005000", netUsd: "0.005000" });
     expect(res.body.rows[0].hashscanUrl).toMatch(/^https:\/\/hashscan\.io\/testnet\/transaction\/0\.0\.8001-/);
     expect(res.body.spendCap).toMatchObject({ capUsd: "0.500000", spentUsd: "0.000000", remainingUsd: "0.500000" });
   });
@@ -198,7 +233,7 @@ describe("paid token check", () => {
     const restarted = make();
     const ledger = (await request(restarted).get("/v1/ledger")).body;
     expect(ledger.unbookedPayments).toBe(0);
-    expect(ledger.totals.outsideRevenueUsd).toBe("0.001000");
+    expect(ledger.totals.outsideRevenueUsd).toBe("0.005000");
     const last2 = db.prepare("SELECT reason FROM payment_events ORDER BY id DESC LIMIT 1").get();
     expect(last2).toEqual({ reason: "ledger_backfilled" });
   });
@@ -268,10 +303,10 @@ describe("paid token check", () => {
   it("refuses a concurrent duplicate without disturbing the original payment", async () => {
     let open!: () => void;
     const gate = new Promise<void>((r) => (open = r));
-    tokenCheck = async () => {
+    tokenCheck = async (input) => {
       checkRuns++;
       await gate;
-      return { checkId: "slow", verdict: "warn", score: 50, confidence: "none", reasons: [], evidence: [] };
+      return fakeOutcome("slow", input);
     };
     const app = make();
     const header = await payFor(app);
@@ -341,6 +376,57 @@ describe("paid token check", () => {
     expect(limited.status).toBe(429);
     expect(facilitator.verifyCalls).toBe(0);
   });
+
+  it("prices Quick by default and Standard when asked, and refuses an unknown tier", async () => {
+    const app = make();
+    const quick = decodePaymentRequiredHeader((await request(app).post("/v1/check/token").send(TOKEN)).headers["payment-required"] ?? "");
+    const standard = decodePaymentRequiredHeader(
+      (await request(app).post("/v1/check/token").send({ ...TOKEN, tier: "standard" })).headers["payment-required"] ?? "",
+    );
+    expect(Number(standard.accepts[0]!.amount)).toBe(4 * Number(quick.accepts[0]!.amount));
+    const bad = await request(app).post("/v1/check/token").send({ ...TOKEN, tier: "deep" });
+    expect(bad.status).toBe(400);
+    expect(bad.headers["payment-required"]).toBeUndefined();
+  });
+
+  it("passes the tier to the check and signs the result with the response key", async () => {
+    const app = make();
+    const body = { ...TOKEN, tier: "standard" };
+    const res = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", await payFor(app, { body })).send(body);
+    expect(res.status).toBe(200);
+    expect(res.body.tier).toBe("standard");
+    expect(res.body.signature.publicKey).toBe(signer.publicKey);
+    expect(verifySignedResult(res.body, signer.publicKey)).toBe(true);
+  });
+
+  it("answers 503 without settling when every LLM is down, offering Quick at the Quick price", async () => {
+    tokenCheck = async (input) => {
+      checkRuns++;
+      return input.tier === "standard" ? { kind: "llm_down" } : fakeOutcome(`c${checkRuns}`, input);
+    };
+    const app = make();
+    const body = { ...TOKEN, tier: "standard" };
+    const res = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", await payFor(app, { body })).send(body);
+    expect(res.status).toBe(503);
+    expect(res.body).toMatchObject({ error: "llm_unavailable", offer: { tier: "quick", price: "$0.005" } });
+    expect(res.body.verdict).toBeUndefined();
+    expect(facilitator.settleCalls).toBe(0);
+    expect(db.prepare("SELECT status FROM consumed_payments").get()).toEqual({ status: "released" });
+
+    const quick = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", await payFor(app)).send(TOKEN);
+    expect(quick.status).toBe(200);
+    expect(quick.body.tier).toBe("quick");
+    expect(facilitator.settleCalls).toBe(1);
+  });
+
+  it("refuses a Quick-priced payment sent with a Standard request", async () => {
+    const app = make();
+    const quickPayment = await payFor(app);
+    const res = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", quickPayment).send({ ...TOKEN, tier: "standard" });
+    expect(res.status).toBe(402);
+    expect(checkRuns).toBe(0);
+    expect(facilitator.settleCalls).toBe(0);
+  });
 });
 
 describe("agent identity in responses", () => {
@@ -351,7 +437,8 @@ describe("agent identity in responses", () => {
       config,
       db: openDb(":memory:"),
       facilitators: facilitator,
-      tokenCheck: async () => ({ checkId: "c1", verdict: "warn", score: 50, confidence: "none", reasons: [], evidence: [] }),
+      signer,
+      tokenCheck: async (input) => fakeOutcome("c1", input),
     });
   const ERC8004 = "eip155:296:0x8004A818BFB912233c491871b3d84c89A494BD9e#42";
 

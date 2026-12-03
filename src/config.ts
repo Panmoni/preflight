@@ -1,4 +1,7 @@
-// Service configuration, read from the environment only. No secrets live here.
+// Service configuration, read from the environment only. Secrets come from env
+// at runtime and are never logged or committed.
+
+import { DEFAULT_MIRROR_URLS } from "./mirrorNode.js";
 
 export type HederaNetwork = "hedera:testnet" | "hedera:mainnet";
 
@@ -8,7 +11,8 @@ export interface Config {
   network: HederaNetwork;
   payTo: string;
   facilitatorUrls: string[];
-  priceCheckUsd: string;
+  priceQuickUsd: string;
+  priceStandardUsd: string;
   databasePath: string;
   rateLimitIpPerMin: number;
   rateLimitPayerPerMin: number;
@@ -25,6 +29,15 @@ export interface Config {
   hcs14Uaid: string | null;
   /** Public half of the response-signing key, lowercase hex, published in the agent card. */
   signingPublicKey: string | null;
+  mirrorNodeUrl: string;
+  /** Ed25519 key that signs results; never the paying key. Unset on testnet means a per-process key. */
+  signingPrivateKey: string | undefined;
+  deepinfraApiKey: string | undefined;
+  deepinfraModel: string;
+  anthropicApiKey: string | undefined;
+  anthropicModel: string;
+  llmTimeoutMs: number;
+  labelSetVersion: string;
 }
 
 function optional(env: NodeJS.ProcessEnv, key: string): string | null {
@@ -132,6 +145,15 @@ function int(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
   return n;
 }
 
+function price(env: NodeJS.ProcessEnv, key: string, fallback: string): string {
+  const raw = env[key] ?? fallback;
+  // At most 6 decimals: USDC's precision, so the card advertises exactly what the paywall charges.
+  if (!/^\d+(\.\d{1,6})?$/.test(raw) || Number(raw) < 0.000001) {
+    throw new Error(`${key} must be a decimal of at least 0.000001 with at most 6 decimals (USDC precision), got "${raw}"`);
+  }
+  return raw;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const payTo = env.PREFLIGHT_ACCOUNT_ID ?? "";
   if (!ACCOUNT_ID.test(payTo)) {
@@ -149,11 +171,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     .map((u) => u.trim())
     .filter(Boolean);
   if (facilitatorUrls.length === 0) throw new Error("FACILITATOR_URLS must name at least one facilitator");
-  const priceCheckUsd = env.PRICE_CHECK_USD ?? "0.001";
-  // At most 6 decimals: USDC's precision, so the card advertises exactly what the paywall charges.
-  if (!/^\d+(\.\d{1,6})?$/.test(priceCheckUsd) || Number(priceCheckUsd) < 0.000001) {
-    throw new Error(`PRICE_CHECK_USD must be a decimal of at least 0.000001 with at most 6 decimals (USDC precision), got "${priceCheckUsd}"`);
-  }
+  const priceQuickUsd = price(env, "PRICE_QUICK_USD", "0.005");
+  const priceStandardUsd = price(env, "PRICE_STANDARD_USD", "0.02");
   const databasePath = env.DATABASE_PATH ?? "./data/preflight.sqlite";
   if (databasePath === "") throw new Error("DATABASE_PATH is set but empty; unset it or give a file path");
   const builderAccountIds = (env.BUILDER_ACCOUNT_IDS ?? "")
@@ -170,7 +189,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     network,
     payTo,
     facilitatorUrls,
-    priceCheckUsd,
+    priceQuickUsd,
+    priceStandardUsd,
     databasePath,
     rateLimitIpPerMin: int(env, "RATE_LIMIT_IP_PER_MIN", 60),
     rateLimitPayerPerMin: int(env, "RATE_LIMIT_PAYER_PER_MIN", 30),
@@ -181,5 +201,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     erc8004AgentId: agentId(optional(env, "ERC8004_AGENT_ID")),
     hcs14Uaid: uaid(optional(env, "HCS14_UAID")),
     signingPublicKey: publicKey(optional(env, "PREFLIGHT_SIGNING_PUBLIC_KEY")),
+    mirrorNodeUrl: env.MIRROR_NODE_URL || DEFAULT_MIRROR_URLS[network],
+    signingPrivateKey: optional(env, "SIGNING_PRIVATE_KEY") ?? undefined,
+    deepinfraApiKey: optional(env, "DEEPINFRA_API_KEY") ?? undefined,
+    deepinfraModel: env.DEEPINFRA_MODEL || "deepseek-ai/DeepSeek-V4.1-Flash",
+    anthropicApiKey: optional(env, "ANTHROPIC_API_KEY") ?? undefined,
+    anthropicModel: env.ANTHROPIC_MODEL || "claude-haiku-5-5",
+    llmTimeoutMs: int(env, "LLM_TIMEOUT_MS", 6000),
+    labelSetVersion: env.LABEL_SET_VERSION || "none",
   };
 }

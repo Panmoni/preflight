@@ -13,30 +13,39 @@ import { paymentIdOf, registerPaymentHooks, type SettledPayment } from "./paymen
 import { createRateLimiter, ipRateLimit } from "./rateLimit.js";
 import { createSpendCap } from "./spendCap.js";
 import { AGENT_CARD_PATH, agentIdentity, buildAgentCard, identityHeaders } from "./identity.js";
-import { runTokenCheck, TOKEN_ID, type CheckResult, type TokenCheckInput } from "./checks/token.js";
+import type { Signer } from "./signing.js";
+import { TIERS, TOKEN_ID, type Tier, type TokenCheck } from "./checks/token.js";
 
 export interface AppDeps {
   config: Config;
   db: Db;
   facilitators: FacilitatorClient | FacilitatorClient[];
-  /** Override the token check (tests). */
-  tokenCheck?: (input: TokenCheckInput) => Promise<CheckResult>;
+  tokenCheck: TokenCheck;
+  signer: Signer;
 }
 
 const TOKEN_ROUTE = "/v1/check/token";
 
+/** The tier a validated body asks for; Quick when it names none. */
+const tierOf = (body: unknown): Tier => ((body as { tier?: Tier } | undefined)?.tier === "standard" ? "standard" : "quick");
+
 const validateTokenBody: RequestHandler = (req, res, next) => {
-  const tokenId = (req.body as { tokenId?: unknown } | undefined)?.tokenId;
-  if (typeof tokenId !== "string" || !TOKEN_ID.test(tokenId)) {
-    res.status(400).json({ error: "invalid_request", message: "Body must be JSON with tokenId like 0.0.456858" });
+  const body = req.body as { tokenId?: unknown; tier?: unknown } | undefined;
+  const tokenIdOk = typeof body?.tokenId === "string" && TOKEN_ID.test(body.tokenId);
+  const tierOk = body?.tier === undefined || TIERS.includes(body.tier as Tier);
+  if (!tokenIdOk || !tierOk) {
+    res.status(400).json({
+      error: "invalid_request",
+      message: 'Body must be JSON with tokenId like 0.0.456858 and an optional tier of "quick" (default) or "standard"',
+    });
     return;
   }
   next();
 };
 
 export function createApp(deps: AppDeps): Express {
-  const { config, db } = deps;
-  const tokenCheck = deps.tokenCheck ?? runTokenCheck;
+  const { config, db, tokenCheck, signer } = deps;
+  const priceOf = (tier: Tier) => `$${tier === "standard" ? config.priceStandardUsd : config.priceQuickUsd}`;
 
   const scheme = new ExactHederaScheme();
   // Prices are set in USD and settle in the network's default USDC, whose 6 decimals make
@@ -103,7 +112,8 @@ export function createApp(deps: AppDeps): Express {
     });
   });
 
-  const agentCard = buildAgentCard(config);
+  // The card advertises the key that actually signs responses.
+  const agentCard = buildAgentCard({ ...config, signingPublicKey: signer.publicKey });
   app.get(AGENT_CARD_PATH, (_req, res) => {
     res.set({ "Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=300" });
     res.json(agentCard);
@@ -122,9 +132,10 @@ export function createApp(deps: AppDeps): Express {
             scheme: "exact",
             network: config.network,
             payTo: config.payTo,
-            price: `$${config.priceCheckUsd}`,
+            // Priced per tier from the validated body; a payment made for Quick does not match Standard.
+            price: (ctx) => priceOf(tierOf(ctx.adapter.getBody?.())),
           },
-          description: "Preflight token risk check",
+          description: "Preflight token risk check (Quick: rules only; Standard: rules plus LLM-written reasons)",
           mimeType: "application/json",
         },
       },
@@ -137,9 +148,21 @@ export function createApp(deps: AppDeps): Express {
       const header = req.get("payment-signature") ?? req.get("x-payment");
       if (!header) throw new Error("paid route reached without a payment header");
       const paymentId = paymentIdOf(decodePaymentSignatureHeader(header));
-      const result = { ...(await tokenCheck({ tokenId: (req.body as TokenCheckInput).tokenId })), agent: identity };
-      payments.recordResult(paymentId, result);
-      res.json(result);
+      const tier = tierOf(req.body);
+      const outcome = await tokenCheck({ tokenId: (req.body as { tokenId: string }).tokenId, tier });
+      if (outcome.kind === "llm_down") {
+        // A 4xx/5xx makes the x402 middleware cancel instead of settle, so this payment is never taken.
+        res.status(503).json({
+          error: "llm_unavailable",
+          message: "Every LLM provider is down, so the Standard check could not run. This payment was not settled.",
+          offer: { tier: "quick", price: priceOf("quick"), retry: `POST ${TOKEN_ROUTE} with tier "quick"` },
+        });
+        return;
+      }
+      // The identity is inside the signed payload, so a relay cannot swap whose verdict it is.
+      const signed = signer.sign({ ...outcome.result, agent: identity });
+      payments.recordResult(paymentId, signed);
+      res.json(signed);
     } catch (err) {
       next(err);
     }

@@ -3,9 +3,16 @@
 import { HTTPFacilitatorClient } from "@x402/core/server";
 import { createApp } from "./app.js";
 import { createBalanceMonitor, loadBalanceAlertConfig, ntfyNotifier } from "./balanceAlert.js";
+import { createTokenCheck } from "./checks/token.js";
 import { loadConfig } from "./config.js";
 import { openDb } from "./db.js";
 import { accrueHosting } from "./hosting.js";
+import { anthropicWriter, deepInfraWriter, type ReasonWriter } from "./llm.js";
+import { createMirrorNode } from "./mirrorNode.js";
+import { createSigner } from "./signing.js";
+
+const log = (level: "info" | "warn", fields: Record<string, unknown>) =>
+  console.log(JSON.stringify({ at: new Date().toISOString(), level, ...fields }));
 
 const config = loadConfig();
 const db = openDb(config.databasePath);
@@ -33,8 +40,35 @@ if (hosting) {
   setInterval(accrue, 3_600_000).unref();
 }
 
-const server = createApp({ config, db, facilitators }).listen(config.port, () => {
-  console.log(`preflight listening on :${config.port} (${config.network}, pay to ${config.payTo})`);
+const signer = createSigner(config.signingPrivateKey, config.network);
+// An Ed25519 public key, raw or DER, ends with the same 32 bytes: a different key would make the card lie.
+if (config.signingPublicKey && !config.signingPublicKey.endsWith(signer.publicKey)) {
+  throw new Error("PREFLIGHT_SIGNING_PUBLIC_KEY does not match the key from SIGNING_PRIVATE_KEY; set it to the signing key's public half or leave it unset");
+}
+if (signer.ephemeral) {
+  log("warn", { event: "signing_key_ephemeral", publicKey: signer.publicKey, message: "SIGNING_PRIVATE_KEY unset; signatures will not survive a restart" });
+}
+
+const writers: ReasonWriter[] = [];
+if (config.deepinfraApiKey) {
+  writers.push(deepInfraWriter({ apiKey: config.deepinfraApiKey, model: config.deepinfraModel, timeoutMs: config.llmTimeoutMs }));
+}
+if (config.anthropicApiKey) {
+  writers.push(anthropicWriter({ apiKey: config.anthropicApiKey, model: config.anthropicModel, timeoutMs: config.llmTimeoutMs }));
+}
+if (writers.length === 0) log("warn", { event: "llm_unconfigured", message: "No LLM keys set; Standard checks will answer 503" });
+
+const tokenCheck = createTokenCheck({
+  network: config.network,
+  mirror: createMirrorNode(config.mirrorNodeUrl),
+  writers,
+  labelSetVersion: config.labelSetVersion,
+  // Measured token counts per call: the input to the Standard price and the cost ledger.
+  onUsage: (usage, outcome) => log("info", { event: "llm_usage", outcome, ...usage }),
+});
+
+const server = createApp({ config, db, facilitators, tokenCheck, signer }).listen(config.port, () => {
+  console.log(`preflight listening on :${config.port} (${config.network}, pay to ${config.payTo}, signing key ${signer.publicKey})`);
 });
 
 // Node runs as PID 1 in the container, where an unhandled SIGTERM is ignored. Stop cleanly
