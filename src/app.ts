@@ -10,6 +10,7 @@ import { mirrorUsdcBalance } from "./balance.js";
 import { usdToMicro, type Config, type HederaNetwork } from "./config.js";
 import type { Db } from "./db.js";
 import { readBooks } from "./books.js";
+import { BOOKS_PAGE_HTML, booksPageCsp } from "./booksPage.js";
 import { outboxStatus } from "./hcs.js";
 import { formatUsd, readLedger, recordLedgerRow } from "./ledger.js";
 import type { TxReader } from "./mirrorNode.js";
@@ -197,6 +198,12 @@ export function createApp(deps: AppDeps): Express {
       hcs: hcsStatus(),
       peers: config.booksPeerUrls,
     });
+  });
+
+  const booksCsp = booksPageCsp(config.booksPeerUrls);
+  app.get("/books", (_req, res) => {
+    res.set({ "Content-Security-Policy": booksCsp, "Cache-Control": "public, max-age=60", "X-Content-Type-Options": "nosniff" });
+    res.type("html").send(BOOKS_PAGE_HTML);
   });
 
   // The card advertises the key that actually signs responses.

@@ -1,5 +1,6 @@
 // End-to-end payment flow through the real x402 middleware, against a fake facilitator.
 
+import { createHash } from "node:crypto";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FacilitatorClient } from "@x402/core/server";
@@ -314,6 +315,25 @@ describe("paid token check", () => {
     expect(res.body.recentChecks.map((c: { payer: string }) => c.payer).sort()).toEqual(["Team Alpha", "builder", "outside agent"]);
     expect(res.body.recentChecks[0]).toMatchObject({ tier: "quick", tokenId: "0.0.456858", verdict: "allow", priceUsd: "0.005000" });
     expect(JSON.stringify(res.body.payers) + JSON.stringify(res.body.recentChecks)).not.toMatch(/0\.0\.800[23]/);
+  });
+
+  it("serves the dashboard page at GET /books, running only its own pinned script", async () => {
+    const res = await request(make({ booksPeerUrls: ["https://mainnet.preflight.example"] })).get("/books");
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toMatch(/^text\/html/);
+    const csp = res.headers["content-security-policy"] as string;
+    expect(csp).toMatch(/default-src 'none'/);
+    expect(csp).toMatch(/connect-src 'self' https:\/\/mainnet\.preflight\.example(;|$)/);
+    expect(csp).not.toMatch(/unsafe-inline|unsafe-eval/);
+    // The CSP's hashes match the page's own inline script and style.
+    const hash = (tag: string) => {
+      const body = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(res.text)![1]!;
+      return `'sha256-${createHash("sha256").update(body).digest("base64")}'`;
+    };
+    expect(csp).toContain(`script-src ${hash("script")}`);
+    expect(csp).toContain(`style-src ${hash("style")}`);
+    expect(res.text).toContain('fetch(origin + "/v1/books"');
+    expect(res.text).not.toMatch(/innerHTML/);
   });
 
   it("still records a settled payment when its revenue row cannot be written, and says so", async () => {
