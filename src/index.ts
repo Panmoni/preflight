@@ -12,6 +12,7 @@ import { createTokenCheck } from "./checks/token.js";
 import { loadConfig } from "./config.js";
 import { assertDbNetwork, openDb } from "./db.js";
 import { createHcsWorker } from "./hcs.js";
+import { accrueHcsFees } from "./hcsFees.js";
 import { createHieroPublisher } from "./hcsHiero.js";
 import { accrueHosting } from "./hosting.js";
 import { anthropicWriter, capWriter, deepInfraWriter, type LlmUsage, type ReasonWriter, type WriteOutcome } from "./llm.js";
@@ -53,6 +54,18 @@ if (hosting) {
   accrue();
   setInterval(accrue, 3_600_000).unref();
 }
+
+// HCS fees book one row per closed UTC day, on the same hourly beat.
+const accrueFees = () => {
+  try {
+    const written = accrueHcsFees(db);
+    if (written > 0) console.log(JSON.stringify({ at: new Date().toISOString(), level: "info", event: "hcs_fees_accrued", days: written }));
+  } catch (err) {
+    console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "hcs_fee_accrual_failed", error: String(err) }));
+  }
+};
+accrueFees();
+setInterval(accrueFees, 3_600_000).unref();
 
 const signer = createSigner(config.signingPrivateKey, config.network);
 // An Ed25519 public key, raw or DER, ends with the same 32 bytes: a different key would make the card lie.
