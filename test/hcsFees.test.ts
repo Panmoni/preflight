@@ -3,6 +3,7 @@ import { openDb, type Db } from "../src/db.js";
 import { HCS_FEE_USD_MICRO } from "../src/hcs.js";
 import { accrueHcsFees } from "../src/hcsFees.js";
 import { readLedger } from "../src/ledger.js";
+import { netBurnUsdMicro } from "../src/policy.js";
 
 let seq = 0;
 /** A message already on the topic, posted at `postedAt`. */
@@ -33,7 +34,7 @@ describe("HCS fee accrual", () => {
       kind: "cost",
       direction: "out",
       asset: "USD",
-      timestamp: "2026-12-03T00:00:00.000Z",
+      timestamp: "2026-12-03T23:59:59.999Z",
       evidence: { day: "2026-12-03", messages: 3, chunks: 4, firstTransactionId: first, lastTransactionId: last, topicIds: ["0.0.9001"] },
     });
     expect(rows[0]?.amount).toBe(String(4 * HCS_FEE_USD_MICRO));
@@ -61,6 +62,30 @@ describe("HCS fee accrual", () => {
     posted(db, "2026-12-03T23:59:59.000Z");
     expect(accrueHcsFees(db, "hedera:testnet", new Date("2026-12-04T00:11:00Z"))).toBe(1);
     expect(feeRows(db)[0]?.evidence).toMatchObject({ messages: 2 });
+  });
+
+  it("names the first and last sequence numbers and falls inside the next 24-hour burn window", () => {
+    const db = openDb(":memory:");
+    posted(db, "2026-12-03T08:00:00.000Z");
+    posted(db, "2026-12-03T09:00:00.000Z");
+    const now = new Date("2026-12-04T00:30:00Z");
+    accrueHcsFees(db, "hedera:testnet", now);
+    const row = feeRows(db)[0];
+    expect(row?.evidence.lastSequenceNumber).toBe((row?.evidence.firstSequenceNumber as number) + 1);
+    // The policy's burn reads the last 24 hours; the fee row must be in it.
+    expect(netBurnUsdMicro(db, new Date(now.getTime() - 86_400_000).toISOString())).toBeGreaterThanOrEqual(2 * HCS_FEE_USD_MICRO);
+  });
+
+  it("books later days when one day fails, then throws naming the failed day", () => {
+    const db = openDb(":memory:");
+    // A posted row whose transaction ID is malformed fails the ledger's evidence check.
+    db.prepare(
+      `INSERT INTO hcs_outbox (kind, message_json, hcs_posted, posted_at, topic_id, sequence_number, transaction_id)
+       VALUES ('policy_event', '{}', 1, '2026-12-02T08:00:00.000Z', '0.0.9001', 1, 'bad')`,
+    ).run();
+    posted(db, "2026-12-03T08:00:00.000Z");
+    expect(() => accrueHcsFees(db, "hedera:testnet", new Date("2026-12-04T12:00:00Z"))).toThrow(/failed for 2026-12-02; 1 other day/);
+    expect(feeRows(db).map((r) => r.evidence.day)).toEqual(["2026-12-03"]);
   });
 
   it("ignores messages not yet posted and writes nothing on a quiet day", () => {
