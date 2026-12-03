@@ -12,6 +12,44 @@ export interface Config {
   databasePath: string;
   rateLimitIpPerMin: number;
   rateLimitPayerPerMin: number;
+  /** Builder-controlled payer accounts: their payments are shown in the ledger, never counted as revenue. */
+  builderAccountIds: string[];
+  spendCapUsdMicroPerHour: number;
+  /** Null until the VPS exists: no hosting rows are accrued. */
+  hosting: HostingConfig | null;
+}
+
+export interface HostingConfig {
+  provider: string;
+  usdMicroPerMonth: number;
+  invoiceLine: string;
+  /** First UTC day (YYYY-MM-DD) to accrue. */
+  startDate: string;
+}
+
+const ACCOUNT_ID = /^0\.0\.\d+$/;
+
+/** Exact decimal USD (up to six places) to integer micro-USD. */
+export function usdToMicro(key: string, raw: string): number {
+  const m = /^(\d+)(?:\.(\d{1,6}))?$/.exec(raw);
+  const micro = m ? Number(m[1]) * 1_000_000 + Number((m[2] ?? "").padEnd(6, "0")) : NaN;
+  if (!Number.isSafeInteger(micro)) throw new Error(`${key} must be a USD amount with at most six decimals, got "${raw}"`);
+  return micro;
+}
+
+function hosting(env: NodeJS.ProcessEnv): HostingConfig | null {
+  const monthly = env.HOSTING_USD_PER_MONTH ?? "";
+  if (monthly === "") return null;
+  const provider = env.HOSTING_PROVIDER?.trim() ?? "";
+  const invoiceLine = env.HOSTING_INVOICE_LINE?.trim() ?? "";
+  if (provider === "" || invoiceLine === "") {
+    throw new Error("HOSTING_PROVIDER and HOSTING_INVOICE_LINE must be set when HOSTING_USD_PER_MONTH is");
+  }
+  const startDate = env.HOSTING_START_DATE ?? "2026-12-03";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || Number.isNaN(Date.parse(`${startDate}T00:00:00Z`))) {
+    throw new Error(`HOSTING_START_DATE must be a date like 2026-12-03, got "${startDate}"`);
+  }
+  return { provider, usdMicroPerMonth: usdToMicro("HOSTING_USD_PER_MONTH", monthly), invoiceLine, startDate };
 }
 
 function int(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
@@ -24,7 +62,7 @@ function int(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const payTo = env.PREFLIGHT_ACCOUNT_ID ?? "";
-  if (!/^0\.0\.\d+$/.test(payTo)) {
+  if (!ACCOUNT_ID.test(payTo)) {
     throw new Error("PREFLIGHT_ACCOUNT_ID must be a Hedera account ID like 0.0.1234567 (see env.example)");
   }
   const network = env.HEDERA_NETWORK ?? "hedera:testnet";
@@ -45,6 +83,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const databasePath = env.DATABASE_PATH ?? "./data/preflight.sqlite";
   if (databasePath === "") throw new Error("DATABASE_PATH is set but empty; unset it or give a file path");
+  const builderAccountIds = (env.BUILDER_ACCOUNT_IDS ?? "")
+    .split(",")
+    .map((a) => a.trim())
+    .filter(Boolean);
+  const badBuilder = builderAccountIds.find((a) => !ACCOUNT_ID.test(a));
+  if (badBuilder !== undefined) throw new Error(`BUILDER_ACCOUNT_IDS must list Hedera account IDs, got "${badBuilder}"`);
 
   return {
     port: int(env, "PORT", 8402),
@@ -56,5 +100,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     databasePath,
     rateLimitIpPerMin: int(env, "RATE_LIMIT_IP_PER_MIN", 60),
     rateLimitPayerPerMin: int(env, "RATE_LIMIT_PAYER_PER_MIN", 30),
+    builderAccountIds,
+    spendCapUsdMicroPerHour: usdToMicro("SPEND_CAP_USD_PER_HOUR", env.SPEND_CAP_USD_PER_HOUR || "0.50"),
+    hosting: hosting(env),
   };
 }

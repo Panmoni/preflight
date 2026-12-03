@@ -1,0 +1,58 @@
+import { describe, expect, it } from "vitest";
+import { loadConfig, usdToMicro } from "../src/config.js";
+
+const base = { PREFLIGHT_ACCOUNT_ID: "0.0.7001" };
+
+describe("ledger and spend-cap config", () => {
+  it("defaults to a $0.50 hourly cap, no builder accounts and no hosting", () => {
+    const c = loadConfig(base);
+    expect(c.spendCapUsdMicroPerHour).toBe(500_000);
+    expect(c.builderAccountIds).toEqual([]);
+    expect(c.hosting).toBeNull();
+  });
+
+  it("parses builder accounts and refuses a malformed one", () => {
+    expect(loadConfig({ ...base, BUILDER_ACCOUNT_IDS: "0.0.1, 0.0.2" }).builderAccountIds).toEqual(["0.0.1", "0.0.2"]);
+    expect(() => loadConfig({ ...base, BUILDER_ACCOUNT_IDS: "0.0.1,alice" })).toThrow(/BUILDER_ACCOUNT_IDS/);
+  });
+
+  it("needs a provider and invoice line once hosting has a monthly cost", () => {
+    expect(() => loadConfig({ ...base, HOSTING_USD_PER_MONTH: "6" })).toThrow(/HOSTING_PROVIDER/);
+    const c = loadConfig({
+      ...base,
+      HOSTING_USD_PER_MONTH: "6.08",
+      HOSTING_PROVIDER: "Hetzner",
+      HOSTING_INVOICE_LINE: "CX22, Dec 2026",
+    });
+    expect(c.hosting).toEqual({
+      provider: "Hetzner",
+      usdMicroPerMonth: 6_080_000,
+      invoiceLine: "CX22, Dec 2026",
+      startDate: "2026-12-03",
+    });
+  });
+
+  it("refuses a malformed hosting start date", () => {
+    expect(() =>
+      loadConfig({
+        ...base,
+        HOSTING_USD_PER_MONTH: "6",
+        HOSTING_PROVIDER: "p",
+        HOSTING_INVOICE_LINE: "l",
+        HOSTING_START_DATE: "Dec 3",
+      }),
+    ).toThrow(/HOSTING_START_DATE/);
+  });
+});
+
+describe("usdToMicro", () => {
+  it("converts exactly", () => {
+    expect(usdToMicro("K", "0.5")).toBe(500_000);
+    expect(usdToMicro("K", "1.000001")).toBe(1_000_001);
+    expect(usdToMicro("K", "12")).toBe(12_000_000);
+  });
+
+  it("refuses more than six decimals, signs and junk", () => {
+    for (const bad of ["0.0000001", "-1", "1e3", "", "abc"]) expect(() => usdToMicro("K", bad)).toThrow(/K must/);
+  });
+});
