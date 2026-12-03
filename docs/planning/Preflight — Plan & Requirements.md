@@ -36,7 +36,7 @@ Every hard requirement of Most Profitable Agent maps to a must-have feature. Eve
 | Discoverable via UCP or a directory | Extra | Listed in an agent directory, with a machine-readable agent card |
 | On-chain identity via ERC-8004 or HCS-14 | Extra | ERC-8004 on Hedera testnet (registries deployed there); HCS-14 UAID for mainnet |
 
-**Partner prizes:** up to three per submission, and a partner's several tracks count as one. Entering both Hedera tracks therefore costs one slot. A small DeFi agent that buys its own checks before trading (R18) enters Smartest DeFi Agent, which gives extra points for guardrails and for paying for data via x402. The other two slots go to the best fit among Uniswap ($5,000), ENS ($5,000), Tachi ($1,750) and ParticleCS ($1,750), picked on day 1. Default: **ENS** (ENSv2 identity for agents: a name and text records pointing at the agent card) and **ParticleCS** (its Dec 4 talk, "Don't hand agents the master key", on governed accounts with Bloxchain, fits Preflight's key safety). Uniswap is the weakest fit, since it doesn't run on Hedera.
+**Partner prizes:** up to three per submission, and a partner's several tracks count as one. Entering both Hedera tracks therefore costs one slot. A small DeFi agent that buys its own checks before trading (R18) enters Smartest DeFi Agent, which gives extra points for guardrails and for paying for data via x402. The other two slots go to the best fit among Uniswap ($5,000), ENS ($5,000), Tachi ($1,750) and ParticleCS ($1,750), picked on day 1. Picked Dec 3: **ENS** (a `preflight` name whose text records point at the agent card, plus ENS resolution as evidence in the address check; R19) and **ParticleCS** (the spending wallet behind a Bloxchain governed account with a vendor allowlist, a daily cap and a withdrawal timelock, so the agent can't drain its own treasury; R27). Neither adds a second set of books. Uniswap is out because it doesn't run on Hedera, and Tachi because it is a Bitcoin rail with no link to Preflight. The pick switches only if a signed-in prize page rules one out.
 
 **Event rules that shape the build:** no project code before kickoff (From Scratch); incremental commits, since large single commits can disqualify; AI use documented per file, with spec and planning artifacts in the repo. A project built entirely by AI without meaningful team contribution can lose partner-prize eligibility, so `AI_USAGE.md` records George's design, decisions and testing.
 
@@ -290,7 +290,8 @@ The musts are exactly what qualifies for the prize plus the minimum product othe
 
 - [ ] **R14** Agent check (`/v1/check/agent`)
 - [ ] **R16** Deep transaction check (`/v1/check/tx`)
-- [ ] **R19** ENS name or Uniswap integration, depending on those prize rules
+- [ ] **R19** ENS name with text records for the agent card, and ENS resolution as evidence in the address check
+- [ ] **R27** Spending wallet behind a Bloxchain governed account: vendor allowlist, daily cap, withdrawal timelock
 - [ ] **R22** Self-benchmark against the frozen set, published in the README
 - [ ] **R23** Tier 3 labels: Hedera exploits and scams from public reports, each confirmed on the mirror node
 - [ ] **R24** Tier 5 hop exposure (1–2 hops, dust filter, stop at infrastructure)
@@ -369,7 +370,7 @@ The biggest risk is commercial: too few teams pay. The second is that the one ha
 1. ~~Is there an x402 inference provider that settles on Hedera?~~ Answered Dec 1: no established one. See "Paying for inference" under Economic model.
 2. ~~Can one project enter both Hedera tracks?~~ Yes: a partner's tracks count as one partner prize.
 3. What exactly counts as "the demo period" for the ledger? Assume Dec 3–10.
-4. Which two partner prizes fill the other slots: Uniswap, ENS, Tachi or ParticleCS?
+4. ~~Which two partner prizes fill the other slots: Uniswap, ENS, Tachi or ParticleCS?~~ ENS and ParticleCS, picked Dec 3. See "Partner prizes" above.
 5. ~~When do submissions close?~~ Sunday Dec 6, 12:00 EST, per the info page. The schedule agrees.
 7. ~~When does hacking start?~~ Thu Dec 3, 12:00 COT.
 6. Do judges weigh mainnet revenue above testnet revenue? Assume yes, which is why mainnet starts on Dec 4.
