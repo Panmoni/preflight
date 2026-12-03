@@ -49,7 +49,8 @@ env:
   clear:
     PORT: 8402
     # Two proxy hops: Cloudflare, then kamal-proxy. Express takes the client IP that
-    # Cloudflare appended, so a spoofed X-Forwarded-For prefix is ignored.
+    # Cloudflare appended, so a spoofed X-Forwarded-For prefix is ignored. This holds only
+    # while ports 80/443 accept Cloudflare IPs alone (PAN-542); a direct hit could spoof it.
     TRUST_PROXY_HOPS: 2
     HEDERA_NETWORK: hedera:testnet
     FACILITATOR_URLS: https://x402.org/facilitator,https://api.testnet.blocky402.com

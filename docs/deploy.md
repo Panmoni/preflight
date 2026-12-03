@@ -23,6 +23,10 @@ The secrets manager supplies these when you run Kamal (for example
 Set the Cloudflare zone's SSL mode to **Full (strict)**, so Cloudflare checks the origin
 certificate.
 
+The host firewall must accept ports 80 and 443 from Cloudflare's IP ranges only (PAN-542).
+The per-IP rate limit reads the client IP from `X-Forwarded-For` two hops back, and a
+request that reaches the box directly could forge it.
+
 ## First deploy
 
 ```sh
@@ -42,11 +46,13 @@ SMOKE_BASE_URL=https://$PREFLIGHT_HOSTNAME pnpm smoke
 
 ## Balance alert
 
-Every 15 minutes the service reads the agent account's USDC and HBAR from the mirror node.
+Every 15 minutes (`BALANCE_CHECK_INTERVAL_MIN`) the service reads the agent account's USDC
+and HBAR from the mirror node and logs a `balance_checked` line with the breakdown.
 When the total drops below one day of costs it posts once to `NTFY_TOPIC`, and once more
 when the balance recovers. One day of costs is the larger of `DAILY_FIXED_COST_USD` (set in
 `config/deploy.yml`) and the ledger's costs over the last 24 hours. Three failed checks in a
-row also post an alert. Every alert is in the container log too (`kamal app logs`).
+row also post an alert. An alert whose send fails is sent again on the next check. Every
+alert is in the container log too (`kamal app logs`).
 
 ## Data and backups
 
