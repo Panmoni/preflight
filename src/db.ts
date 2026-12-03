@@ -4,6 +4,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { HederaNetwork } from "./config.js";
 
 /**
  * The topic message for one ledger row, as SQL over the row alias. `key` is the row's
@@ -169,29 +170,36 @@ export function openDb(path: string): Db {
   const db = new DatabaseSync(path);
   try {
     db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
+    // Read the version under the write lock, so two processes opening an old database
+    // never both run its upgrade. Closing the handle on any failure rolls back.
+    db.exec("BEGIN IMMEDIATE");
     const version = (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
     const hasTables = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").get() !== undefined;
     if (hasTables && version >= 2 && version < SCHEMA_VERSION) {
-      // Version 5 tags each ledger row with its network. Mainnet never ran before it, so
-      // every existing row is testnet; the default only fills those rows, and new writes
-      // always name their network. Versions 2 and 3 also take the version 4 step: it adds
+      // Version 5 tags each ledger row with its network. Mainnet first launches with it
+      // (PAN-552), so every existing row is testnet; the default only fills those rows, and
+      // new writes always name their network. Versions 2 and 3 also take the version 4 step: it adds
       // tables and rebuilds the outbox, which nothing posted before it, moving its waiting
       // policy messages across and queueing every ledger row for the topic in id order.
       // All of it runs in one transaction.
-      const v4 = version < 4;
-      db.exec(`BEGIN IMMEDIATE;
-        ALTER TABLE ledger ADD COLUMN network TEXT NOT NULL DEFAULT 'hedera:testnet' CHECK (network IN ('hedera:testnet', 'hedera:mainnet'));
-        ${v4 ? "ALTER TABLE hcs_outbox RENAME TO hcs_outbox_old;" : ""} ${SCHEMA}
-        ${v4 ? `INSERT INTO hcs_outbox (kind, message_json) SELECT 'policy_event', message_json FROM hcs_outbox_old ORDER BY id;
-        INSERT INTO hcs_outbox (kind, message_json) SELECT 'ledger_row', ${ledgerMessage("l")} FROM ledger l ORDER BY l.id;
-        DROP TABLE hcs_outbox_old;` : ""}
-        PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
+      const rebuildOutbox = version < 4;
+      const steps = ["ALTER TABLE ledger ADD COLUMN network TEXT NOT NULL DEFAULT 'hedera:testnet' CHECK (network IN ('hedera:testnet', 'hedera:mainnet'));"];
+      if (rebuildOutbox) steps.push("ALTER TABLE hcs_outbox RENAME TO hcs_outbox_old;");
+      steps.push(SCHEMA);
+      if (rebuildOutbox) {
+        steps.push(
+          "INSERT INTO hcs_outbox (kind, message_json) SELECT 'policy_event', message_json FROM hcs_outbox_old ORDER BY id;",
+          `INSERT INTO hcs_outbox (kind, message_json) SELECT 'ledger_row', ${ledgerMessage("l")} FROM ledger l ORDER BY l.id;`,
+          "DROP TABLE hcs_outbox_old;",
+        );
+      }
+      db.exec(`${steps.join("\n")} PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
       return db;
     }
     if (hasTables && version !== SCHEMA_VERSION) {
       throw new Error(`Database ${path} has schema version ${version}, this build needs ${SCHEMA_VERSION}`);
     }
-    db.exec(`BEGIN IMMEDIATE; ${SCHEMA} PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
+    db.exec(`${SCHEMA} PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
     return db;
   } catch (err) {
     db.close();
@@ -203,7 +211,7 @@ export function openDb(path: string): Db {
  * Refuses a database that holds another network's rows. Each network runs as its own
  * process with its own DATABASE_PATH, so its books, spend cap and payments stay apart.
  */
-export function assertDbNetwork(db: Db, network: string): void {
+export function assertDbNetwork(db: Db, network: HederaNetwork): void {
   for (const table of ["ledger", "consumed_payments"] as const) {
     const other = db.prepare(`SELECT network FROM ${table} WHERE network <> ? LIMIT 1`).get(network) as { network: string } | undefined;
     if (other !== undefined) {
