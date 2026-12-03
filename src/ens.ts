@@ -25,11 +25,13 @@ const TEXT_SELECTOR = "59d1d43c";
 const REVERSE_ADDRESS_MISMATCH = "0xef9c03ce";
 /** OffchainLookup(...): the name needs CCIP-Read (EIP-3668), which this client does not follow. */
 const OFFCHAIN_LOOKUP = "0x556f1830";
+/** ResolverNotFound(bytes): the name has no resolver. */
+const RESOLVER_NOT_FOUND = "0x77209fe8";
 /**
  * Reverts that mean "no usable name", as viem's getEnsName treats them: ResolverNotFound,
  * ResolverNotContract, UnsupportedResolverProfile, ResolverError and HttpError.
  */
-const NO_NAME_ERRORS = new Set(["0x77209fe8", "0x1e9535f2", "0x7b1c461b", "0x95c0c752", "0x01800152"]);
+const NO_NAME_ERRORS = new Set([RESOLVER_NOT_FOUND, "0x1e9535f2", "0x7b1c461b", "0x95c0c752", "0x01800152"]);
 
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const MAX_NAME_LENGTH = 255;
@@ -99,11 +101,14 @@ export function decodeResolvedText(result: string): string {
 }
 
 /**
- * An on-chain name is untrusted text: drop control and format characters (newlines,
- * bidi overrides) so it cannot reshape a reason or a prompt, and cap its length.
+ * An on-chain name is untrusted text, and a verified one must be cited exactly as it
+ * resolved: altering it could name someone else. So a name is shown whole or not at
+ * all. Refused: whitespace, control and format characters (newlines, bidi overrides),
+ * except the zero-width joiner that ENSIP-15 allows in emoji sequences, and anything
+ * over 255 code points.
  */
-function cleanName(raw: string): string {
-  return raw.replace(/[\p{Cc}\p{Cf}]/gu, "").slice(0, MAX_NAME_LENGTH);
+function safeName(raw: string): boolean {
+  return [...raw].length <= MAX_NAME_LENGTH && !/[\s\p{Cc}\p{Cf}]/u.test(raw.replaceAll("\u200d", ""));
 }
 
 // ERC-7930 interoperable address for an eip155 chain: version 1, chain type 0,
@@ -127,8 +132,11 @@ export type EnsSignal =
   | { status: "verified"; address: string; name: string }
   /** No primary name: true of most addresses. */
   | { status: "none"; address: string }
-  /** A reverse record names something that does not resolve back: anyone can claim any name this way. */
-  | { status: "unverified"; address: string; claimed: string }
+  /**
+   * A reverse record names something that does not resolve back: anyone can claim any
+   * name this way. The claimed text is attacker-chosen, so it is not kept.
+   */
+  | { status: "unverified"; address: string }
   /** The lookup could not finish (RPC down, timeout, an offchain name). */
   | { status: "unavailable"; address: string; reason: string };
 
@@ -167,6 +175,7 @@ async function ethCall(
   } catch {
     return { failure: "RPC returned a body that is not JSON" };
   }
+  if (typeof body !== "object" || body === null) return { failure: "RPC returned a body that is not a JSON-RPC object" };
   if (typeof body.result === "string") return { result: body.result };
   const revert = revertData(body.error);
   if (revert !== null) return { revert };
@@ -184,20 +193,21 @@ export async function lookupPrimaryName(
   fetchImpl: typeof fetch = fetch,
   timeoutMs = DEFAULT_TIMEOUT_MS,
 ): Promise<EnsSignal> {
+  if (!ADDRESS.test(address)) return { status: "unavailable", address, reason: "not an EVM address" };
   const call = await ethCall(rpcUrl, UNIVERSAL_RESOLVER, encodeReverse(address), fetchImpl, timeoutMs);
   try {
     if ("failure" in call) return { status: "unavailable", address, reason: call.failure };
     if ("revert" in call) {
       const selector = call.revert.slice(0, 10).toLowerCase();
-      if (selector === REVERSE_ADDRESS_MISMATCH) {
-        return { status: "unverified", address, claimed: cleanName(readDynamic(strip0x(call.revert).slice(8), 0).toString("utf8")) };
-      }
+      if (selector === REVERSE_ADDRESS_MISMATCH) return { status: "unverified", address };
       if (NO_NAME_ERRORS.has(selector)) return { status: "none", address };
       if (selector === OFFCHAIN_LOOKUP) return { status: "unavailable", address, reason: "the name is stored offchain (CCIP-Read), which this check does not follow" };
       return { status: "unavailable", address, reason: `the resolver reverted with ${selector}` };
     }
-    const name = cleanName(readDynamic(strip0x(call.result), 0).toString("utf8"));
-    return name === "" ? { status: "none", address } : { status: "verified", address, name };
+    const name = readDynamic(strip0x(call.result), 0).toString("utf8");
+    if (name === "") return { status: "none", address };
+    if (!safeName(name)) return { status: "unavailable", address, reason: "its primary name has characters that cannot be shown safely" };
+    return { status: "verified", address, name };
   } catch {
     return { status: "unavailable", address, reason: "RPC returned malformed ABI data" };
   }
@@ -205,7 +215,8 @@ export async function lookupPrimaryName(
 
 /**
  * One text record of a name, read through the Universal Resolver. Null when the name has
- * no resolver; an empty string when the record is unset. Throws when the lookup fails.
+ * no resolver; an empty string when the record is unset. Throws on any other failure,
+ * naming the revert selector.
  */
 export async function resolveText(
   rpcUrl: string,
@@ -217,7 +228,7 @@ export async function resolveText(
   const call = await ethCall(rpcUrl, UNIVERSAL_RESOLVER, encodeResolveText(name, key), fetchImpl, timeoutMs);
   if ("failure" in call) throw new Error(call.failure);
   if ("revert" in call) {
-    if (NO_NAME_ERRORS.has(call.revert.slice(0, 10).toLowerCase())) return null;
+    if (call.revert.slice(0, 10).toLowerCase() === RESOLVER_NOT_FOUND) return null;
     throw new Error(`the resolver reverted with ${call.revert.slice(0, 10)}`);
   }
   return decodeResolvedText(call.result);
@@ -244,7 +255,7 @@ export function ensEvidence(signal: EnsSignal, network: EnsNetwork): { reasons: 
     case "unverified":
       return {
         reasons: [
-          `${where}: ${signal.address} claims "${signal.claimed}", but that name does not resolve back to it. ` +
+          `${where}: ${signal.address} has a reverse record naming an ENS name that does not resolve back to it. ` +
             "Anyone can claim any name this way, so the claim was ignored.",
         ],
         evidence: [],

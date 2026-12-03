@@ -91,7 +91,8 @@ describe("lookupPrimaryName", () => {
     ["error.data.data", { code: -32000, message: "execution reverted", data: { data: MISMATCH_ERROR } }],
   ])("reports a reverse record that does not resolve back (%s)", async (_shape, error) => {
     const { impl } = rpc({ jsonrpc: "2.0", id: 1, error });
-    expect(await lookupPrimaryName(RPC, ADDRESS, impl)).toEqual({ status: "unverified", address: ADDRESS, claimed: "vitalik.eth" });
+    // The claimed name is attacker-chosen free text, so it is never carried into a verdict.
+    expect(await lookupPrimaryName(RPC, ADDRESS, impl)).toEqual({ status: "unverified", address: ADDRESS });
   });
 
   it("treats a missing resolver as no name", async () => {
@@ -116,18 +117,35 @@ describe("lookupPrimaryName", () => {
     }
   });
 
-  it("strips control characters from a name and caps its length", async () => {
-    const hostile = "evil‮\n.eth" + "a".repeat(300);
-    const hex = Buffer.from(hostile, "utf8").toString("hex");
+  const reverseResult = (name: string) => {
+    const hex = Buffer.from(name, "utf8").toString("hex");
     const word = (n: number) => n.toString(16).padStart(64, "0");
-    const result =
-      "0x" + word(0x60) + word(0) + word(0) + word(hex.length / 2) + hex.padEnd(Math.ceil(hex.length / 64) * 64, "0");
-    const { impl } = rpc({ jsonrpc: "2.0", id: 1, result });
+    return "0x" + word(0x60) + word(0) + word(0) + word(hex.length / 2) + hex.padEnd(Math.ceil(hex.length / 64) * 64, "0");
+  };
+
+  it("cites a verified emoji name byte for byte, zero-width joiners included", async () => {
+    const family = "\u{1F468}‍\u{1F469}‍\u{1F467}.eth";
+    const { impl } = rpc({ jsonrpc: "2.0", id: 1, result: reverseResult(family) });
     const signal = await lookupPrimaryName(RPC, ADDRESS, impl);
-    expect(signal.status).toBe("verified");
-    const name = (signal as { name: string }).name;
-    expect(name.startsWith("evil.eth")).toBe(true);
-    expect(name.length).toBeLessThanOrEqual(255);
+    expect(signal).toEqual({ status: "verified", address: ADDRESS, name: family });
+    expect(ensEvidence(signal, "mainnet").evidence[0]).toBe("https://app.ens.domains/" + encodeURIComponent(family));
+  });
+
+  it.each([
+    ["a bidi override", "evil\u202e.eth"],
+    ["a newline", "evil\n.eth"],
+    ["a space", "evil name.eth"],
+    ["an overlong name", "a".repeat(300) + ".eth"],
+  ])("never alters or cites a name with %s", async (_what, name) => {
+    const { impl } = rpc({ jsonrpc: "2.0", id: 1, result: reverseResult(name) });
+    const signal = await lookupPrimaryName(RPC, ADDRESS, impl);
+    expect(signal).toMatchObject({ status: "unavailable", reason: expect.stringMatching(/cannot be shown safely/) });
+  });
+
+  it("returns unavailable instead of throwing on a bad address or a non-object body", async () => {
+    const { impl } = rpc(null);
+    expect(await lookupPrimaryName(RPC, ADDRESS, impl)).toMatchObject({ status: "unavailable" });
+    expect(await lookupPrimaryName(RPC, "0.0.1234", impl)).toMatchObject({ status: "unavailable", reason: expect.stringMatching(/EVM address/) });
   });
 });
 
@@ -138,9 +156,12 @@ describe("resolveText", () => {
     expect(calls[0]!.body.params[0]).toEqual({ to: "0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe", data: RESOLVE_TEXT_CALLDATA });
   });
 
-  it("returns null for a name with no resolver, and throws when the RPC fails", async () => {
+  it("returns null only for a name with no resolver, and throws on any other failure", async () => {
     const missing = rpc({ jsonrpc: "2.0", id: 1, error: { code: 3, message: "execution reverted", data: "0x77209fe8" + "00".repeat(64) } });
     expect(await resolveText("https://rpc.example", "preflight.eth", "url", missing.impl)).toBeNull();
+    // UnsupportedResolverProfile: the resolver exists but has no text().
+    const noText = rpc({ jsonrpc: "2.0", id: 1, error: { code: 3, message: "execution reverted", data: "0x7b1c461b" + "00".repeat(32) } });
+    await expect(resolveText("https://rpc.example", "preflight.eth", "url", noText.impl)).rejects.toThrow(/0x7b1c461b/);
     const down = rpc({}, 503);
     await expect(resolveText("https://rpc.example", "preflight.eth", "url", down.impl)).rejects.toThrow(/503/);
   });
@@ -161,15 +182,20 @@ describe("ensEvidence", () => {
     expect(none.evidence).toEqual([]);
   });
 
-  it("names an unverified claim as false, without linking the claimed name", () => {
-    const e = ensEvidence({ status: "unverified", address: ADDRESS, claimed: "vitalik.eth" }, "mainnet");
-    expect(e.reasons[0]).toMatch(/claims "vitalik\.eth".*does not resolve back/);
+  it("reports an unverified claim as ignored, without repeating or linking it", () => {
+    const e = ensEvidence({ status: "unverified", address: ADDRESS }, "mainnet");
+    expect(e.reasons[0]).toMatch(/does not resolve back.*ignored/);
     expect(e.evidence).toEqual([]);
   });
 });
 
 describe("ENS lookup config", () => {
   const ENV = { PREFLIGHT_ACCOUNT_ID: "0.0.7001" };
+
+  it("ignores ENS_NETWORK while the lookup is off", async () => {
+    const { loadConfig } = await import("../src/config.js");
+    expect(loadConfig({ ...ENV, ENS_NETWORK: "Sepolia" }).ensLookup).toBeNull();
+  });
 
   it("is off until ENS_RPC_URL is set, and defaults to mainnet", async () => {
     const { loadConfig } = await import("../src/config.js");
@@ -190,7 +216,7 @@ describe("ENS lookup config", () => {
     ["ENS_NETWORK", "goerli"],
   ])("rejects %s=%j without echoing the URL", async (key, value) => {
     const { loadConfig } = await import("../src/config.js");
-    const env = { ...ENV, ENS_RPC_URL: "https://rpc.example", [key]: value };
+    const env = { ...ENV, ENS_RPC_URL: "https://rpc.example/v2/secret-key", [key]: value };
     expect(() => loadConfig(env)).toThrow(new RegExp(key));
     try {
       loadConfig(env);
