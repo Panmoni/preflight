@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { openDb } from "../src/db.js";
 import { formatUsd, hashscanUrl, readLedger, recordLedgerRow, type LedgerEntry } from "../src/ledger.js";
 
+let key = 0;
 const revenue = (over: Partial<LedgerEntry> = {}): LedgerEntry => ({
+  dedupeKey: `k${++key}`,
   kind: "revenue_external",
   direction: "in",
   counterparty: "0.0.8001",
@@ -15,6 +17,7 @@ const revenue = (over: Partial<LedgerEntry> = {}): LedgerEntry => ({
 });
 
 const inference = (over: Partial<LedgerEntry> = {}): LedgerEntry => ({
+  dedupeKey: `k${++key}`,
   kind: "cost",
   direction: "out",
   counterparty: "anthropic",
@@ -71,6 +74,24 @@ describe("ledger", () => {
     expect(() => recordLedgerRow(db, revenue({ usdMicro: 1.5 }))).toThrow(/usdMicro/);
   });
 
+  it("refuses a row with no dedupe key", () => {
+    expect(() => recordLedgerRow(openDb(":memory:"), revenue({ dedupeKey: "" }))).toThrow(/dedupeKey/);
+  });
+
+  it("enforces kind, direction and a non-negative USD value in the schema too", () => {
+    const db = openDb(":memory:");
+    const insert = (kind: string, direction: string, usd: number) =>
+      db
+        .prepare(
+          "INSERT INTO ledger (kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose) VALUES (?, ?, 'c', '1', 'USD', ?, 'p')",
+        )
+        .run(kind, direction, usd);
+    expect(() => insert("cost", "in", 1)).toThrow(/CHECK/);
+    expect(() => insert("revenue_external", "out", 1)).toThrow(/CHECK/);
+    expect(() => insert("cost", "out", -1)).toThrow(/CHECK/);
+    expect(() => insert("internal_transfer", "out", 1)).not.toThrow();
+  });
+
   it("writes a deduplicated row once", () => {
     const db = openDb(":memory:");
     expect(recordLedgerRow(db, revenue({ dedupeKey: "payment:x" }))).toBe(true);
@@ -92,6 +113,7 @@ describe("ledger", () => {
       usdMicro: 1_000_000,
       purpose: "float top-up",
       txId: "0.0.9000@1700000009.0",
+      dedupeKey: "tx:0.0.9000@1700000009.0",
     });
     expect(readLedger(db, "hedera:testnet").totals).toEqual({
       outsideRevenueUsd: "0.005000",

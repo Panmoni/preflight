@@ -42,8 +42,11 @@ export interface LedgerEntry {
   txId?: string;
   /** Required on an off-chain row: usage or invoice evidence. Free-form extras on an on-chain row. */
   evidence?: UsageEvidence | InvoiceEvidence | Record<string, unknown>;
-  /** Rows sharing a key are written once; later writes are ignored. */
-  dedupeKey?: string;
+  /**
+   * Required, so a retried write can never book twice: rows sharing a key are written
+   * once and later writes are ignored. Use the payment ID, transaction ID or request ID.
+   */
+  dedupeKey: string;
   /** ISO timestamp the row covers; defaults to now. */
   at?: string;
 }
@@ -74,6 +77,7 @@ export function validateEntry(e: LedgerEntry): void {
   if (!isNonEmpty(e.asset)) throw new Error("ledger: asset is required");
   if (!isCount(e.usdMicro)) throw new Error("ledger: usdMicro must be a non-negative safe integer");
   if (!isNonEmpty(e.purpose)) throw new Error("ledger: purpose is required");
+  if (!isNonEmpty(e.dedupeKey)) throw new Error("ledger: dedupeKey is required");
   if (e.txId !== undefined && !isNonEmpty(e.txId)) throw new Error("ledger: txId, when given, must be non-empty");
   if (e.txId === undefined) {
     const ev = (e.evidence ?? {}) as Record<string, unknown>;
@@ -106,7 +110,7 @@ export function recordLedgerRow(db: Db, e: LedgerEntry): boolean {
       e.purpose,
       e.txId ?? null,
       JSON.stringify(e.evidence ?? {}),
-      e.dedupeKey ?? null,
+      e.dedupeKey,
     );
   return changes === 1;
 }

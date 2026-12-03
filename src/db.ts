@@ -15,12 +15,14 @@ CREATE TABLE IF NOT EXISTS ledger (
   counterparty    TEXT    NOT NULL,
   amount_atomic   TEXT    NOT NULL,
   asset           TEXT    NOT NULL,
-  usd_micro       INTEGER NOT NULL,
+  usd_micro       INTEGER NOT NULL CHECK (usd_micro >= 0),
   purpose         TEXT    NOT NULL,
   tx_id           TEXT,
   evidence_json   TEXT    NOT NULL DEFAULT '{}',
   -- Set on rows that must be written once only (one per settled payment, one per hosting day).
-  dedupe_key      TEXT    UNIQUE
+  dedupe_key      TEXT    UNIQUE,
+  -- Revenue comes in and costs go out; an internal transfer may go either way.
+  CHECK (kind = 'internal_transfer' OR direction = CASE kind WHEN 'cost' THEN 'out' ELSE 'in' END)
 );
 CREATE INDEX IF NOT EXISTS ledger_created ON ledger (created_at, id);
 
