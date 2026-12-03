@@ -1,0 +1,174 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { buildRows, type Curated, type MirrorGet } from "../src/labels/build.js";
+import { labelSetFromRows, loadLabelSet, parseCsv, sha256, toCsv, type LabelRow } from "../src/labels/set.js";
+
+const EVM = "0x098b716b8aaf21512996dc57eb0615e2383e2f96";
+
+const row = (over: Partial<LabelRow> = {}): LabelRow => ({
+  address: EVM,
+  label: "sanctioned",
+  category: "ofac:CYBER2",
+  tier: 1,
+  source: 'OFAC SDN entry 1, "Quoted, Name"',
+  sourceUrl: "https://sanctionssearch.ofac.treas.gov/Details.aspx?id=1",
+  sourceDate: "2026-12-02",
+  onchainVerified: false,
+  ...over,
+});
+
+describe("set.csv", () => {
+  it("round-trips rows, quoting commas and quotes, in a fixed order whatever the input order", () => {
+    const rows = [row({ address: "hedera:mainnet:0.0.98", label: "must-pass", tier: 4, onchainVerified: true }), row()];
+    const csv = toCsv(rows);
+    expect(csv.split("\n")[0]).toBe("address,label,category,tier,source,source_url,source_date,onchain_verified");
+    expect(csv).toContain('"OFAC SDN entry 1, ""Quoted, Name"""');
+    expect(parseCsv(csv)).toEqual([rows[1], rows[0]]);
+    expect(toCsv([...rows].reverse())).toBe(csv);
+  });
+
+  it.each([
+    ["a mixed-case EVM address", { address: EVM.toUpperCase().replace("0X", "0x") }],
+    ["an account ID with no network", { address: "0.0.98" }],
+    ["tier 6", { tier: 6 as never }],
+    ["a non-ISO date", { sourceDate: "12/02/2026" }],
+  ])("refuses %s", (_, over) => {
+    expect(() => toCsv([row(over)])).toThrow();
+  });
+
+  it("refuses a file with the wrong header or a short line", () => {
+    expect(() => parseCsv("address,label\n")).toThrow(/header/);
+    expect(() => parseCsv(toCsv([row()]).replace(/,false\n$/, "\n"))).toThrow(/fields/);
+  });
+});
+
+describe("labelSetFromRows", () => {
+  const rows = [row(), row({ address: "hedera:mainnet:0.0.98", label: "must-pass", category: "system", tier: 4, source: "Network Admin Fee Account", onchainVerified: true })];
+
+  it("matches EVM rows on any network and account IDs only on their own network", () => {
+    const mainnet = labelSetFromRows("v1", rows, "hedera:mainnet");
+    expect(mainnet.lookup([EVM.toUpperCase().replace("0X", "0x")])).toMatchObject([{ label: "sanctioned", tier: 1 }]);
+    expect(mainnet.lookup(["0.0.98"])).toEqual([
+      { label: "must-pass", category: "system", tier: 4, source: "Network Admin Fee Account", sourceUrl: "https://sanctionssearch.ofac.treas.gov/Details.aspx?id=1" },
+    ]);
+    const testnet = labelSetFromRows("v1", rows, "hedera:testnet");
+    expect(testnet.lookup(["0.0.98"])).toEqual([]);
+    expect(testnet.lookup([EVM])).toHaveLength(1);
+  });
+
+  it("returns a hit once when two keys name the same address", () => {
+    expect(labelSetFromRows("v1", rows, "hedera:mainnet").lookup([EVM, EVM.toUpperCase().replace("0X", "0x")])).toHaveLength(1);
+  });
+});
+
+describe("loadLabelSet", () => {
+  const write = (csv: string, manifest: object) => {
+    const dir = mkdtempSync(join(tmpdir(), "labels-"));
+    mkdirSync(join(dir, "sets", "v1"), { recursive: true });
+    writeFileSync(join(dir, "sets", "v1", "set.csv"), csv);
+    writeFileSync(join(dir, "sets", "v1", "manifest.json"), JSON.stringify(manifest));
+    return dir;
+  };
+
+  it("loads a set whose hash matches its manifest", () => {
+    const csv = toCsv([row()]);
+    const dir = write(csv, { version: "v1", sha256: sha256(csv), rows: 1, snapshot: "2026-12-03", counts: {} });
+    const { set, manifest } = loadLabelSet(dir, "v1", "hedera:mainnet");
+    expect(set.version).toBe("v1");
+    expect(manifest.sha256).toBe(sha256(csv));
+    expect(set.lookup([EVM])).toHaveLength(1);
+  });
+
+  it("refuses a set.csv edited after it was frozen", () => {
+    const csv = toCsv([row()]);
+    const dir = write(csv.replace("sanctioned", "must-pass"), { version: "v1", sha256: sha256(csv), rows: 1, snapshot: "x", counts: {} });
+    expect(() => loadLabelSet(dir, "v1", "hedera:mainnet")).toThrow(/hashes to/);
+  });
+});
+
+describe("buildRows", () => {
+  const OFAC = `<?xml version="1.0"?><sdnList><publshInformation><Publish_Date>12/02/2026</Publish_Date><Record_Count>1</Record_Count></publshInformation>
+    <sdnEntry><uid>7</uid><lastName>LAZARUS</lastName><programList><program>DPRK3</program></programList><idList>
+      <id><idType>Digital Currency Address - ETH</idType><idNumber>${EVM.toUpperCase().replace("0X", "0x")}</idNumber></id>
+      <id><idType>Digital Currency Address - USDT</idType><idNumber>${EVM}</idNumber></id>
+      <id><idType>Digital Currency Address - XBT</idType><idNumber>1BTC</idNumber></id>
+    </idList></sdnEntry></sdnList>`;
+  const UK = `<Designations><DateGenerated>01/12/2026</DateGenerated><Designation><UniqueID>RUS1</UniqueID><RegimeName>Russia</RegimeName>
+    <Names><Name><Name6>GARANTEX</Name6><NameType>Primary Name</NameType></Name></Names><OtherInformation>ETH ${EVM}</OtherInformation></Designation></Designations>`;
+  const curated: Curated = {
+    issuers: [{ token: "0.0.456858", symbol: "USDC", issuer: "Circle", accounts: ["0.0.439909"], sourceUrl: "https://developers.circle.com/x" }],
+    mustPass: [
+      { account: "0.0.98", kind: "account", category: "system", name: "Network Admin Fee Account", sourceUrl: "https://docs.hedera.com/x", sourceDate: "2026-12-03" },
+      { account: "0.0.3045981", kind: "contract", category: "dex", name: "SaucerSwapV1RouterV3", sourceUrl: "https://docs.saucerswap.finance/x", sourceDate: "2026-12-03" },
+    ],
+  };
+  const txPath = (type: string) => `/api/v1/transactions?account.id=0.0.439909&transactiontype=${type}&result=success&limit=100&order=desc`;
+  const responses: Record<string, { status: number; body: unknown }> = {
+    [`/api/v1/accounts/${EVM}?transactions=false`]: { status: 200, body: { account: "0.0.5000", deleted: false } },
+    [txPath("TOKENFREEZE")]: {
+      status: 200,
+      body: {
+        transactions: [{ entity_id: "0.0.6001", transaction_id: "0.0.439909-1764700000-1", consensus_timestamp: "1764700000.000000001" }],
+        links: { next: "/api/v1/transactions?page=2" },
+      },
+    },
+    "/api/v1/transactions?page=2": {
+      status: 200,
+      body: { transactions: [{ entity_id: "0.0.6002", transaction_id: "0.0.439909-1700000000-1", consensus_timestamp: "1700000000.000000001" }], links: { next: null } },
+    },
+    [txPath("TOKENREVOKEKYC")]: { status: 200, body: { transactions: [], links: { next: null } } },
+    "/api/v1/accounts/0.0.6001/tokens?token.id=0.0.456858": { status: 200, body: { tokens: [{ token_id: "0.0.456858", freeze_status: "FROZEN", kyc_status: "NOT_APPLICABLE" }] } },
+    // Frozen once, since unfrozen: not a label.
+    "/api/v1/accounts/0.0.6002/tokens?token.id=0.0.456858": { status: 200, body: { tokens: [{ token_id: "0.0.456858", freeze_status: "UNFROZEN" }] } },
+    "/api/v1/accounts/0.0.98?transactions=false": { status: 200, body: { account: "0.0.98", deleted: false } },
+    "/api/v1/contracts/0.0.3045981": { status: 404, body: {} },
+  };
+  const mirror: MirrorGet = async (path) => {
+    const r = responses[path];
+    if (!r) throw new Error(`unexpected mirror read ${path}`);
+    return r;
+  };
+
+  it("builds tier 1, 2 and 4 rows with their sources and counts", async () => {
+    const { rows, counts } = await buildRows({ ofacXml: OFAC, ukXml: UK, curated, mirror });
+    expect(rows).toEqual([
+      {
+        address: EVM,
+        label: "sanctioned",
+        category: "ofac:DPRK3",
+        tier: 1,
+        source: "OFAC SDN entry 7, LAZARUS (ETH, USDT)",
+        sourceUrl: "https://sanctionssearch.ofac.treas.gov/Details.aspx?id=7",
+        sourceDate: "2026-12-02",
+        onchainVerified: true,
+      },
+      expect.objectContaining({ address: EVM, tier: 1, category: "uk:Russia", source: "UK Sanctions List RUS1, GARANTEX", sourceDate: "2026-12-01" }),
+      {
+        address: "hedera:mainnet:0.0.6001",
+        label: "issuer-frozen",
+        category: "frozen:USDC",
+        tier: 2,
+        source: "Circle froze USDC (0.0.456858) for this account in transaction 0.0.439909-1764700000-1",
+        sourceUrl: "https://hashscan.io/mainnet/transaction/1764700000.000000001",
+        sourceDate: "2025-12-02",
+        onchainVerified: true,
+      },
+      expect.objectContaining({ address: "hedera:mainnet:0.0.98", label: "must-pass", tier: 4, onchainVerified: true }),
+      expect.objectContaining({ address: "hedera:mainnet:0.0.3045981", tier: 4, onchainVerified: false }),
+    ]);
+    expect(counts).toMatchObject({
+      tiers: { "1": 2, "2": 1, "3": 0, "4": 2, "5": 0 },
+      ofac: { publishedRecordCount: 1, parsedRecordCount: 1, digitalCurrencyAddresses: 3, hbarAddresses: 0, evmAddresses: 1, evmOnHedera: 1 },
+      uk: { designations: 1, evmAddresses: 1, evmOnHedera: 1 },
+      issuers: [{ symbol: "USDC", freezeTxs: 2, kycRevokeTxs: 0, frozenNow: 1, kycRevokedNow: 0 }],
+      mustPass: { listed: 2, verified: 1 },
+    });
+  });
+
+  it("stops on a mirror-node error instead of building a thinner set", async () => {
+    const failing: MirrorGet = async (path) => (path.includes("/contracts/") ? { status: 503, body: {} } : mirror(path));
+    await expect(buildRows({ ofacXml: OFAC, ukXml: UK, curated, mirror: failing })).rejects.toThrow(/503/);
+  });
+});
