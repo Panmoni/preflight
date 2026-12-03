@@ -58,7 +58,7 @@ Each value is filled in as it goes live. "Pending" names what produces it.
 | Agent account, mainnet | Pending: `PREFLIGHT_MAINNET_ACCOUNT_ID` once funded |
 | Service | Pending: `PUBLIC_BASE_URL` once deployed |
 | Ledger | Pending: `<service>/v1/ledger` once deployed |
-| HCS topic | Pending: receipts and ledger rows go to one public topic |
+| HCS topic | Pending: `HCS_TOPIC_ID`, the public topic for receipts, ledger rows and policy changes |
 | ERC-8004 identity (testnet) | Pending: the agent ID `pnpm identity:register --send` prints |
 | HCS-14 UAID (mainnet) | Pending: the UAID `pnpm identity:uaid` prints |
 | Directory listing | Pending: the HOL link `pnpm directory:register --send` prints |
@@ -109,6 +109,9 @@ flowchart LR
   spend -->|"USDC on Hedera"| seller["Data seller<br/>hbar402"]
   db -->|"GET /v1/ledger"| public["Anyone"]
   alert["Balance monitor"] -->|"below one day of costs"| ntfy["ntfy alert"]
+  policy["Adaptive policy<br/>runway mode, demand price"] -->|"USDC balance"| mirror
+  policy -->|"mode and live price"| pay
+  policy -->|"each change, via outbox"| hcs["HCS topic"]
 ```
 
 - **Payment before work.** The paywall verifies the payment, claims its transaction ID, runs the
@@ -247,6 +250,10 @@ the measured ones, and each `llm_usage` log line gives a Standard check's real t
 | Quick | $0.005 | `PRICE_QUICK_USD` |
 | Standard | $0.02 | `PRICE_STANDARD_USD` |
 
+These are base prices. The [adaptive policy](#the-adaptive-policy) raises them under Lean mode
+or high demand, and `GET /v1/policy` shows the live ones. The break-even below uses base prices,
+so it is the conservative case.
+
 Payments settle to the agent's own account through x402. A check paid by a builder account
 (`BUILDER_ACCOUNT_IDS`) is shown in the books but never counted as revenue.
 
@@ -265,7 +272,7 @@ $0.0024, which still leaves a margin of 88%.
 | Item | Per day | Basis |
 | --- | --- | --- |
 | VPS | $0.20 | Budgeted at $6 a month. `HOSTING_USD_PER_MONTH` books the real invoice as one row per UTC day |
-| HCS receipts | up to $0.115 | At most one batch message ($0.0008) per 10 minutes, and none while idle |
+| HCS receipts | up to $0.115 | At most one batch message ($0.0008) per 10 minutes, and none while idle. Policy changes add a message each, held 15 minutes apart |
 | **Total** | **up to $0.32** | |
 
 Data purchases ($0.003–0.005 each from hbar402, see [docs/sellers.md](docs/sellers.md)) are
