@@ -128,7 +128,7 @@ burn is zero or negative, runway is unlimited. The runway sets the mode:
 | Healthy | runway > 16 days | < 14 days | normal prices |
 | Lean | 3–14 days | > 16 or < 3 | Standard and Deep prices +25% |
 | Survival | < 3 days | > 4 days | Quick checks only |
-| Hibernate | balance < 1 day of `FIXED_COST_USD_PER_DAY` | > 2 days | no new work |
+| Hibernate | balance < 1 day of `DAILY_FIXED_COST_USD` | > 2 days | no new work |
 
 - **Hysteresis and hold.** Each mode's enter and leave lines are apart. A mode also holds 15
   minutes before it changes again, and the hold survives a restart.

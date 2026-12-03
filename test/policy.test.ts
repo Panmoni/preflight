@@ -122,16 +122,16 @@ describe("createPolicy", () => {
 
   it("hibernates below a day of fixed costs with a shutdown notice, and wakes above two days", async () => {
     const p = make();
-    balance = 200_000; // below $0.25
+    balance = 400_000; // below a day of fixed costs ($0.50)
     const s = await p.evaluate();
     expect(s.mode).toBe("hibernate");
     expect(p.allows("quick")).toBe(false);
     expect(outbox(db)[0]).toMatchObject({ mode: "hibernate", notice: expect.stringMatching(/^shutdown/) });
 
-    balance = 500_000; // exactly two days: still asleep
+    balance = 1_000_000; // exactly two days: still asleep
     now += MODE_HOLD_MS;
     expect((await p.evaluate()).mode).toBe("hibernate");
-    balance = 500_001;
+    balance = 1_000_001;
     expect((await p.evaluate()).mode).toBe("healthy");
     expect(outbox(db)[1]).toMatchObject({ previousMode: "hibernate", notice: expect.stringMatching(/^resumed/) });
   });

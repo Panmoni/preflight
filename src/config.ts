@@ -54,7 +54,7 @@ export interface Config {
 export interface PolicyConfig {
   /** "demo" is the separate instance whose float is drained on stage; it may never use the main agent's account. */
   instance: "main" | "demo";
-  /** Fixed costs per day (hosting plus HCS); Hibernate is judged against this. */
+  /** DAILY_FIXED_COST_USD, shared with the balance alert; Hibernate is judged against it. */
   fixedCostUsdMicroPerDay: number;
   /** Paid-route requests per minute above which demand pricing switches on. */
   demandRpmThreshold: number;
@@ -186,6 +186,13 @@ function hosting(env: NodeJS.ProcessEnv): HostingConfig | null {
   return { provider, usdMicroPerMonth: usdToMicro("HOSTING_USD_PER_MONTH", monthly), invoiceLine, startDate };
 }
 
+function dailyFixedCost(env: NodeJS.ProcessEnv): number {
+  const micro = usdToMicro("DAILY_FIXED_COST_USD", env.DAILY_FIXED_COST_USD || "0.50");
+  // Zero would mean the agent could never hibernate, however empty its float.
+  if (micro === 0) throw new Error("DAILY_FIXED_COST_USD must be above 0");
+  return micro;
+}
+
 function policy(env: NodeJS.ProcessEnv, payTo: string): PolicyConfig {
   const instance = env.PREFLIGHT_INSTANCE || "main";
   if (instance !== "main" && instance !== "demo") throw new Error(`PREFLIGHT_INSTANCE must be main or demo, got "${instance}"`);
@@ -199,7 +206,7 @@ function policy(env: NodeJS.ProcessEnv, payTo: string): PolicyConfig {
   if (demandRpmThreshold < 2) throw new Error("DEMAND_RPM_THRESHOLD must be at least 2");
   return {
     instance,
-    fixedCostUsdMicroPerDay: usdToMicro("FIXED_COST_USD_PER_DAY", env.FIXED_COST_USD_PER_DAY || "0.25"),
+    fixedCostUsdMicroPerDay: dailyFixedCost(env),
     demandRpmThreshold,
     demandPriceUpPct: int(env, "DEMAND_PRICE_UP_PCT", 50),
   };

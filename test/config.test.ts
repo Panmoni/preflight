@@ -107,9 +107,9 @@ describe("loadConfig", () => {
 });
 
 describe("policy config", () => {
-  it("defaults to the main instance, $0.25 a day fixed, demand pricing +50% over 30 rpm, no topic", () => {
+  it("defaults to the main instance, $0.50 a day fixed, demand pricing +50% over 30 rpm, no topic", () => {
     const c = loadConfig(base);
-    expect(c.policy).toEqual({ instance: "main", fixedCostUsdMicroPerDay: 250_000, demandRpmThreshold: 30, demandPriceUpPct: 50 });
+    expect(c.policy).toEqual({ instance: "main", fixedCostUsdMicroPerDay: 500_000, demandRpmThreshold: 30, demandPriceUpPct: 50 });
     expect(c.hcsTopicId).toBeNull();
   });
 
@@ -124,5 +124,10 @@ describe("policy config", () => {
     expect(() => loadConfig({ ...base, HCS_TOPIC_ID: "topic" })).toThrow(/HCS_TOPIC_ID/);
     expect(loadConfig({ ...base, HCS_TOPIC_ID: "0.0.42" }).hcsTopicId).toBe("0.0.42");
     expect(() => loadConfig({ ...base, DEMAND_RPM_THRESHOLD: "1" })).toThrow(/DEMAND_RPM_THRESHOLD/);
+  });
+
+  it("shares DAILY_FIXED_COST_USD with the balance alert and refuses zero", () => {
+    expect(loadConfig({ ...base, DAILY_FIXED_COST_USD: "1.25" }).policy.fixedCostUsdMicroPerDay).toBe(1_250_000);
+    expect(() => loadConfig({ ...base, DAILY_FIXED_COST_USD: "0" })).toThrow(/above 0/);
   });
 });
