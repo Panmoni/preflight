@@ -140,6 +140,17 @@ describe("transaction check", () => {
     expect((w.requests[0] as Extract<ReasonRequest, { check: "tx" }>).transaction.hbarTransfers).toHaveLength(25);
   });
 
+  it("bounds the model's prompt while the result keeps every finding", async () => {
+    const tx = new AccountAllowanceApproveTransaction();
+    for (let i = 0; i < 30; i++) tx.approveTokenAllowance(`0.0.${5000 + i}`, PAYER, "0.0.3003", 1);
+    const w = writer({ status: "ok", reasons: ["Grants allowances."], usage });
+    const r = result(await check(mirror(reading), [w])({ bytes: bytesOf(tx) }));
+    expect(r.findings).toHaveLength(30);
+    const req = w.requests[0] as Extract<ReasonRequest, { check: "tx" }>;
+    expect(req.findings).toHaveLength(25);
+    expect(req.transaction.allowances).toHaveLength(25);
+  });
+
   it("strips control and format characters from the memo before the model or the result sees it", async () => {
     const w = writer({ status: "ok", reasons: ["ok"], usage });
     const r = result(await check(mirror(reading), [w])({ bytes: transfer(1, "pay\u0007 \u202enow") }));

@@ -84,9 +84,10 @@ function capLists(tx: DecodedTx): DecodedTx & { truncated: boolean } {
     hbarTransfers: tx.hbarTransfers.slice(0, MAX_LISTED),
     tokenTransfers: tx.tokenTransfers.slice(0, MAX_LISTED),
     nftTransfers: tx.nftTransfers.slice(0, MAX_LISTED),
-    allowances: tx.allowances.slice(0, MAX_LISTED),
+    // One NFT approval can name thousands of serials within the 6 KB limit.
+    allowances: tx.allowances.slice(0, MAX_LISTED).map((a) => (a.kind === "nft" && a.serials ? { ...a, serials: a.serials.slice(0, MAX_LISTED) } : a)),
     keyChanges: tx.keyChanges.slice(0, MAX_LISTED),
-    truncated: lists.some((l) => l.length > MAX_LISTED),
+    truncated: lists.some((l) => l.length > MAX_LISTED) || tx.allowances.some((a) => a.kind === "nft" && (a.serials?.length ?? 0) > MAX_LISTED),
   };
 }
 
@@ -127,7 +128,17 @@ export function createTxCheck(deps: TxCheckDeps): TxCheck {
     if (shown.truncated) rules.reasons.push(TRUNCATED_REASON);
     const written = await writeStandardReasons(
       deps.writers,
-      { check: "tx", network: deps.network, transaction: shown, payerHistory: history, verdict: rules.verdict, score: rules.score, findings: rules.findings },
+      // The prompt, and so the spend-cap reserve, stays bounded: the model sees at most MAX_LISTED
+      // findings. Every finding still reaches the result in the rules' own wording.
+      {
+        check: "tx",
+        network: deps.network,
+        transaction: shown,
+        payerHistory: history,
+        verdict: rules.verdict,
+        score: rules.score,
+        findings: rules.findings.slice(0, MAX_LISTED),
+      },
       deps.onUsage,
       deps.onLlmFailure,
     );

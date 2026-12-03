@@ -117,7 +117,7 @@ function allowanceFindings(tx: DecodedTx): Finding[] {
       code: "allowance_nft",
       severity: "medium",
       points: 15,
-      reason: `This transaction lets ${spender} transfer NFT serials ${a.serials.join(", ")} of token ${a.tokenId} from ${owner}.`,
+      reason: `This transaction lets ${spender} transfer NFT serials ${a.serials.slice(0, 10).join(", ")}${a.serials.length > 10 ? ` and ${a.serials.length - 10} more` : ""} of token ${a.tokenId} from ${owner}.`,
     };
   });
 }
