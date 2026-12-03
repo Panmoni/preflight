@@ -140,7 +140,10 @@ function log(level: "info" | "error", fields: Record<string, unknown>): void {
 export interface PaymentStore {
   /** Store the handler's result against a claimed payment. Throws if the payment is not claimed. */
   recordResult(paymentId: string, result: unknown): void;
-  /** Retry the revenue row for every settled payment that has none. Returns how many it wrote. */
+  /**
+   * Retry the revenue row for every settled payment that has none. A row settled on another
+   * transaction goes back to settle_failed for reconcile instead. Returns how many rows it wrote.
+   */
   backfillRevenue(): number;
   /** Settled payments with no revenue row yet. */
   unbookedCount(): number;
@@ -466,13 +469,13 @@ export function registerPaymentHooks(
           // (before settles were checked) goes back to unsure, for reconcile to check on-chain.
           const settleTx = r.settle_tx ?? null;
           if (settleTx === null || txKey(settleTx) !== txKey(id)) {
-            log("error", { event: "ledger_backfill_refused", paymentId: id, transaction: settleTx, reason: "settle_tx_mismatch" });
+            log("error", { event: "ledger_backfill_refused", paymentId: id, transaction: settleTx, reason: "settle_tx_unverified" });
             transition(
               id,
               ["settled"],
               "settle_failed",
               "settle_tx_unverified",
-              {},
+              { settle_error: `settled on transaction ${settleTx}, not the payment's own` },
               { expected: id, facilitatorReported: settleTx },
             );
             continue;
@@ -535,7 +538,11 @@ export function registerPaymentHooks(
             // crypto-transfer payload, so a payment ID in any other form has nothing to look up.
             const txId = id;
             const validStart = validStartOf(txId);
-            if (validStart === null) continue;
+            if (validStart === null) {
+              // Nothing to look up, so this row would sit unsure forever: say so on every sweep.
+              log("error", { event: "payment_reconcile_skipped", paymentId: id, reason: "no_transaction_id" });
+              continue;
+            }
             outcome = await reader.readTransaction(txId);
             const reported = row.settle_tx && row.settle_tx !== txId ? { facilitatorReported: row.settle_tx } : {};
 

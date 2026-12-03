@@ -152,7 +152,8 @@ export function createApp(deps: AppDeps): Express {
 
   const server = new x402ResourceServer(deps.facilitators).register(config.network, scheme);
   const payments = registerPaymentHooks(server, db, createRateLimiter(config.rateLimitPayerPerMin), recordRevenue);
-  // Settled payments whose revenue row failed earlier get another try at each start.
+  // Settled payments whose revenue row failed earlier get another try at each start; one settled
+  // on another transaction's word goes back to reconcile instead.
   payments.backfillRevenue();
   live = true;
 
