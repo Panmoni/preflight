@@ -15,7 +15,7 @@ export interface PreflightOptions {
   network?: HederaNetwork;
   /** Preflight's origin. Defaults to the PREFLIGHT_URL environment variable. */
   baseUrl?: string;
-  /** Refuse any check priced above this, in USD. Default $0.05. */
+  /** Refuse a token, address or agent check priced above this, in USD. Default $0.05. check_tx has its own cap. */
   maxPaymentUsd?: number;
   /** Refuse a Deep transaction check priced above this, in USD. Default $0.20. */
   maxDeepPaymentUsd?: number;

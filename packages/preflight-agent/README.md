@@ -84,7 +84,7 @@ const toolkit = new HederaLangchainToolkit({
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `baseUrl` | `PREFLIGHT_URL` | Preflight's origin. https, or http on localhost |
-| `maxPaymentUsd` | `0.05` | Refuse any check priced above this |
+| `maxPaymentUsd` | `0.05` | Refuse a token, address or agent check priced above this |
 | `maxDeepPaymentUsd` | `0.20` | Refuse a Deep transaction check (`check_tx`) priced above this |
 | `signer` | the client's operator | An x402 `ClientHederaSigner`, for a client with no operator key (for example in `RETURN_BYTES` mode) |
 

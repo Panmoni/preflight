@@ -53,7 +53,7 @@ export interface PreflightClientOptions {
   network: HederaNetwork;
   /** Signs the USDC transfer from the paying account. It must sign for `network`. */
   signer: ClientHederaSigner;
-  /** Refuse any check priced above this, in USD. Default $0.05. */
+  /** Refuse a token, address or agent check priced above this, in USD. Default $0.05. check_tx has its own cap. */
   maxPaymentUsd?: number;
   /** Refuse a Deep transaction check priced above this, in USD. Default $0.20. */
   maxDeepPaymentUsd?: number;
@@ -318,7 +318,7 @@ export function createPreflightClient(options: PreflightClientOptions): Prefligh
       const tail = !payment
         ? " No payment was sent."
         : payment.settled === false
-          ? ` Preflight's receipt says payment ${payment.transaction} did not settle.`
+          ? ` Preflight's receipt says payment ${payment.transaction} did not settle, but the signed transfer can still settle until ${payment.expiresAt}; check it on HashScan after that, before paying again.`
           : payment.settled === true
             ? ` Preflight's receipt says payment ${payment.transaction} settled.`
             : ` Payment ${payment.transaction} was sent and can still settle until ${payment.expiresAt}; check it on HashScan after that, before paying again.`;
@@ -365,7 +365,11 @@ export function createPreflightClient(options: PreflightClientOptions): Prefligh
     }
     if (!isResult(json)) throw fail(res.status, "malformed_result", "Preflight's answer is not a signed check result", json ?? text.slice(0, 2000), payment);
     const wrong = mismatch?.(json);
-    if (wrong) throw fail(res.status, wrong.code, wrong.detail, json, payment);
+    if (wrong) {
+      // Keep the refused verdict out of the error: its reasons are for other bytes or another check.
+      const refused = { checkId: json.checkId, check: json.check, tier: json.tier, bytesSha256: json.transaction?.bytesSha256 ?? null };
+      throw fail(res.status, wrong.code, wrong.detail, refused, payment);
+    }
     return { ...json, payment: payment && { transaction: payment.transaction, settled: payment.settled } };
   }
 

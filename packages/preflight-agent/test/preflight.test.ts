@@ -275,6 +275,7 @@ describe("check_tx", () => {
     const { fetchFn } = fake(deepResponse(() => "00".repeat(32)));
     const out = await tools({ fetch: fetchFn }).check_tx!.execute(kitClient, {}, { transaction: hex });
     expect(out.raw).toMatchObject({ status: "ERROR", error: "hash_mismatch", paymentTx: expect.stringMatching(/^0\.0\.9185802@/) });
+    expect(out.raw.body).toEqual({ checkId: "c1", check: "tx", tier: "deep", bytesSha256: "00".repeat(32) });
     expect(out.humanMessage).toContain("Do not sign");
   });
 
@@ -333,6 +334,18 @@ describe("check_tx", () => {
     expect(out.raw).toMatchObject({ error: "price_above_cap", paymentTx: null });
     expect(out.humanMessage).toContain("maxDeepPaymentUsd ($0.2)");
     expect(requests).toHaveLength(1);
+  });
+
+  it.each([
+    ["check_tx", "200000", true],
+    ["check_tx", "200001", false],
+    ["check_token", "50000", true],
+    ["check_token", "50001", false],
+  ])("%s at %s atomic USDC pays: %s", async (tool, amount, pays) => {
+    const { fetchFn, requests } = fakePreflight([terms({ amount })], deepResponse() as unknown as (req: Request) => Response);
+    const params = tool === "check_tx" ? { transaction: hex } : { tokenId: "0.0.456858" };
+    await tools({ fetch: fetchFn })[tool]!.execute(kitClient, {}, params);
+    expect(requests).toHaveLength(pays ? 2 : 1);
   });
 
   it("keeps the lower cap for the other checks", async () => {
