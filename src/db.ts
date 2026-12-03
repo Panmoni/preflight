@@ -104,8 +104,7 @@ export function openDb(path: string): Db {
     if (hasTables && version !== SCHEMA_VERSION) {
       throw new Error(`Database ${path} has schema version ${version}, this build needs ${SCHEMA_VERSION}`);
     }
-    db.exec(SCHEMA);
-    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    db.exec(`BEGIN IMMEDIATE; ${SCHEMA} PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
     return db;
   } catch (err) {
     db.close();

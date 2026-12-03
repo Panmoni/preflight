@@ -141,7 +141,7 @@ describe("paid token check", () => {
     expect(facilitator.settleCalls).toBe(1);
   });
 
-  it("discards the result when settlement fails, and refuses a replay of that payment", async () => {
+  it("withholds the result when settlement fails, and refuses a replay of that payment", async () => {
     const app = make();
     facilitator.settleFails = true;
     const header = await payFor(app);

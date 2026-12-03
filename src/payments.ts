@@ -20,8 +20,8 @@
 //                  hook aborted. Only the request that owns the claim releases it
 //                  (-> released), so a refused duplicate never touches the original.
 //
-// Core logs and swallows errors thrown from most hooks, so every hook here catches
-// its own errors: after verify fails closed (abort), the others log at error level.
+// Core logs and swallows errors thrown from most hooks, so those hooks catch their
+// own errors: after verify fails closed (abort), the others log at error level.
 // Every transition is one transaction: the status UPDATE plus a payment_events row.
 
 import { createHash } from "node:crypto";
@@ -125,7 +125,7 @@ export function registerPaymentHooks(server: x402ResourceServer, db: Db, payerLi
       db.exec("COMMIT");
       return out;
     } catch (err) {
-      db.exec("ROLLBACK");
+      if (db.isTransaction) db.exec("ROLLBACK");
       throw err;
     }
   }
@@ -222,6 +222,7 @@ export function registerPaymentHooks(server: x402ResourceServer, db: Db, payerLi
     }
   });
 
+  // Not wrapped: core turns a throw here into a failed settle (fail closed) on its own.
   server.onBeforeSettle(async (ctx) => {
     const id = paymentIdOf(ctx.paymentPayload);
     const row = get(id);
@@ -279,11 +280,11 @@ export function registerPaymentHooks(server: x402ResourceServer, db: Db, payerLi
   server.onVerifiedPaymentCanceled(async (ctx) => {
     try {
       if (!owned.has(ctx.paymentPayload)) return;
-      owned.delete(ctx.paymentPayload);
       transition(paymentIdOf(ctx.paymentPayload), ["claimed", "worked"], "released", ctx.reason, {}, {
         error: ctx.error === undefined ? null : String(ctx.error),
         responseStatus: ctx.responseStatus ?? null,
       });
+      owned.delete(ctx.paymentPayload);
     } catch (err) {
       log("error", { event: "payment_release_failed", error: String(err) });
     }

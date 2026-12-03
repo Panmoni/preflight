@@ -90,7 +90,9 @@ export function createApp(deps: AppDeps): Express {
 
 /** Final error handler: JSON only, never a stack trace. Body-parser errors keep their 4xx status. */
 const jsonErrors: ErrorRequestHandler = (err, _req, res, _next) => {
-  const status = typeof err?.status === "number" && err.status >= 400 && err.status < 500 ? err.status : 500;
+  // Only body-parser's own errors (type "entity.*" / "charset.*") keep their 4xx; anything else is a 500.
+  const fromBodyParser = typeof err?.type === "string" && /^(entity|charset|encoding)\./.test(err.type);
+  const status = fromBodyParser && typeof err.status === "number" && err.status >= 400 && err.status < 500 ? err.status : 500;
   if (status === 500) console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "request_failed", error: String(err) }));
   if (res.headersSent) return;
   res.status(status).json({ error: status === 500 ? "internal_error" : "invalid_request" });
