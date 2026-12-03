@@ -10,7 +10,7 @@
 // ENSIP-25 record. --check reads Sepolia through ENS_SEPOLIA_RPC_URL, apart from the
 // service's ENS_RPC_URL, which usually points at mainnet for counterparty lookups.
 
-import { loadConfig } from "../src/config.js";
+import { httpsUrl, loadConfig } from "../src/config.js";
 import { resolveText } from "../src/ens.js";
 import { ensTextRecords } from "../src/identity.js";
 
@@ -38,7 +38,11 @@ if (!process.argv.includes("--check")) {
 }
 
 const rpcUrl = process.env.ENS_SEPOLIA_RPC_URL?.trim() || fail("Set ENS_SEPOLIA_RPC_URL to a Sepolia JSON-RPC URL to check the records.");
-if (!/^https:\/\//.test(rpcUrl)) fail("ENS_SEPOLIA_RPC_URL must use https.");
+try {
+  httpsUrl("ENS_SEPOLIA_RPC_URL", rpcUrl, "a value not shown here (it may hold an API key)");
+} catch (err) {
+  fail(err instanceof Error ? err.message : String(err));
+}
 
 let wrong = 0;
 for (const r of records) {

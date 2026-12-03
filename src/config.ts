@@ -54,7 +54,7 @@ function optional(env: NodeJS.ProcessEnv, key: string): string | null {
 }
 
 /** An absolute https URL (http only for localhost). `shown` is how errors quote the raw value. */
-function httpsUrl(key: string, raw: string, shown: string): URL {
+export function httpsUrl(key: string, raw: string, shown: string): URL {
   let url: URL;
   try {
     url = new URL(raw);
