@@ -1,6 +1,7 @@
 // The real HCS publisher, on the Hiero JS SDK. Keys come from env only:
 // HCS_OPERATOR_KEY pays the fee; HCS_SUBMIT_KEY also signs when the topic has a
-// submit key. Neither is the key that holds the agent's float.
+// submit key. Neither is the key that holds the agent's float, and neither may be the
+// response-signing key: the plan keeps paying, signing and HCS keys distinct.
 
 import { Client, PrivateKey, TopicMessageSubmitTransaction } from "@hiero-ledger/sdk";
 import type { HcsConfig, HederaNetwork } from "./config.js";
@@ -17,10 +18,24 @@ export function parsePrivateKey(name: string, raw: string): PrivateKey {
   }
 }
 
-export function createHieroPublisher(network: HederaNetwork, hcs: HcsConfig, env: NodeJS.ProcessEnv = process.env): HcsPublisher {
+/** Refuses an HCS key whose public half is the response-signing key (raw 32-byte Ed25519 hex). */
+function assertNotSigningKey(name: string, key: PrivateKey, signingPublicKey: string): void {
+  if (Buffer.from(key.publicKey.toBytesRaw()).toString("hex") === signingPublicKey.toLowerCase()) {
+    throw new Error(`${name} is the response-signing key; give HCS its own key`);
+  }
+}
+
+export function createHieroPublisher(
+  network: HederaNetwork,
+  hcs: HcsConfig,
+  signingPublicKey: string,
+  env: NodeJS.ProcessEnv = process.env,
+): HcsPublisher {
   const operatorKey = parsePrivateKey("HCS_OPERATOR_KEY", env.HCS_OPERATOR_KEY ?? "");
   const submitRaw = env.HCS_SUBMIT_KEY?.trim() ?? "";
   const submitKey = submitRaw === "" ? null : parsePrivateKey("HCS_SUBMIT_KEY", submitRaw);
+  assertNotSigningKey("HCS_OPERATOR_KEY", operatorKey, signingPublicKey);
+  if (submitKey) assertNotSigningKey("HCS_SUBMIT_KEY", submitKey, signingPublicKey);
   const client = (network === "hedera:mainnet" ? Client.forMainnet() : Client.forTestnet())
     .setOperator(hcs.operatorId, operatorKey)
     .setRequestTimeout(30_000);

@@ -120,7 +120,7 @@ setInterval(evaluatePolicy, 60_000).unref();
 // Ledger rows and receipt roots go to the public HCS topic through the outbox.
 // With no topic configured yet they queue, and post once one is.
 if (!config.hcs) log("warn", { event: "hcs_disabled", reason: "HCS_TOPIC_ID is not set" });
-const hcsWorker = createHcsWorker(db, config.hcs ? createHieroPublisher(config.network, config.hcs) : null, {
+const hcsWorker = createHcsWorker(db, config.hcs ? createHieroPublisher(config.network, config.hcs, signer.publicKey) : null, {
   notify,
   // Each post spends HBAR, so it debits the hourly spend cap first.
   spendCap,
