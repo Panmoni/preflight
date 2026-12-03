@@ -94,7 +94,10 @@ pnpm start                    # reads .env if present
 
 `POST /v1/check/token` with `{"tokenId":"0.0.429274"}` (or `/v1/check/address` with `{"address":"0.0.x"}`) returns HTTP 402 and x402 payment
 terms. Paid, it returns the check result. Payment settles in USDC on Hedera testnet through
-`x402.org/facilitator`, with Blocky402 testnet as backup.
+`x402.org/facilitator`, with Blocky402 testnet as backup. A second instance runs on Hedera
+mainnet, settling real USDC (`0.0.456858`) through Blocky402 (`api.blocky402.com`), with its
+own account, keys and ledger; the testnet one stays up for free integration
+(`docs/deploy.md`).
 
 Paid flow: verify → claim the payment's transaction ID → run the check → settle → respond. A
 replayed payment gets the cached result and does no new work. Rate limits run per IP before

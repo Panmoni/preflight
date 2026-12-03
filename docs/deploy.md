@@ -1,7 +1,9 @@
 # Deploy
 
-Preflight runs as one container on its own VPS (PAN-542), deployed with Kamal behind
-Cloudflare. `config/deploy.yml` holds the shape; nothing secret is in the repo or the image.
+Preflight runs as two containers on its own VPS (PAN-542), deployed with Kamal behind
+Cloudflare: the testnet service (`config/deploy.yml`) and the mainnet service
+(`config/deploy.mainnet.yml`, see [Mainnet](#mainnet)). Nothing secret is in the repo or the
+image.
 
 ## What the deployer's environment must hold
 
@@ -68,10 +70,52 @@ balance sitting at the line does not flap. Three failed checks in a row post "ch
 and the next good check posts "check recovered". An alert whose send fails is sent again on
 the next check. Each alert sent logs an `alert_sent` line (`kamal app logs`).
 
+## Mainnet
+
+The mainnet service is a Kamal destination: `config/deploy.mainnet.yml` is merged over
+`config/deploy.yml`, and its secrets come from `.kamal/secrets.mainnet`. It runs beside
+testnet on the same box and the same kamal-proxy, as service `preflight-mainnet`, settling
+through Blocky402 (`https://api.blocky402.com`). It has its own database volume
+(`preflight_mainnet_data`), so mainnet books, spend cap and payment claims never mix with
+testnet's; every ledger row carries its network, and the service refuses a database holding
+the other network's rows.
+
+On top of the testnet list, the deployer's environment must hold:
+
+| Variable | What it is |
+|---|---|
+| `PREFLIGHT_MAINNET_HOSTNAME` | Public mainnet hostname, proxied by Cloudflare; the origin certificate must cover it |
+| `PREFLIGHT_MAINNET_ACCOUNT_ID` | The mainnet agent account (its own keys, never the testnet ones) |
+| `MAINNET_SIGNING_PRIVATE_KEY` | Mainnet response-signing key, Ed25519 DER hex; required, mainnet will not boot without it |
+| `MAINNET_SIGNING_PUBLIC_KEY` | Its public half (optional; shown on the agent card) |
+| `MAINNET_BUILDER_ACCOUNT_IDS` | Mainnet accounts the builder pays from, kept out of outside revenue (optional) |
+
+`NTFY_TOPIC`, `NTFY_TOKEN`, the LLM keys and the Cloudflare certificate are shared. Alerts
+name the account, so the two services stay apart on one topic.
+
+Mainnet refuses to boot without `NTFY_TOPIC` or with the balance check off, so the spend cap
+(`SPEND_CAP_USD_PER_HOUR`, inherited) and the balance alert are live before the float lands.
+Launch order:
+
+1. Create the mainnet agent account with its own key, and fund it with a few HBAR for fees.
+2. Associate it with mainnet USDC. The dry run reads the mirror node and sends nothing:
+
+   ```sh
+   HEDERA_NETWORK=hedera:mainnet PREFLIGHT_ACCOUNT_ID=$PREFLIGHT_MAINNET_ACCOUNT_ID pnpm usdc:associate
+   HEDERA_NETWORK=hedera:mainnet PREFLIGHT_ACCOUNT_ID=$PREFLIGHT_MAINNET_ACCOUNT_ID \
+     PREFLIGHT_PRIVATE_KEY=<mainnet account key> pnpm usdc:associate --send
+   ```
+
+3. Deploy: `kamal deploy -d mainnet` (the first time, `kamal setup -d mainnet`), then check
+   `https://$PREFLIGHT_MAINNET_HOSTNAME/health` and `/v1/ledger` (`"network": "hedera:mainnet"`).
+4. Fund the small USDC float. Keep it above `DAILY_FIXED_COST_USD`, or the low-balance alert fires.
+5. The launch is done when one outside payer's mainnet payment shows on HashScan and as a
+   `revenue_external` row in `/v1/ledger`. `pnpm smoke` is testnet only; it never pays on mainnet.
+
 ## Data and backups
 
 The SQLite database sits in the `preflight_data` Docker volume, which lives under
-`/var/lib/docker/volumes/preflight_data/_data` on the host. The daily off-box backup
-(PAN-542) copies that directory. The database runs in WAL mode, so take the copy with
+`/var/lib/docker/volumes/preflight_data/_data` on the host; mainnet's is
+`preflight_mainnet_data`. The daily off-box backup (PAN-542) must copy both directories. The database runs in WAL mode, so take the copy with
 SQLite's online backup (`sqlite3 preflight.sqlite ".backup /path/to/copy.sqlite"`), not a
 raw file copy.
