@@ -94,13 +94,23 @@ describe("transaction check", () => {
     expect(r.reasons).toEqual(["This transaction lets 0.0.3003 spend up to 10 HBAR from 0.0.1001 without asking again.", "It grants an allowance."]);
   });
 
-  it("still checks the transaction when the payer's history cannot be read", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
+  it("fails before any model call when the mirror node fails, so the buyer is not charged", async () => {
     const w = writer({ status: "ok", reasons: ["Sends 1 HBAR."], usage });
-    const r = result(await check(mirror(new Error("mirror down")), [w])({ bytes: transfer(100_000_000) }));
+    await expect(check(mirror(new Error("mirror down")), [w])({ bytes: transfer(100_000_000) })).rejects.toThrow("mirror down");
+    expect(w.requests).toHaveLength(0);
+  });
+
+  it("still checks the transaction at medium confidence when the account body carries no history", async () => {
+    const w = writer({ status: "ok", reasons: ["Sends 1 HBAR."], usage });
+    const r = result(await check(mirror({ ...reading, activity: null, recent: [] }), [w])({ bytes: transfer(100_000_000) }));
     expect(r.confidence).toBe("medium");
     expect(r.reasons).toEqual(["Sends 1 HBAR.", HISTORY_UNREAD_REASON]);
-    expect(r.evidence).toEqual([]);
+  });
+
+  it("counts a deleted payer as not found", async () => {
+    const w = writer({ status: "ok", reasons: ["ok"], usage });
+    const r = result(await check(mirror({ ...reading, account: { ...reading.account, deleted: true } }), [w])({ bytes: transfer(1) }));
+    expect(r.findings).toContainEqual({ code: "payer_not_found", severity: "medium" });
   });
 
   it("serves the rules' reasons, marked unavailable, when the model's answer will not parse", async () => {

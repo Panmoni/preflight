@@ -108,18 +108,17 @@ export function createTxCheck(deps: TxCheckDeps): TxCheck {
     let history: RecentTransaction[] | null = null;
     let payerFound: boolean | null = null;
     let sources: string[] = [];
-    if (tx.payer && PAYER_ID.test(tx.payer)) {
-      try {
-        const reading = await deps.mirror.readAccount(tx.payer);
-        payerFound = reading !== null;
-        if (reading) {
-          history = reading.activity ? reading.recent : null;
-          sources = reading.sources;
-        }
-      } catch (err) {
-        // History is context, not the subject: the transaction itself is still checked.
-        warn({ event: "tx_payer_read_failed", payer: tx.payer, error: String(err) });
+    // A mirror-node failure throws, as in the address check: the route answers 500 before
+    // settlement, so the buyer is never charged for a check that could not read the payer.
+    if (PAYER_ID.test(tx.payer)) {
+      const reading = await deps.mirror.readAccount(tx.payer);
+      payerFound = reading !== null && reading.account.deleted !== true;
+      if (reading) {
+        history = reading.activity ? reading.recent : null;
+        sources = reading.sources;
       }
+    } else {
+      warn({ event: "tx_payer_not_read", payer: tx.payer, reason: "not a shard.realm.num account ID" });
     }
 
     // The rules read every entry; the result and the model see at most MAX_LISTED of each list.

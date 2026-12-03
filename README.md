@@ -210,11 +210,13 @@ the Hedera Agent Kit returns in `RETURN_BYTES` mode. Deep is the only tier, at $
   token, an effectively unlimited amount, every serial of an NFT, or a contract call to
   `approve`, `setApprovalForAll` or `increaseAllowance`. A grant of named NFT serials is noted.
   Token key and treasury changes warn too. A transaction type that is not decoded in detail
-  warns at low confidence. Tokens and NFTs leaving the payer are stated as findings.
+  warns at low confidence, and so does a contract call whose effect is not decoded. A debit from an
+  account other than the fee payer warns, since that account must sign too. Tokens and NFTs
+  leaving the payer are stated as findings.
 - **History.** The payer's HBAR outflow is compared with the largest it sent in its last 25
   transactions: more than 10 times that warns, a first outflow is noted. Token amounts are not
-  compared, and the response says so. If the history cannot be read, the check still runs at
-  medium confidence.
+  compared, and the response says so. If the mirror node fails, the route answers 500 and does not
+  settle; if the account body carries no history, the check runs at medium confidence.
 - **Explanation.** The model's first reason says what the transaction does; every scored finding
   keeps the rules' own wording. The decoded transaction and the payer's recent transactions go to
   the LLM provider, as an address check's do. If the model's answer will not parse, the rules' reasons

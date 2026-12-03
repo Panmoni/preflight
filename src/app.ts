@@ -1,6 +1,7 @@
 // The Express app: per-IP rate limit, the free ledger, policy and receipt routes, input
 // validation, the policy gate, then the x402 paywall in front of the paid check routes.
 
+import { createHash } from "node:crypto";
 import express, { type ErrorRequestHandler, type Express, type RequestHandler } from "express";
 import type { FacilitatorClient } from "@x402/core/server";
 import { decodePaymentSignatureHeader } from "@x402/core/http";
@@ -411,7 +412,7 @@ const jsonErrors: ErrorRequestHandler = (err, req, res, _next) => {
   const fromBodyParser = typeof err?.type === "string" && /^(entity|charset|encoding)\./.test(err.type);
   const status = fromBodyParser && typeof err.status === "number" && err.status >= 400 && err.status < 500 ? err.status : 500;
   if (status === 500) {
-    const body = req.body as { tokenId?: unknown; address?: unknown; agentId?: unknown; uaid?: unknown; tier?: unknown } | undefined;
+    const body = req.body as { tokenId?: unknown; address?: unknown; agentId?: unknown; uaid?: unknown; transaction?: unknown; tier?: unknown } | undefined;
     console.error(
       JSON.stringify({
         at: new Date().toISOString(),
@@ -423,6 +424,8 @@ const jsonErrors: ErrorRequestHandler = (err, req, res, _next) => {
         address: typeof body?.address === "string" ? body.address : null,
         agentId: typeof body?.agentId === "number" ? body.agentId : null,
         uaid: typeof body?.uaid === "string" ? body.uaid.slice(0, 200) : null,
+        // A hash of the submitted transaction text, enough to match a failed tx check to its request.
+        transactionSha256: typeof body?.transaction === "string" ? createHash("sha256").update(body.transaction).digest("hex") : null,
         tier: typeof body?.tier === "string" ? body.tier : null,
         error: String(err),
         stack: err instanceof Error ? err.stack : undefined,
