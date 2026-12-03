@@ -179,7 +179,8 @@ export interface LedgerView {
 /** Most rows returned in one response; totals always cover every row. */
 export const LEDGER_ROW_LIMIT = 5000;
 
-export function readLedger(db: Db, network: HederaNetwork): LedgerView {
+/** Totals over every row, and the row count. */
+export function readTotals(db: Db): { totals: LedgerTotals; rowCount: number } {
   const sums = db
     .prepare("SELECT kind, direction, COUNT(*) AS n, COALESCE(SUM(usd_micro), 0) AS usd FROM ledger WHERE network = ? GROUP BY kind, direction")
     .all(network) as { kind: LedgerKind; direction: Direction; n: number; usd: number }[];
@@ -187,7 +188,20 @@ export function readLedger(db: Db, network: HederaNetwork): LedgerView {
     sums.filter((s) => s.kind === kind && (direction === undefined || s.direction === direction)).reduce((a, s) => a + s.usd, 0);
   const outside = sum("revenue_external");
   const cost = sum("cost");
+  return {
+    totals: {
+      outsideRevenueUsd: formatUsd(outside),
+      builderRevenueUsd: formatUsd(sum("revenue_builder")),
+      costUsd: formatUsd(cost),
+      internalTransfersInUsd: formatUsd(sum("internal_transfer", "in")),
+      internalTransfersOutUsd: formatUsd(sum("internal_transfer", "out")),
+      netUsd: formatUsd(outside - cost),
+    },
+    rowCount: sums.reduce((a, s) => a + s.n, 0),
+  };
+}
 
+export function readLedger(db: Db, network: HederaNetwork): LedgerView {
   const rows = db
     .prepare(
       `SELECT id, created_at, kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose, tx_id, evidence_json
@@ -208,15 +222,7 @@ export function readLedger(db: Db, network: HederaNetwork): LedgerView {
   }[];
 
   return {
-    totals: {
-      outsideRevenueUsd: formatUsd(outside),
-      builderRevenueUsd: formatUsd(sum("revenue_builder")),
-      costUsd: formatUsd(cost),
-      internalTransfersInUsd: formatUsd(sum("internal_transfer", "in")),
-      internalTransfersOutUsd: formatUsd(sum("internal_transfer", "out")),
-      netUsd: formatUsd(outside - cost),
-    },
-    rowCount: sums.reduce((a, s) => a + s.n, 0),
+    ...readTotals(db),
     rows: rows.map((r) => ({
       id: r.id,
       timestamp: r.created_at,
