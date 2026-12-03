@@ -203,22 +203,26 @@ the Hedera Agent Kit returns in `RETURN_BYTES` mode. Deep is the only tier, at $
 (`PRICE_DEEP_USD`). Bytes that do not decode get a 400 before the paywall, so they are never charged.
 
 - **Decode.** The Hiero SDK reads the payer, memo, fee cap, HBAR, token and NFT transfers,
-  allowances, key changes, treasury moves, account deletion and contract calls. Lists stop at 25
-  entries each, and the response says so.
+  allowances, key changes, treasury moves, account deletion and contract calls. The rules read
+  every entry. The response and the model see the first 25 of each list, and the response says
+  when it cut one.
 - **Rules.** An account key change or an account deletion blocks. Allowance grants warn: HBAR,
-  token, an effectively unlimited token amount, every serial of an NFT, or a contract
-  `approve`-style call. Token key and treasury changes warn too. A transaction type that is not
-  decoded in detail warns at low confidence.
+  token, an effectively unlimited amount, every serial of an NFT, or a contract call to
+  `approve`, `setApprovalForAll` or `increaseAllowance`. A grant of named NFT serials is noted.
+  Token key and treasury changes warn too. A transaction type that is not decoded in detail
+  warns at low confidence. Tokens and NFTs leaving the payer are stated as findings.
 - **History.** The payer's HBAR outflow is compared with the largest it sent in its last 25
   transactions: more than 10 times that warns, a first outflow is noted. Token amounts are not
   compared, and the response says so. If the history cannot be read, the check still runs at
   medium confidence.
-- **Explanation.** The model's first reason says what the transaction does; high and critical
-  findings keep the rules' own wording. If the model's answer will not parse, the rules' reasons
+- **Explanation.** The model's first reason says what the transaction does; every scored finding
+  keeps the rules' own wording. The decoded transaction and the payer's recent transactions go to
+  the LLM provider, as an address check's do. If the model's answer will not parse, the rules' reasons
   are served with `llm: "unavailable"`. If every model is down or the spend cap refuses, the
   route answers 503 and does not settle. No Quick tier is offered, since none exists for this check.
-- **Binding.** The signed result carries `transaction.bytesSha256`, the SHA-256 of the exact bytes
-  checked. Compare it with the bytes you are about to sign.
+- **Binding.** The signed result carries `transaction.bytesSha256`, the SHA-256 of the exact
+  unsigned bytes submitted. Hash the bytes you are about to sign and compare, before signing:
+  signatures change the bytes.
 
 ```sh
 pnpm test     # unit and payment-flow tests
