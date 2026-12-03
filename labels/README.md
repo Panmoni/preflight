@@ -23,6 +23,10 @@ v2 keeps every v1 source (the OFAC, UK and issuer counts are unchanged) and adds
   transfers to scan (`0.0.1325168`, `0.0.180409`, `0.0.16952`, `0.0.1873771`,
   `0.0.10148108`).
 
+Self-benchmark (`labels/benchmarks/v2.json`, `pnpm labels:benchmark v2`): the Quick
+address check blocks all 134 tier 1–3 addresses (5 of 5 tier 3, too few to judge) and
+allows all 9 tier 4 accounts. It does not grade tier 5.
+
 ## v1
 
 | | |
