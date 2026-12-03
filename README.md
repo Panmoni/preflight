@@ -153,18 +153,19 @@ identity:
 
 ```sh
 pnpm ens:records           # prints the records to set on ENS_NAME, built from the agent card
-pnpm ens:records --check   # reads each record back on Sepolia and fails on any difference
+pnpm ens:records --check   # reads each record back via ENS_SEPOLIA_RPC_URL; fails on any difference
 ```
 
 The name is registered and its records set in the [ENS app](https://sepolia.app.ens.domains)
 with the owner's own wallet; the script holds no key. With `ENS_NAME` set, the agent card lists
 the name as an `ENS` service and every response carries `X-Agent-ENS`.
 
-ENS is also evidence for the address check. With `ENS_RPC_URL` set, `lookupPrimaryName`
-(`src/ens.ts`) asks the ENS Universal Resolver for the counterparty's primary name, and the
-resolver checks that the name resolves back to the same address. `ensEvidence` turns the answer
-into verdict reasons: a verified name is cited with a link. No name, a failed lookup, or
-a reverse record that claims a name it doesn't own is neutral, never a flag by itself.
+ENS is also evidence, built for the address check, which does not exist yet. `lookupPrimaryName`
+(`src/ens.ts`) asks the ENS Universal Resolver, through `ENS_RPC_URL`, for a counterparty's
+primary name, and the resolver checks that the name resolves back to the same address.
+`ensEvidence` turns the answer into verdict reasons: a verified name is cited with a link. No
+name, a failed lookup, or a reverse record that claims a name it doesn't own is neutral, never a
+flag by itself. No paid check calls it yet; the address check will.
 
 ## License
 

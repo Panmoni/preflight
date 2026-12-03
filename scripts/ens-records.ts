@@ -7,7 +7,8 @@
 // (https://sepolia.app.ens.domains), signed by your own wallet: this script holds no
 // key and sends no transaction. It reads the same env as the service, so the
 // records always match the agent card. Set ERC8004_AGENT_ID first to include the
-// ENSIP-25 record; --check needs ENS_RPC_URL pointing at ENS_NETWORK=sepolia.
+// ENSIP-25 record. --check reads Sepolia through ENS_SEPOLIA_RPC_URL, apart from the
+// service's ENS_RPC_URL, which usually points at mainnet for counterparty lookups.
 
 import { loadConfig } from "../src/config.js";
 import { resolveText } from "../src/ens.js";
@@ -36,14 +37,14 @@ if (!process.argv.includes("--check")) {
   process.exit(0);
 }
 
-const lookup = config.ensLookup ?? fail("Set ENS_RPC_URL (a Sepolia RPC) and ENS_NETWORK=sepolia to check the records.");
-if (lookup.network !== "sepolia") fail(`ENS_NETWORK is ${lookup.network}; Preflight's name lives on Sepolia.`);
+const rpcUrl = process.env.ENS_SEPOLIA_RPC_URL?.trim() || fail("Set ENS_SEPOLIA_RPC_URL to a Sepolia JSON-RPC URL to check the records.");
+if (!/^https:\/\//.test(rpcUrl)) fail("ENS_SEPOLIA_RPC_URL must use https.");
 
 let wrong = 0;
 for (const r of records) {
   let live: string | null;
   try {
-    live = await resolveText(lookup.rpcUrl, name, r.key);
+    live = await resolveText(rpcUrl, name, r.key);
   } catch (err) {
     fail(`Could not read ${r.key}: ${err instanceof Error ? err.message : String(err)}`);
   }

@@ -1,7 +1,8 @@
 # ENS prize: integration notes and feedback (draft)
 
-Draft text for the ETHGlobal submission form's ENS fields. Edit before pasting, and check
-that the address check calls `ensEvidence` before claiming part 2 as shipped.
+Draft text for the ETHGlobal submission form's ENS fields. Edit before pasting. Part 2
+describes the address check once it calls `ensEvidence`; until then, no paid check cites ENS,
+so describe part 2 as built and tested, not live.
 
 ## How Preflight uses ENS
 
@@ -30,10 +31,10 @@ address and then forward-resolves the name, so only a name that resolves both wa
 
 - A verified name is cited in the verdict with a link to the ENS app.
 - No name is neutral. Most addresses have none, so it is never a flag by itself.
-- A reverse record that claims a name it doesn't own is reported as an ignored claim. Anyone
-  can claim `vitalik.eth` that way.
-- Names are untrusted text: control and bidi characters are stripped before a name reaches a
-  verdict or a prompt.
+- A reverse record that claims a name it doesn't own is reported as an ignored claim, and the
+  claimed text is dropped. Anyone can claim `vitalik.eth` that way.
+- Names are untrusted text. A verified name is cited exactly as it resolved, or not at all: a
+  name with whitespace, control or bidi characters never reaches a verdict or a prompt.
 
 The lookup is about 250 lines of TypeScript with no EVM library: the calls are ABI-encoded by
 hand, tested against vectors from viem, and checked live on mainnet.
