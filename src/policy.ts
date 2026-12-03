@@ -1,0 +1,282 @@
+// The adaptive policy (R11): runway modes plus demand pricing.
+//
+// Each evaluation reads the balance and the trailing 24 hours of the ledger, moves
+// the mode per runway.ts (at most once per 15 minutes), and switches demand pricing
+// on or off from the paid-route request rate. Any change to the mode or to a price
+// is written as one policy_events row and one HCS outbox message, in one
+// transaction, so the public topic shows every economic decision the agent makes.
+
+import type { Config } from "./config.js";
+import type { Db } from "./db.js";
+import { formatUsd } from "./ledger.js";
+import { nextMode, runwayDays, type Mode } from "./runway.js";
+
+export type Tier = "quick" | "standard" | "deep";
+
+export interface PricedRoute {
+  tier: Tier;
+  baseUsdMicro: number;
+}
+
+/** A mode holds this long before it may change again. */
+export const MODE_HOLD_MS = 15 * 60_000;
+/** Demand pricing stays on at least this long once it switches on. */
+export const SURGE_MIN_MS = 5 * 60_000;
+/** Lean raises Standard and Deep prices by this much, in percent. */
+export const LEAN_UPLIFT_PCT = 25;
+const DAY_MS = 86_400_000;
+
+export interface PolicyState {
+  instance: Config["policy"]["instance"];
+  /** Healthy until the first evaluation that could read a balance. */
+  mode: Mode;
+  modeSince: string | null;
+  demandPricing: boolean;
+  requestsPerMinute: number;
+  /** Current price per route, in USD. */
+  prices: Record<string, string>;
+  balanceUsd: string | null;
+  netBurn24hUsd: string | null;
+  runwayDays: number | "unlimited" | null;
+  evaluatedAt: string | null;
+}
+
+export interface Policy {
+  /** Count one request to a paid route, for demand pricing. */
+  recordRequest(): void;
+  /** Read the balance and books, apply any mode or price change, and return the new state. */
+  evaluate(): Promise<PolicyState>;
+  state(): PolicyState;
+  /** The route's current price as x402 money, e.g. "$0.001250". */
+  price(route: string): string;
+  /** Whether the current mode accepts new work on this tier. */
+  allows(tier: Tier): boolean;
+}
+
+export interface PolicyDeps {
+  db: Db;
+  config: Config;
+  routes: Record<string, PricedRoute>;
+  /** The agent's spendable balance in micro-USD. */
+  fetchBalanceUsdMicro: () => Promise<number>;
+  now?: () => number;
+}
+
+/** Outside revenue counts against burn; builder revenue and internal transfers do not. */
+export function netBurnUsdMicro(db: Db, sinceIso: string): number {
+  const row = db
+    .prepare(
+      `SELECT COALESCE(SUM(CASE kind WHEN 'cost' THEN usd_micro WHEN 'revenue_external' THEN -usd_micro ELSE 0 END), 0) AS burn
+       FROM ledger WHERE created_at > ?`,
+    )
+    .get(sinceIso) as { burn: number };
+  return row.burn;
+}
+
+/** Base price with the Lean uplift (Standard and Deep only) and any demand uplift, rounded up to a micro-USD. */
+export function priceUsdMicro(route: PricedRoute, mode: Mode, demand: boolean, demandUpPct: number): number {
+  const lean = mode === "lean" && route.tier !== "quick" ? LEAN_UPLIFT_PCT : 0;
+  const surge = demand ? demandUpPct : 0;
+  return Math.ceil((route.baseUsdMicro * (100 + lean) * (100 + surge)) / 10_000);
+}
+
+export function modeAllows(mode: Mode, tier: Tier): boolean {
+  if (mode === "hibernate") return false;
+  if (mode === "survival") return tier === "quick";
+  return true;
+}
+
+/** Per-second buckets over the last minute. */
+function createRequestCounter(now: () => number) {
+  const counts = new Array<number>(60).fill(0);
+  const seconds = new Array<number>(60).fill(-1);
+  return {
+    hit() {
+      const s = Math.floor(now() / 1000);
+      const i = s % 60;
+      if (seconds[i] !== s) {
+        seconds[i] = s;
+        counts[i] = 0;
+      }
+      counts[i]! += 1;
+    },
+    perMinute() {
+      const s = Math.floor(now() / 1000);
+      let total = 0;
+      for (let i = 0; i < 60; i++) if (seconds[i]! > s - 60) total += counts[i]!;
+      return total;
+    },
+  };
+}
+
+interface EventRow {
+  at: string;
+  mode: Mode;
+  mode_since: string;
+  demand_pricing: number;
+  prices_json: string;
+}
+
+function log(level: "info" | "error", fields: Record<string, unknown>): void {
+  const line = JSON.stringify({ at: new Date().toISOString(), level, ...fields });
+  if (level === "error") console.error(line);
+  else console.log(line);
+}
+
+export function createPolicy(deps: PolicyDeps): Policy {
+  const { db, config, routes } = deps;
+  const now = deps.now ?? Date.now;
+  const { instance, fixedCostUsdMicroPerDay, demandRpmThreshold, demandPriceUpPct } = config.policy;
+  const counter = createRequestCounter(now);
+
+  const last = db
+    .prepare("SELECT at, mode, mode_since, demand_pricing, prices_json FROM policy_events ORDER BY id DESC LIMIT 1")
+    .get() as EventRow | undefined;
+  // A restart keeps the mode, its hold, and any demand pricing already published.
+  let mode: Mode | null = last?.mode ?? null;
+  let modeSince: string | null = last?.mode_since ?? null;
+  let demand = last?.demand_pricing === 1;
+  let demandSince = last?.at ?? null;
+  let published: Record<string, string> = last ? (JSON.parse(last.prices_json) as Record<string, string>) : {};
+  let reading: Pick<PolicyState, "balanceUsd" | "netBurn24hUsd" | "runwayDays" | "evaluatedAt"> = {
+    balanceUsd: null,
+    netBurn24hUsd: null,
+    runwayDays: null,
+    evaluatedAt: null,
+  };
+  let inFlight: Promise<PolicyState> | null = null;
+
+  const effectiveMode = (): Mode => mode ?? "healthy";
+  const pricesFor = (m: Mode, d: boolean): Record<string, string> =>
+    Object.fromEntries(Object.entries(routes).map(([r, p]) => [r, formatUsd(priceUsdMicro(p, m, d, demandPriceUpPct))]));
+
+  const insertEvent = db.prepare(
+    `INSERT INTO policy_events (at, mode, previous_mode, mode_since, demand_pricing, prices_json, reason, detail_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  // The topic is empty until HCS_TOPIC_ID is set; the outbox worker posts the row once it is.
+  const insertOutbox = db.prepare("INSERT INTO hcs_outbox (topic_id, message_json) VALUES (?, ?)");
+
+  function state(): PolicyState {
+    return {
+      instance,
+      mode: effectiveMode(),
+      modeSince,
+      demandPricing: demand,
+      requestsPerMinute: counter.perMinute(),
+      prices: pricesFor(effectiveMode(), demand),
+      ...reading,
+    };
+  }
+
+  async function run(): Promise<PolicyState> {
+    let balance: number | null = null;
+    try {
+      balance = await deps.fetchBalanceUsdMicro();
+      if (!Number.isSafeInteger(balance)) throw new Error(`balance is not an integer micro-USD amount: ${balance}`);
+    } catch (err) {
+      // Without a balance the mode stays put; demand pricing still follows traffic.
+      balance = null;
+      log("error", { event: "policy_balance_failed", error: String(err) });
+    }
+    const t = now();
+    const at = new Date(t).toISOString();
+    const burn = netBurnUsdMicro(db, new Date(t - DAY_MS).toISOString());
+    const reasons: string[] = [];
+
+    // Work out the next state in locals; it becomes current only once it is on the books.
+    let nextModeValue = mode;
+    let nextModeSince = modeSince;
+    let runway: number | null = null;
+    if (balance !== null) {
+      runway = runwayDays(balance, burn);
+      const want = nextMode(mode, balance, runway, fixedCostUsdMicroPerDay);
+      const held = modeSince !== null && t - Date.parse(modeSince) < MODE_HOLD_MS;
+      if (want !== mode && !held) {
+        reasons.push(`mode ${mode ?? "start"} -> ${want}`);
+        nextModeValue = want;
+        nextModeSince = at;
+      }
+    }
+
+    const rpm = counter.perMinute();
+    let nextDemand = demand;
+    let nextDemandSince = demandSince;
+    if (!demand && rpm > demandRpmThreshold) {
+      nextDemand = true;
+      nextDemandSince = at;
+      reasons.push(`demand pricing on at ${rpm} requests/min`);
+    } else if (demand && rpm <= demandRpmThreshold / 2 && (demandSince === null || t - Date.parse(demandSince) >= SURGE_MIN_MS)) {
+      nextDemand = false;
+      nextDemandSince = at;
+      reasons.push(`demand pricing off at ${rpm} requests/min`);
+    }
+
+    const nextReading = {
+      balanceUsd: balance === null ? null : formatUsd(balance),
+      netBurn24hUsd: formatUsd(burn),
+      runwayDays: runway === null ? null : runway === Infinity ? ("unlimited" as const) : Math.round(runway * 100) / 100,
+      evaluatedAt: at,
+    };
+
+    const shownMode = nextModeValue ?? "healthy";
+    const prices = pricesFor(shownMode, nextDemand);
+    const modeChanged = nextModeValue !== mode;
+    const priceChanged = JSON.stringify(prices) !== JSON.stringify(published);
+    if (modeChanged || priceChanged) {
+      if (priceChanged) reasons.push("prices changed");
+      const reason = reasons.join("; ");
+      const message = {
+        type: "preflight.policy",
+        version: 1,
+        instance,
+        network: config.network,
+        at,
+        mode: shownMode,
+        previousMode: mode,
+        demandPricing: nextDemand,
+        prices,
+        ...nextReading,
+        requestsPerMinute: rpm,
+        reason,
+        ...(shownMode === "hibernate" && mode !== "hibernate" ? { notice: "shutdown: refusing new work until the balance recovers" } : {}),
+        ...(mode === "hibernate" && shownMode !== "hibernate" ? { notice: "resumed: accepting work again" } : {}),
+      };
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        insertEvent.run(at, shownMode, mode, nextModeSince ?? at, nextDemand ? 1 : 0, JSON.stringify(prices), reason, JSON.stringify(message));
+        insertOutbox.run(config.hcsTopicId ?? "", JSON.stringify(message));
+        db.exec("COMMIT");
+      } catch (err) {
+        if (db.isTransaction) db.exec("ROLLBACK");
+        throw err;
+      }
+      published = prices;
+      log("info", { event: "policy_changed", mode: shownMode, previousMode: mode, demandPricing: nextDemand, prices, reason });
+    }
+    mode = nextModeValue;
+    modeSince = nextModeSince;
+    demand = nextDemand;
+    demandSince = nextDemandSince;
+    reading = nextReading;
+    return state();
+  }
+
+  return {
+    recordRequest: () => counter.hit(),
+    evaluate() {
+      // One evaluation at a time: a slow balance read must not let two interleave.
+      inFlight ??= run().finally(() => {
+        inFlight = null;
+      });
+      return inFlight;
+    },
+    state,
+    price(route) {
+      const p = routes[route];
+      if (!p) throw new Error(`policy: no price for route ${route}`);
+      return `$${formatUsd(priceUsdMicro(p, effectiveMode(), demand, demandPriceUpPct))}`;
+    },
+    allows: (tier) => modeAllows(effectiveMode(), tier),
+  };
+}

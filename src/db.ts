@@ -82,6 +82,22 @@ CREATE TABLE IF NOT EXISTS spend_cap (
   spent_usd_micro  INTEGER NOT NULL DEFAULT 0 CHECK (spent_usd_micro >= 0 AND spent_usd_micro <= cap_usd_micro)
 );
 
+-- Append-only history of the adaptive policy: one row per mode or price change, written in
+-- the same transaction as its HCS outbox message. The latest row is the current state.
+CREATE TABLE IF NOT EXISTS policy_events (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  at              TEXT    NOT NULL,
+  mode            TEXT    NOT NULL CHECK (mode IN ('healthy', 'lean', 'survival', 'hibernate')),
+  previous_mode   TEXT    CHECK (previous_mode IN ('healthy', 'lean', 'survival', 'hibernate')),
+  -- When the current mode began; the 15-minute hold counts from here, across restarts.
+  mode_since      TEXT    NOT NULL,
+  demand_pricing  INTEGER NOT NULL CHECK (demand_pricing IN (0, 1)),
+  prices_json     TEXT    NOT NULL,
+  reason          TEXT    NOT NULL,
+  -- The full message sent to HCS.
+  detail_json     TEXT    NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS verdict_cache (
   cache_key          TEXT PRIMARY KEY,
   check_type         TEXT NOT NULL,
@@ -96,7 +112,7 @@ CREATE TABLE IF NOT EXISTS verdict_cache (
 export type Db = DatabaseSync;
 
 /** Bump on any schema change. There are no migrations yet, so a mismatch refuses to boot. */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export function openDb(path: string): Db {
   if (path === "") throw new Error("Database path is empty; give a file path or :memory:");

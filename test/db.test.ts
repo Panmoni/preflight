@@ -11,7 +11,7 @@ describe("openDb", () => {
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
       .all()
       .map((r) => r.name);
-    expect(names).toEqual(["consumed_payments", "hcs_outbox", "ledger", "payment_events", "spend_cap", "verdict_cache"]);
+    expect(names).toEqual(["consumed_payments", "hcs_outbox", "ledger", "payment_events", "policy_events", "spend_cap", "verdict_cache"]);
   });
 
   it("reopens an existing database without error", () => {
