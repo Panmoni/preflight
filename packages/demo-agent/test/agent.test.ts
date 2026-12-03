@@ -52,8 +52,23 @@ describe("runTrades", () => {
 
   it("buys no address check once the token is blocked", async () => {
     const preflight = fakePreflight({ token: { "0.0.3": "block" } });
-    await runTrades([buy("0.0.3", "0.0.666")], { preflight, execute: async () => "filled" });
+    const execute = vi.fn(async () => "filled");
+    const outcomes = await runTrades([buy("0.0.3", "0.0.666")], { preflight, execute });
     expect(preflight.checkAddress).not.toHaveBeenCalled();
+    expect(outcomes[0]).toMatchObject({ action: "refused" });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when the counterparty check returns no verdict, keeping the paid token check", async () => {
+    const preflight = fakePreflight({});
+    preflight.checkAddress.mockRejectedValueOnce(Object.assign(new Error("Preflight timed out"), { paymentTx: "0.0.7001@1764786300.8" }));
+    const execute = vi.fn(async () => "filled");
+    const outcomes = await runTrades([buy("0.0.1", "0.0.666")], { preflight, execute });
+
+    const only = outcomes[0]!;
+    expect(only.action === "refused" && only.reason).toContain("no verdict, so no trade: Preflight timed out (payment 0.0.7001@1764786300.8 sent");
+    expect(only.checks.map((c) => c.check)).toEqual(["token"]);
+    expect(execute).not.toHaveBeenCalled();
   });
 
   it("fails closed when a check returns no verdict, names the sent payment, and goes on", async () => {

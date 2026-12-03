@@ -48,7 +48,11 @@ describe("parseTrades", () => {
     expect(() => parseTrades([])).toThrow(/non-empty/);
     expect(() => parseTrades({})).toThrow(/non-empty/);
     expect(() => parseTrades([{ tokenId: "USDC", amountUsd: 1 }])).toThrow(/trade 1: tokenId/);
+    expect(() => parseTrades([null])).toThrow(/trade 1 is not an object/);
     expect(() => parseTrades([{ tokenId: "0.0.1", amountUsd: 0 }])).toThrow(/amountUsd/);
+    expect(() => parseTrades([{ tokenId: "0.0.1", amountUsd: Number.NaN }])).toThrow(/amountUsd/);
+    expect(() => parseTrades([{ tokenId: "0.0.1", amountUsd: Number.POSITIVE_INFINITY }])).toThrow(/amountUsd/);
+    expect(() => parseTrades([{ tokenId: "0.0.1", amountUsd: 1, note: 5 }])).toThrow(/note must be text/);
     expect(() => parseTrades([{ tokenId: "0.0.1", amountUsd: 1 }, { tokenId: "0.0.2", amountUsd: 1, counterparty: "" }])).toThrow(/trade 2: counterparty/);
   });
 });
