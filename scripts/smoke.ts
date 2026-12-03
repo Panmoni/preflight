@@ -7,9 +7,16 @@
 // Exits 0 and prints the HashScan link once the payment settles; exits 1 otherwise.
 
 import { x402Client, x402HTTPClient } from "@x402/core/client";
-import { createClientHederaSigner, type PrivateKey } from "@x402/hedera";
+import {
+  createClientHederaSigner,
+  type ExactHederaPayloadV2,
+  extractTransactionFromPayload,
+  inspectHederaTransaction,
+  type PrivateKey,
+} from "@x402/hedera";
 import { ExactHederaScheme } from "@x402/hedera/exact/client";
 import { parsePrivateKey } from "../src/hederaKey.js";
+import { txKey } from "../src/mirrorNode.js";
 
 const baseUrl = process.env.SMOKE_BASE_URL ?? "http://localhost:8402";
 const payer = process.env.SMOKE_PAYER_ACCOUNT_ID;
@@ -48,10 +55,17 @@ const required = http.getPaymentRequiredResponse((h) => unpaid.headers.get(h), a
 console.log("402 terms:", JSON.stringify(required.accepts[0]));
 
 const paymentPayload = await http.createPaymentPayload(required);
+// The payment's own transaction, read from the signed payload: the one the facilitator must settle.
+const ownTx = inspectHederaTransaction(extractTransactionFromPayload(paymentPayload.payload as unknown as ExactHederaPayloadV2)).transactionId;
+console.log(`Own transaction: ${ownTx}`);
 const paid = await post(http.encodePaymentSignatureHeader(paymentPayload));
 const text = await paid.text();
 if (paid.status !== 200) {
   console.error(`Paid call failed with ${paid.status}: ${text}`);
+  // A settle that named another transaction fails closed with a 402; the facilitator's
+  // raw answer is what PAN-582 pins as a txKey fixture.
+  const header = paid.headers.get("PAYMENT-RESPONSE");
+  if (header) console.error(`Settle response: ${Buffer.from(header, "base64").toString("utf8")}`);
   process.exit(1);
 }
 let result: { checkId?: unknown; verdict?: unknown };
@@ -71,8 +85,9 @@ if (!settle.success || !settle.transaction) {
   console.error(`Paid call returned 200 but the settle response is not a success: ${JSON.stringify(settle)}`);
   process.exit(1);
 }
-// HashScan takes the mirror-node form of a transaction ID: 0.0.x-seconds-nanos.
-const txPath = settle.transaction.replace("@", "-").replace(/\.(\d+)$/, "-$1");
 console.log("Result:", JSON.stringify(result));
+// Printed verbatim: the facilitator's own form of the ID, pinned as a txKey fixture (PAN-582).
 console.log(`Settled: ${settle.transaction}`);
-console.log(`HashScan: https://hashscan.io/testnet/transaction/${txPath}`);
+console.log(`Settle names own transaction: ${txKey(settle.transaction) === txKey(ownTx) ? "yes" : "NO"}`);
+// HashScan takes the mirror-node form of a transaction ID: 0.0.x-seconds-nanos.
+console.log(`HashScan: https://hashscan.io/testnet/transaction/${txKey(settle.transaction)}`);
