@@ -62,18 +62,58 @@ CREATE TABLE IF NOT EXISTS payment_events (
 );
 CREATE INDEX IF NOT EXISTS payment_events_payment ON payment_events (payment_id);
 
--- Messages waiting to go to HCS. A worker posts them and records the sequence number.
+-- Messages waiting to go to the public HCS topic, posted strictly in id order. attempts
+-- counts failed posts of a row; the topic and sequence number are set when it posts.
 CREATE TABLE IF NOT EXISTS hcs_outbox (
   id               INTEGER PRIMARY KEY AUTOINCREMENT,
-  topic_id         TEXT    NOT NULL,
+  kind             TEXT    NOT NULL CHECK (kind IN ('ledger_row', 'receipt_root', 'gap_notice')),
   message_json     TEXT    NOT NULL,
   created_at       TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-  attempts         INTEGER NOT NULL DEFAULT 0,
+  hcs_posted       INTEGER NOT NULL DEFAULT 0 CHECK (hcs_posted IN (0, 1)),
+  attempts         INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  first_failed_at  TEXT,
+  last_attempt_at  TEXT,
   last_error       TEXT,
-  sent_at          TEXT,
-  sequence_number  INTEGER
+  posted_at        TEXT,
+  topic_id         TEXT,
+  sequence_number  INTEGER,
+  transaction_id   TEXT,
+  CHECK (hcs_posted = 0 OR (topic_id IS NOT NULL AND sequence_number IS NOT NULL AND posted_at IS NOT NULL))
 );
-CREATE INDEX IF NOT EXISTS hcs_outbox_unsent ON hcs_outbox (id) WHERE sent_at IS NULL;
+CREATE INDEX IF NOT EXISTS hcs_outbox_unposted ON hcs_outbox (id) WHERE hcs_posted = 0;
+
+-- Every ledger row goes to the public topic. A trigger queues it in the same
+-- transaction as the insert, so no write path can book a row and skip the topic.
+CREATE TRIGGER IF NOT EXISTS ledger_to_hcs AFTER INSERT ON ledger BEGIN
+  INSERT INTO hcs_outbox (kind, message_json) VALUES ('ledger_row', json_object(
+    'type', 'preflight.ledger', 'v', 1, 'id', NEW.id, 'at', NEW.created_at, 'kind', NEW.kind,
+    'direction', NEW.direction, 'counterparty', NEW.counterparty, 'amount', NEW.amount_atomic,
+    'asset', NEW.asset, 'usdMicro', NEW.usd_micro, 'purpose', NEW.purpose, 'txId', NEW.tx_id,
+    'evidence', json(NEW.evidence_json)));
+END;
+
+-- One Merkle batch of check receipts. Its root goes out as one outbox message.
+CREATE TABLE IF NOT EXISTS receipt_batches (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  root        TEXT    NOT NULL,
+  leaf_count  INTEGER NOT NULL CHECK (leaf_count > 0),
+  outbox_id   INTEGER NOT NULL UNIQUE REFERENCES hcs_outbox (id),
+  created_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+-- One row per check result served. It joins a batch only once its payment settles,
+-- so an unpaid result is never published.
+CREATE TABLE IF NOT EXISTS receipts (
+  check_id    TEXT    PRIMARY KEY,
+  payment_id  TEXT    NOT NULL,
+  check_hash  TEXT    NOT NULL CHECK (length(check_hash) = 64),
+  created_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  batch_id    INTEGER REFERENCES receipt_batches (id),
+  leaf_index  INTEGER,
+  CHECK ((batch_id IS NULL) = (leaf_index IS NULL)),
+  UNIQUE (batch_id, leaf_index)
+);
+CREATE INDEX IF NOT EXISTS receipts_unbatched ON receipts (created_at) WHERE batch_id IS NULL;
 
 -- Hourly spend cap. The CHECK makes an over-cap debit fail inside its transaction.
 CREATE TABLE IF NOT EXISTS spend_cap (

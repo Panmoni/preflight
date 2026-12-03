@@ -11,7 +11,55 @@ describe("openDb", () => {
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
       .all()
       .map((r) => r.name);
-    expect(names).toEqual(["consumed_payments", "hcs_outbox", "ledger", "payment_events", "policy_events", "spend_cap", "verdict_cache"]);
+    expect(names).toEqual([
+      "consumed_payments",
+      "hcs_outbox",
+      "ledger",
+      "payment_events",
+      "policy_events",
+      "receipt_batches",
+      "receipts",
+      "spend_cap",
+      "verdict_cache",
+    ]);
+  });
+
+  it("queues every ledger row for HCS in the same transaction as the insert", () => {
+    const db = openDb(":memory:");
+    db.prepare(
+      `INSERT INTO ledger (created_at, kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose, tx_id, evidence_json, dedupe_key)
+       VALUES ('2026-12-03T18:00:00.000Z', 'revenue_external', 'in', '0.0.8001', '1000', '0.0.429274', 1000, 'x402 payment', '0.0.8001@1.5', '{"paymentId":"p1"}', 'k1')`,
+    ).run();
+    const row = db.prepare("SELECT kind, message_json, hcs_posted, attempts FROM hcs_outbox").get() as Record<string, unknown>;
+    expect(row).toMatchObject({ kind: "ledger_row", hcs_posted: 0, attempts: 0 });
+    expect(JSON.parse(row.message_json as string)).toEqual({
+      type: "preflight.ledger",
+      v: 1,
+      id: 1,
+      at: "2026-12-03T18:00:00.000Z",
+      kind: "revenue_external",
+      direction: "in",
+      counterparty: "0.0.8001",
+      amount: "1000",
+      asset: "0.0.429274",
+      usdMicro: 1000,
+      purpose: "x402 payment",
+      txId: "0.0.8001@1.5",
+      evidence: { paymentId: "p1" },
+    });
+    // A row the dedupe key turns away queues nothing.
+    db.prepare(
+      `INSERT INTO ledger (kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose, dedupe_key)
+       VALUES ('cost', 'out', 'x', '1', 'USD', 1, 'p', 'k1') ON CONFLICT (dedupe_key) DO NOTHING`,
+    ).run();
+    expect(db.prepare("SELECT COUNT(*) AS n FROM hcs_outbox").get()).toEqual({ n: 1 });
+  });
+
+  it("refuses an outbox row marked posted without its topic and sequence number", () => {
+    const db = openDb(":memory:");
+    expect(() => db.prepare("INSERT INTO hcs_outbox (kind, message_json, hcs_posted) VALUES ('gap_notice', '{}', 1)").run()).toThrow(
+      /CHECK constraint/,
+    );
   });
 
   it("reopens an existing database without error", () => {

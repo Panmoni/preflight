@@ -219,8 +219,8 @@ purpose and evidence.
   `MAX_PURCHASE_USD` caps one purchase. `pnpm buy` makes one by hand. Sellers and their
   fallback order: [docs/sellers.md](docs/sellers.md).
 
-Schema version 3 added `policy_events`. A local database from an earlier build refuses to
-open: delete `./data/preflight.sqlite` and restart.
+Schema version 3 added the HCS outbox and receipt batches. A local database from an earlier
+build refuses to open: delete `./data/preflight.sqlite` and restart.
 
 ## The adaptive policy
 
