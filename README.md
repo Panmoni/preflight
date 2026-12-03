@@ -227,7 +227,8 @@ audit the books and prove a verdict was published.
 - **Ledger rows:** a database trigger queues every new ledger row for the topic in the same
   transaction as the insert, as a `preflight.ledger` message.
 - **Receipts:** each paid response carries `receipt.checkHash`: the SHA-256 of the result as
-  canonical JSON (keys sorted at every level, no whitespace), without the `receipt` field.
+  canonical JSON (keys sorted at every level, no whitespace), without its `receipt` and
+  `signature` fields. The receipt sits inside the signed payload.
   Once the payment settles, the hash waits for a batch. A batch seals at 50 receipts or when
   the oldest has waited 10 minutes; nothing posts while nothing waits. The batch's Merkle
   root goes out as one `preflight.receipts` message (leaf = `sha256(0x00 ‖ checkHash)`, node =
