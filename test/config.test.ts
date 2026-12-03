@@ -35,6 +35,8 @@ describe("ledger and spend-cap config", () => {
   it("needs a price for a changed model, so the default price never bills another model", () => {
     expect(() => loadConfig({ ...base, DEEPINFRA_MODEL: "other/model" })).toThrow(/DEEPINFRA_PRICE_USD_PER_MTOK/);
     expect(() => loadConfig({ ...base, ANTHROPIC_MODEL: "claude-opus-5-5" })).toThrow(/ANTHROPIC_PRICE_USD_PER_MTOK/);
+    // Naming the default model keeps the default price.
+    expect(loadConfig({ ...base, DEEPINFRA_MODEL: "deepseek-ai/DeepSeek-V4.1-Flash" }).deepinfraPrice).toEqual({ inputPerMillionUsd: 0.2, outputPerMillionUsd: 0.6 });
     const c = loadConfig({ ...base, ANTHROPIC_MODEL: "claude-opus-5-5", ANTHROPIC_PRICE_USD_PER_MTOK: "5,25" });
     expect(c).toMatchObject({ anthropicModel: "claude-opus-5-5", anthropicPrice: { inputPerMillionUsd: 5, outputPerMillionUsd: 25 } });
   });

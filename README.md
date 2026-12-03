@@ -112,7 +112,10 @@ purpose and evidence.
   the cap before the call, then books the billed tokens as a cost row with the provider,
   request ID and token counts. A cap refusal answers 503 offering Quick and does not settle.
   A debit is never refunded. A cost row that cannot be written is logged (`cost_row_failed`)
-  for manual repair; cost rows have no automatic backfill.
+  for manual repair; cost rows have no automatic backfill. A call whose token counts are
+  missing is booked at its reserve with `estimated: true`. Other repair events:
+  `spend_unbooked` (debited, nothing booked), `cost_row_duplicate`, and
+  `spend_over_reserve_uncapped` (billed more than the reserve and the cap could not take it).
 - **Data purchases (R4):** the agent buys x402 data from Hedera-settled sellers with its own
   account, only data a check is built to read, and books each one as a `cost` row linked to
   HashScan.

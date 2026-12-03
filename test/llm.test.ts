@@ -264,6 +264,7 @@ describe("capWriter", () => {
   it("books the reserve as an estimate when the reported token counts are zero or unusable", async () => {
     for (const counts of [
       { inputTokens: 0, outputTokens: 0 },
+      { inputTokens: 0, outputTokens: 20 },
       { inputTokens: -5, outputTokens: 20 },
       { inputTokens: Number.NaN, outputTokens: 20 },
     ]) {

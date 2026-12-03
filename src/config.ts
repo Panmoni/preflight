@@ -162,9 +162,10 @@ export interface HostingConfig {
 const ACCOUNT_ID = /^0\.0\.\d+$/;
 
 /** "input,output" in USD per million tokens, like "0.20,0.60". */
-function tokenPrice(env: NodeJS.ProcessEnv, key: string, modelKey: string, fallback: string): TokenPrice {
+function tokenPrice(env: NodeJS.ProcessEnv, key: string, modelKey: string, defaultModel: string, fallback: string): TokenPrice {
   // The default price fits only the default model; a changed model would be billed at the wrong rate.
-  if (env[modelKey]?.trim() && !env[key]?.trim()) throw new Error(`${key} must be set when ${modelKey} is: a changed model needs its price`);
+  const model = env[modelKey]?.trim();
+  if (model && model !== defaultModel && !env[key]?.trim()) throw new Error(`${key} must be set when ${modelKey} is: a changed model needs its price`);
   const raw = env[key]?.trim() || fallback;
   const m = /^(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)$/.exec(raw.replace(/\s/g, ""));
   const ok = (n: number) => Number.isFinite(n) && n > 0 && n <= 1000;
@@ -324,8 +325,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     deepinfraModel: env.DEEPINFRA_MODEL || "deepseek-ai/DeepSeek-V4.1-Flash",
     anthropicApiKey: optional(env, "ANTHROPIC_API_KEY") ?? undefined,
     anthropicModel: env.ANTHROPIC_MODEL || "claude-haiku-5-5",
-    deepinfraPrice: tokenPrice(env, "DEEPINFRA_PRICE_USD_PER_MTOK", "DEEPINFRA_MODEL", "0.20,0.60"),
-    anthropicPrice: tokenPrice(env, "ANTHROPIC_PRICE_USD_PER_MTOK", "ANTHROPIC_MODEL", "0.10,0.50"),
+    deepinfraPrice: tokenPrice(env, "DEEPINFRA_PRICE_USD_PER_MTOK", "DEEPINFRA_MODEL", "deepseek-ai/DeepSeek-V4.1-Flash", "0.20,0.60"),
+    anthropicPrice: tokenPrice(env, "ANTHROPIC_PRICE_USD_PER_MTOK", "ANTHROPIC_MODEL", "claude-haiku-5-5", "0.10,0.50"),
     llmTimeoutMs,
     labelSetVersion: env.LABEL_SET_VERSION || "none",
     ensName: ensName(optional(env, "ENS_NAME")),

@@ -118,16 +118,17 @@ export function capWriter(writer: ReasonWriter, spend: { db: Db; cap: SpendCap; 
       try {
         return await spendWithCap(spend.db, spend.cap, {
           reserveUsdMicro,
-          purpose: STANDARD_PURPOSE,
+          // The provider names which invoice a debit or unbooked-spend log line belongs to.
+          purpose: `${STANDARD_PURPOSE} via ${writer.provider}`,
           call: () => writer.write(req),
           // Any outcome that carries usage was billed, down included. No usage books nothing.
           costRow: (out) => {
             const usage = out.usage;
             if (!usage) return null;
-            if (isCount(usage.inputTokens) && isCount(usage.outputTokens) && usage.inputTokens + usage.outputTokens > 0) {
+            if (isCount(usage.inputTokens) && isCount(usage.outputTokens) && usage.inputTokens > 0) {
               return inferenceCostRow(usage, spend.price, STANDARD_PURPOSE);
             }
-            // Counts that are zero or unusable cannot be priced, so the reserve is booked as an estimate.
+            // Counts that are missing (a real call always has input tokens) or unusable cannot be priced, so the reserve is booked as an estimate.
             const counts = { inputTokens: isCount(usage.inputTokens) ? usage.inputTokens : 0, outputTokens: isCount(usage.outputTokens) ? usage.outputTokens : 0 };
             return inferenceCostRow({ ...usage, ...counts }, spend.price, STANDARD_PURPOSE, { estimatedUsdMicro: reserveUsdMicro });
           },

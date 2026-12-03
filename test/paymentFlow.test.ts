@@ -442,7 +442,7 @@ describe("paid token check", () => {
     const body = { ...TOKEN, tier: "standard" };
     const res = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", await payFor(app, { body })).send(body);
     expect(res.status).toBe(503);
-    expect(res.body).toMatchObject({ error: "llm_unavailable", offer: { tier: "quick", price: "$0.005" } });
+    expect(res.body).toMatchObject({ error: "llm_unavailable", cause: "spend_cap", offer: { tier: "quick", price: "$0.005" } });
     expect(res.body.message).toMatch(/spend cap/);
     expect(facilitator.settleCalls).toBe(0);
     expect(db.prepare("SELECT status FROM consumed_payments").get()).toEqual({ status: "released" });
