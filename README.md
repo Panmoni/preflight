@@ -219,6 +219,39 @@ purpose and evidence.
   `MAX_PURCHASE_USD` caps one purchase. `pnpm buy` makes one by hand. Sellers and their
   fallback order: [docs/sellers.md](docs/sellers.md).
 
+## Published on HCS
+
+Ledger rows and check receipts go to one public HCS topic (`HCS_TOPIC_ID`), so anyone can
+audit the books and prove a verdict was published.
+
+- **Ledger rows:** a database trigger queues every new ledger row for the topic in the same
+  transaction as the insert, as a `preflight.ledger` message.
+- **Receipts:** each paid response carries `receipt.checkHash`: the SHA-256 of the result as
+  canonical JSON (keys sorted at every level, no whitespace), without the `receipt` field.
+  Once the payment settles, the hash waits for a batch. A batch seals at 50 receipts or when
+  the oldest has waited 10 minutes; nothing posts while nothing waits. The batch's Merkle
+  root goes out as one `preflight.receipts` message (leaf = `sha256(0x00 ‖ checkHash)`, node =
+  `sha256(0x01 ‖ left ‖ right)`, an odd last node moves up unchanged).
+- **`GET /v1/receipts/:checkId`** is free. It serves the receipt's Merkle proof, then the topic
+  and sequence number once the batch posts.
+- **Outbox:** every message sits in `hcs_outbox` with an `hcs_posted` flag and a retry count.
+  Every 15 seconds the worker drains it in order, then seals due batches and drains again. A
+  failed post backs off from 15 seconds up to 10 minutes. The fifth failure logs an
+  `alert` event (`hcs_post_failing`); when that message finally posts, a `preflight.gap`
+  notice goes to the topic with the outage window. `/v1/ledger` shows the topic and anything
+  not yet posted under `hcs`. A post that timed out after reaching the network is retried,
+  so a message can appear twice: dedupe by ledger `id` or batch `root`.
+- **Keys:** `HCS_OPERATOR_ID` and `HCS_OPERATOR_KEY` pay the fees; `HCS_SUBMIT_KEY` also signs
+  when the topic has a submit key. Until `HCS_TOPIC_ID` is set, messages queue and post later.
+
+```sh
+pnpm verify-receipt https://<service> <checkId> [response.json]
+```
+
+The verify script walks the proof to the batch root and reads the topic message at the
+receipt's sequence number from a mirror node. Given the saved check response, it also proves
+the receipt covers that exact verdict.
+
 Schema version 3 added the HCS outbox and receipt batches. A local database from an earlier
 build refuses to open: delete `./data/preflight.sqlite` and restart.
 
