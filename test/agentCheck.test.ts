@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentRegistry, Erc8004Entry } from "../src/agentRegistry.js";
 import { createAgentCheck, isAgentId, isUaid } from "../src/checks/agent.js";
-import { PAYMENTS_UNREAD_REASON, REPUTATION_UNREAD_REASON, type HolListing } from "../src/checks/agentRules.js";
+import { PAYMENTS_UNREAD_REASON, type HolListing } from "../src/checks/agentRules.js";
 import { ERC8004_AGENT_REGISTRY, ERC8004_REGISTRATION_TYPE } from "../src/identity.js";
 
 const NOW = Date.UTC(2026, 11, 3, 12);
@@ -22,7 +22,7 @@ function fake(over: Partial<AgentRegistry> = {}, entry: Erc8004Entry = { owner: 
     }),
     readReputation: async () => ({ clients: 2, clientsRead: 2, count: 4, value: 90 }),
     readPayments: async () => ({ receipts: 3, transactionsRead: 40, truncated: false }),
-    resolveUaid: async (): Promise<HolListing | null> => ({ registry: "agentverse", name: "Weather", status: "active", rating: null, totalInteractions: 3 }),
+    resolveUaid: async (): Promise<HolListing | null> => ({ uaid: UAID, registry: "agentverse", name: "Weather", status: "active", rating: null, totalInteractions: 3 }),
     ...over,
   };
   const counted = Object.fromEntries(
@@ -62,11 +62,30 @@ describe("agent check, ERC-8004", () => {
     expect(result.evidence).toContain("https://hashscan.io/testnet/contract/0x8004B663056A597Dffe9eCcC1965A193B7388713");
   });
 
-  it("Standard reports a failed reputation or payment read instead of failing the check", async () => {
-    const reg = fake({ readReputation: () => Promise.reject(new Error("mirror down")), readPayments: () => Promise.reject(new Error("mirror down")) });
+  it("Standard throws when reputation cannot be read, so a Standard price is never settled for a Quick answer", async () => {
+    const reg = fake({ readReputation: () => Promise.reject(new Error("mirror down")) });
+    await expect(check(reg)({ agentId: 7, tier: "standard" })).rejects.toThrow(/mirror down/);
+  });
+
+  it("Standard reports a failed payment read instead of failing the check", async () => {
+    const reg = fake({ readPayments: () => Promise.reject(new Error("mirror down")) });
     const { result } = await check(reg)({ agentId: 7, tier: "standard" });
-    expect(result).toMatchObject({ confidence: "medium", reputation: null, payments: null });
-    expect(result.reasons).toEqual(expect.arrayContaining([REPUTATION_UNREAD_REASON, PAYMENTS_UNREAD_REASON]));
+    expect(result).toMatchObject({ confidence: "medium", reputation: { count: 4 }, payments: null });
+    expect(result.reasons).toContain(PAYMENTS_UNREAD_REASON);
+  });
+
+  it("signs the registration URI only in a safe form, and strips format characters from the name", async () => {
+    const reg = fake(
+      {
+        readRegistration: async () => ({
+          status: "ok",
+          file: { type: ERC8004_REGISTRATION_TYPE, name: "Good\u202e Agent\u200b", registrations: [{ agentId: 7, agentRegistry: ERC8004_AGENT_REGISTRY }] },
+        }),
+      },
+      { owner: OWNER, registrationUri: "data:application/json,{}", wallet: WALLET },
+    );
+    const { result } = await check(reg)({ agentId: 7, tier: "quick" });
+    expect(result.subject).toMatchObject({ registrationUri: null, name: "Good Agent" });
   });
 
   it("Standard skips the payment read for an agent with no wallet", async () => {
@@ -88,14 +107,21 @@ describe("agent check, ERC-8004", () => {
     await expect(check(fake({ readEntry: () => Promise.reject(new Error("mirror down")) }))({ agentId: 7, tier: "quick" })).rejects.toThrow(/mirror down/);
   });
 
-  it("shows only an https registration URI as evidence", async () => {
-    const reg = fake({}, { owner: OWNER, registrationUri: "data:application/json,{}", wallet: WALLET });
-    const { result } = await check(reg)({ agentId: 7, tier: "quick" });
-    expect(result.evidence).toHaveLength(1);
+  it("shows only an https registration URI of at most 512 characters as evidence", async () => {
+    for (const uri of ["data:application/json,{}", "ipfs://bafkreialkdnf4k5wnpsihnhporx46uuymdysg5rt3b36g3qdgwfxj7eokm", "https://agent.example/" + "a".repeat(600)]) {
+      const reg = fake({}, { owner: OWNER, registrationUri: uri, wallet: WALLET });
+      const { result } = await check(reg)({ agentId: 7, tier: "quick" });
+      expect(result.evidence, uri.slice(0, 30)).toEqual(["https://hashscan.io/testnet/contract/0x8004A818BFB912233c491871b3d84c89A494BD9e"]);
+    }
   });
 });
 
 describe("agent check, HCS-14", () => {
+  it("signs the broker's canonical UAID, not parameters the caller added", async () => {
+    const { result } = await check(fake())({ uaid: UAID + ";nativeId=0.0.666", tier: "quick" });
+    expect(result.subject).toMatchObject({ kind: "hcs14", uaid: UAID });
+  });
+
   it("resolves the UAID through the broker", async () => {
     const { result } = await check(fake())({ uaid: UAID, tier: "quick" });
     expect(result).toMatchObject({ subject: { kind: "hcs14", uaid: UAID, registry: "agentverse", name: "Weather" }, verdict: "allow" });

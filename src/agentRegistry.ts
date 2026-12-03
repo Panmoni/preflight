@@ -91,6 +91,18 @@ export function isBlockedAddress(address: string): boolean {
   return blocked.check(address, family === 4 ? "ipv4" : "ipv6");
 }
 
+/** A registrant- or broker-chosen name: control and format characters (bidi, zero-width) removed. */
+export const displayName = (v: unknown): string | null => {
+  const s = cleanLabel(v)?.replace(/\p{Cf}/gu, "").trim();
+  return s ? s : null;
+};
+
+/** A registration URI fit to sign and show: https or ipfs, at most 512 characters, no control or format characters. */
+export function shownUri(uri: string | null): string | null {
+  if (uri === null || uri.length > 512 || /[\p{Cc}\p{Cf}\s]/u.test(uri)) return null;
+  return /^(https|ipfs):\/\//.test(uri) ? uri : null;
+}
+
 const defaultLookup = async (host: string) => (await dnsLookup(host, { all: true, verbatim: true })).map((a) => a.address);
 
 /** The https URL to fetch for a registration URI, or the reason it is refused. */
@@ -188,7 +200,8 @@ export function createAgentRegistry(opts: AgentRegistryOptions): AgentRegistry {
         view(ERC8004_IDENTITY_REGISTRY, encodeGetAgentWallet(agentId)),
       ]);
       const w = decodeAddress(wallet);
-      const registrationUri = decodeString(uri).trim();
+      // Above the 64 KB file cap, so an on-chain data: registration file is judged by its contents, not refused here.
+      const registrationUri = decodeString(uri, 96 * 1024).trim();
       return { owner: decodeAddress(owned.result), registrationUri: registrationUri === "" ? null : registrationUri, wallet: w === ZERO_ADDRESS ? null : w };
     },
 
@@ -245,8 +258,17 @@ export function createAgentRegistry(opts: AgentRegistryOptions): AgentRegistry {
     },
 
     async resolveUaid(uaid) {
-      const res = await fetchImpl(`${hol}/resolve/${encodeURIComponent(uaid)}`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs * 2) });
-      if (res.status === 404) return null;
+      const res = await fetchImpl(`${hol}/resolve/${encodeURIComponent(uaid)}`, {
+        redirect: "error",
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(timeoutMs * 2),
+      });
+      if (res.status === 404) {
+        // Only the broker's own answer means "not registered"; a proxy or moved-path 404 is a failed read.
+        const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+        if (typeof body?.error === "string" && /UAID not found/i.test(body.error)) return null;
+        throw new Error("HOL Registry Broker returned a 404 without its not-found body");
+      }
       if (!res.ok) throw new Error(`HOL Registry Broker returned ${res.status} resolving a UAID`);
       const agent = ((await res.json()) as { agent?: Record<string, unknown> }).agent;
       if (!agent || typeof agent !== "object") throw new Error("HOL Registry Broker answered with no agent");
@@ -260,8 +282,10 @@ export function createAgentRegistry(opts: AgentRegistryOptions): AgentRegistry {
       const registry = typeof agent.registry === "string" && /^[A-Za-z0-9._-]{1,40}$/.test(agent.registry) ? agent.registry : "unknown";
       const status = typeof meta.status === "string" && /^[A-Za-z_-]{1,20}$/.test(meta.status) ? meta.status.toLowerCase() : null;
       return {
+        // The broker's own UAID, so parameters the caller added are never signed as if the listing vouched for them.
+        uaid: agent.uaid as string,
         registry,
-        name: cleanLabel(agent.name ?? profile.display_name),
+        name: displayName(agent.name ?? profile.display_name),
         status,
         rating: num(meta.rating),
         totalInteractions: num(meta.totalInteractions),

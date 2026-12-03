@@ -6,16 +6,18 @@
 // Quick: the identity resolves, and its registration file points back at it.
 // Standard: adds ERC-8004 reputation feedback and the USDC payments the agent
 // wallet has received. No LLM runs on this check, so it never answers llm_down.
-// A registry that cannot be read throws, so the payment is not settled.
+// A registry that cannot be read throws, so the payment is not settled. That
+// includes Standard's reputation read: without it Standard has nothing to sell
+// over Quick. A failed payment read is reported in the result instead.
 
 import { randomUUID } from "node:crypto";
 import type { AgentRegistry } from "../agentRegistry.js";
-import { ERC8004_REPUTATION_REGISTRY } from "../agentRegistry.js";
+import { displayName, ERC8004_REPUTATION_REGISTRY, shownUri } from "../agentRegistry.js";
 import type { HederaNetwork } from "../config.js";
 import { HOL_API } from "../hol.js";
 import { ERC8004_AGENT_REGISTRY, ERC8004_IDENTITY_REGISTRY } from "../identity.js";
 import { evaluateAgent, type AgentFacts, type PaymentFacts, type ReputationFacts } from "./agentRules.js";
-import { cleanLabel, type Tier } from "./token.js";
+import type { Tier } from "./token.js";
 import type { Confidence, Severity, Verdict } from "./tokenRules.js";
 
 /** Same shape the service accepts for its own HCS14_UAID (config.ts). */
@@ -45,7 +47,7 @@ export interface AgentCheckResult {
   confidence: Confidence;
   reasons: string[];
   findings: Array<{ code: string; severity: Severity }>;
-  /** Standard only, ERC-8004 only: what the reputation and payment reads found. Null when a read failed. */
+  /** Standard only, ERC-8004 only: what the reputation and payment reads found. payments is null when its read failed. */
   reputation?: ReputationFacts | null;
   payments?: PaymentFacts | null;
   /** Registry, registration-file and broker links to the data the rules read. */
@@ -103,7 +105,7 @@ export function createAgentCheck(deps: AgentCheckDeps): AgentCheck {
       if (standard && entry.owner) {
         const wallet = entry.wallet;
         [reputation, payments] = await Promise.all([
-          secondary("reputation", () => registry.readReputation(agentId)),
+          registry.readReputation(agentId),
           wallet ? secondary("payments", () => registry.readPayments(wallet)) : Promise.resolve(undefined),
         ]);
       }
@@ -114,8 +116,9 @@ export function createAgentCheck(deps: AgentCheckDeps): AgentCheck {
         agentId,
         owner: entry.owner,
         wallet: entry.wallet,
-        registrationUri: entry.registrationUri,
-        name: registration?.status === "ok" ? cleanLabel(registration.file.name) : null,
+        // Registrant-chosen text: shown only in a safe form.
+        registrationUri: shownUri(entry.registrationUri),
+        name: registration?.status === "ok" ? displayName(registration.file.name) : null,
       };
       evidence = [
         HASHSCAN + ERC8004_IDENTITY_REGISTRY,
@@ -126,7 +129,7 @@ export function createAgentCheck(deps: AgentCheckDeps): AgentCheck {
       const { uaid } = input;
       const listing = await registry.resolveUaid(uaid);
       facts = { kind: "hcs14", uaid, listing, standard };
-      subject = { kind: "hcs14", uaid, registry: listing?.registry ?? null, name: listing?.name ?? null };
+      subject = { kind: "hcs14", uaid: listing?.uaid ?? uaid, registry: listing?.registry ?? null, name: listing?.name ?? null };
       evidence = [`${HOL_API}/resolve/${encodeURIComponent(uaid)}`];
     }
 

@@ -49,6 +49,8 @@ export interface Erc8004Facts {
 }
 
 export interface HolListing {
+  /** The broker's canonical UAID for the listing. */
+  uaid: string;
   registry: string;
   name: string | null;
   status: string | null;
@@ -173,7 +175,8 @@ export function evaluateHcs14(f: Hcs14Facts): RulesResult {
   }
   const l = f.listing;
   const findings: Finding[] = [
-    { code: "registry_listed", severity: "info", points: 0, reason: `Listed in the HOL Registry Broker through the ${l.registry} registry${l.name ? ` as "${l.name}"` : ""}.` },
+    // The listing's name stays out of the signed reasons: it is the lister's free text.
+    { code: "registry_listed", severity: "info", points: 0, reason: `Listed in the HOL Registry Broker through the ${l.registry} registry.` },
   ];
   if (l.status !== null && l.status !== "active") {
     findings.push({ code: "listing_inactive", severity: "medium", points: 30, reason: `The broker lists this agent's status as "${l.status}", not active.` });

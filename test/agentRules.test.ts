@@ -105,7 +105,7 @@ describe("ERC-8004 agent, Standard", () => {
     expect(r.reasons.join(" ")).toMatch(/from 100 of its 250 clients/);
   });
 
-  it("warns on no feedback and no payments together", () => {
+  it("warns on no feedback and no payments when the file also lacks a back-reference", () => {
     const r = evaluateAgent(
       standard({ reputation: { clients: 0, clientsRead: 0, count: 0, value: 0 }, payments: { receipts: 0, transactionsRead: 12, truncated: false } }, { registrations: [] }),
     );
@@ -115,7 +115,7 @@ describe("ERC-8004 agent, Standard", () => {
 
   it("drops to medium confidence and says what it could not read", () => {
     const r = evaluateAgent(standard({ reputation: null, payments: null }));
-    expect(r.confidence).toBe("medium");
+    expect(r).toMatchObject({ verdict: "allow", confidence: "medium" });
     expect(r.reasons).toEqual(expect.arrayContaining([REPUTATION_UNREAD_REASON, PAYMENTS_UNREAD_REASON]));
   });
 
@@ -128,7 +128,7 @@ describe("HCS-14 agent", () => {
   const listed = (over: Partial<Hcs14Facts["listing"] & object> = {}, standardTier = false): Hcs14Facts => ({
     kind: "hcs14",
     uaid: "uaid:aid:abc",
-    listing: { registry: "hashgraph-online", name: "Agent", status: "active", rating: 4, totalInteractions: 12, ...over },
+    listing: { uaid: "uaid:aid:abc", registry: "hashgraph-online", name: "Agent", status: "active", rating: 4, totalInteractions: 12, ...over },
     standard: standardTier,
   });
 
@@ -142,7 +142,9 @@ describe("HCS-14 agent", () => {
     const r = evaluateAgent(listed());
     expect(r).toMatchObject({ verdict: "allow", confidence: "medium" });
     expect(r.reasons).toContain(QUICK_SCOPE_REASON);
-    expect(r.reasons.join(" ")).toMatch(/through the hashgraph-online registry as "Agent"/);
+    expect(r.reasons.join(" ")).toMatch(/through the hashgraph-online registry\./);
+    // The lister's free-text name never reaches the signed reasons.
+    expect(r.reasons.join(" ")).not.toContain('"Agent"');
   });
 
   it("warns on a listing that is not active", () => {

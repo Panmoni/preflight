@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createAgentRegistry, ERC8004_REPUTATION_REGISTRY, IPFS_GATEWAY, isBlockedAddress, MAX_SUMMARY_CLIENTS, registrationUrl } from "../src/agentRegistry.js";
+import { createAgentRegistry, displayName, ERC8004_REPUTATION_REGISTRY, IPFS_GATEWAY, isBlockedAddress, MAX_SUMMARY_CLIENTS, registrationUrl, shownUri } from "../src/agentRegistry.js";
 import { ERC8004_IDENTITY_REGISTRY } from "../src/identity.js";
 
 const MIRROR = "https://mirror.test";
@@ -51,6 +51,16 @@ describe("readEntry", () => {
   it("throws on any other revert or a failed mirror node, so a broken read never reads as unregistered", async () => {
     await expect(registry(() => revert("0x08c379a0")).reg.readEntry(7)).rejects.toThrow(/reverted/);
     await expect(registry(() => json(502, {})).reg.readEntry(7)).rejects.toThrow(/502/);
+  });
+
+  it("reads a tokenURI of up to 96 KB, so a large on-chain data: file is judged, not refused", async () => {
+    const long = "data:application/json," + "a".repeat(20_000);
+    const { reg } = registry((_u, _i, c) => {
+      if (c!.data.startsWith("0x6352211e")) return json(200, { result: "0x" + addrWord(OWNER) });
+      if (c!.data.startsWith("0xc87b56dd")) return json(200, { result: stringRet(long) });
+      return json(200, { result: "0x" + addrWord(WALLET) });
+    });
+    expect((await reg.readEntry(7)).registrationUri).toBe(long);
   });
 
   it("reports a zero wallet and an empty URI as unset", async () => {
@@ -108,8 +118,9 @@ describe("readRegistration", () => {
 
   it("reports an oversize, non-JSON, non-object or failed file as unreadable", async () => {
     const big = "x".repeat(70 * 1024);
-    expect((await registry(() => new Response(big)).reg.readRegistration(URI)).status).toBe("unreadable");
-    expect((await registry(() => new Response("{}", { headers: { "content-length": String(1 << 20) } })).reg.readRegistration(URI)).status).toBe("unreadable");
+    // The streaming cap and the declared-length check each name the cap, so a parse failure cannot stand in for either.
+    expect(await registry(() => new Response(big)).reg.readRegistration(URI)).toMatchObject({ status: "unreadable", detail: expect.stringMatching(/over 65536 bytes/) });
+    expect(await registry(() => new Response("{}", { headers: { "content-length": String(1 << 20) } })).reg.readRegistration(URI)).toMatchObject({ status: "unreadable", detail: expect.stringMatching(/1048576 bytes, over 65536/) });
     expect((await registry(() => new Response("not json")).reg.readRegistration(URI)).status).toBe("unreadable");
     expect((await registry(() => json(200, [1])).reg.readRegistration(URI)).status).toBe("unreadable");
     expect(await registry(() => json(404, {})).reg.readRegistration(URI)).toEqual({ status: "unreadable", detail: "HTTP 404" });
@@ -179,13 +190,17 @@ describe("resolveUaid", () => {
     const { reg, calls } = registry(() =>
       json(200, { agent: { uaid: UAID, registry: "agentverse", name: "Weather\u0007 Agent", metadata: { status: "active", rating: 4.5, totalInteractions: 12 } } }),
     );
-    expect(await reg.resolveUaid(UAID)).toEqual({ registry: "agentverse", name: "Weather Agent", status: "active", rating: 4.5, totalInteractions: 12 });
+    expect(await reg.resolveUaid(UAID)).toEqual({ uaid: UAID, registry: "agentverse", name: "Weather Agent", status: "active", rating: 4.5, totalInteractions: 12 });
     expect(calls[0]).toBe(`${HOL}/resolve/${encodeURIComponent(UAID)}`);
   });
 
   it("accepts the base UAID for a UAID with parameters", async () => {
     const { reg } = registry(() => json(200, { agent: { uaid: UAID, registry: "x" } }));
-    expect(await reg.resolveUaid(UAID + ";uid=0")).toMatchObject({ registry: "x", status: null, rating: null });
+    expect(await reg.resolveUaid(UAID + ";uid=0")).toMatchObject({ uaid: UAID, registry: "x", status: null, rating: null });
+  });
+
+  it("throws on a 404 that is not the broker's own not-found answer", async () => {
+    await expect(registry(() => new Response("<html>Not Found</html>", { status: 404 })).reg.resolveUaid(UAID)).rejects.toThrow(/without its not-found body/);
   });
 
   it("returns null on 404 and throws on a failure or an answer for another UAID", async () => {
@@ -201,6 +216,18 @@ describe("address and URL guards", () => {
       expect(isBlockedAddress(a), a).toBe(true);
     }
     for (const a of ["93.184.215.14", "2606:2800:220:1::1"]) expect(isBlockedAddress(a), a).toBe(false);
+  });
+
+  it("shows a registration URI only when it is a short https or ipfs URI with no control or format characters", () => {
+    expect(shownUri("https://agent.example/card.json")).toBe("https://agent.example/card.json");
+    expect(shownUri("ipfs://bafkreialkdnf4k5wnpsihnhporx46uuymdysg5rt3b36g3qdgwfxj7eokm")).not.toBeNull();
+    for (const u of ["data:application/json,{}", "https://a.example/" + "a".repeat(600), "https://a.example/\u202ex", "https://a.example/ x", null]) expect(shownUri(u)).toBeNull();
+  });
+
+  it("strips control and format characters from a display name", () => {
+    expect(displayName("Good\u202e Agent\u200b\u0007")).toBe("Good Agent");
+    expect(displayName("\u200b")).toBeNull();
+    expect(displayName(42)).toBeNull();
   });
 
   it("refuses ipfs paths that are not a CID", () => {
