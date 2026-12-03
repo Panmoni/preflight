@@ -25,6 +25,20 @@ describe("ledger and spend-cap config", () => {
     expect(() => loadConfig({ ...base, DEEPINFRA_PRICE_USD_PER_MTOK: "-1,2" })).toThrow(/DEEPINFRA_PRICE_USD_PER_MTOK/);
   });
 
+  it("refuses a zero or absurd token price, which would mis-size every reserve", () => {
+    for (const bad of ["0,0.60", "0.20,0", "1001,1", "0.20,99999"]) {
+      expect(() => loadConfig({ ...base, ANTHROPIC_PRICE_USD_PER_MTOK: bad })).toThrow(/ANTHROPIC_PRICE_USD_PER_MTOK/);
+    }
+    expect(loadConfig({ ...base, ANTHROPIC_PRICE_USD_PER_MTOK: "1000,1000" }).anthropicPrice).toEqual({ inputPerMillionUsd: 1000, outputPerMillionUsd: 1000 });
+  });
+
+  it("needs a price for a changed model, so the default price never bills another model", () => {
+    expect(() => loadConfig({ ...base, DEEPINFRA_MODEL: "other/model" })).toThrow(/DEEPINFRA_PRICE_USD_PER_MTOK/);
+    expect(() => loadConfig({ ...base, ANTHROPIC_MODEL: "claude-opus-5-5" })).toThrow(/ANTHROPIC_PRICE_USD_PER_MTOK/);
+    const c = loadConfig({ ...base, ANTHROPIC_MODEL: "claude-opus-5-5", ANTHROPIC_PRICE_USD_PER_MTOK: "5,25" });
+    expect(c).toMatchObject({ anthropicModel: "claude-opus-5-5", anthropicPrice: { inputPerMillionUsd: 5, outputPerMillionUsd: 25 } });
+  });
+
   it("parses builder accounts and refuses a malformed one", () => {
     expect(loadConfig({ ...base, BUILDER_ACCOUNT_IDS: "0.0.1, 0.0.2" }).builderAccountIds).toEqual(["0.0.1", "0.0.2"]);
     expect(() => loadConfig({ ...base, BUILDER_ACCOUNT_IDS: "0.0.1,alice" })).toThrow(/BUILDER_ACCOUNT_IDS/);
