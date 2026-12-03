@@ -27,6 +27,10 @@ const baseConfig: Config = {
   builderAccountIds: [],
   spendCapUsdMicroPerHour: 500_000,
   hosting: null,
+  publicBaseUrl: "http://localhost:8402",
+  erc8004AgentId: null,
+  hcs14Uaid: null,
+  signingPublicKey: null,
 };
 
 class FakeFacilitator implements FacilitatorClient {

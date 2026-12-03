@@ -17,6 +17,58 @@ export interface Config {
   spendCapUsdMicroPerHour: number;
   /** Null until the VPS exists: no hosting rows are accrued. */
   hosting: HostingConfig | null;
+  /** Public origin of the service, used for the absolute URLs in the agent card. No trailing slash. */
+  publicBaseUrl: string;
+  /** ERC-8004 agentId on Hedera testnet, once registered. */
+  erc8004AgentId: number | null;
+  /** HCS-14 UAID of the mainnet agent, once derived. */
+  hcs14Uaid: string | null;
+  /** Public half of the response-signing key, lowercase hex, published in the agent card. */
+  signingPublicKey: string | null;
+}
+
+function optional(env: NodeJS.ProcessEnv, key: string): string | null {
+  const raw = env[key];
+  return raw === undefined || raw.trim() === "" ? null : raw.trim();
+}
+
+function publicBaseUrl(raw: string | null, port: number): string {
+  if (raw === null) return `http://localhost:${port}`;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`PUBLIC_BASE_URL must be an absolute URL like https://preflight.example, got "${raw}"`);
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("PUBLIC_BASE_URL must use https (or http locally)");
+  if (url.pathname !== "/" || url.search || url.hash || url.username || url.password) {
+    throw new Error("PUBLIC_BASE_URL must be an origin only, with no path, query or credentials");
+  }
+  return url.origin;
+}
+
+function agentId(raw: string | null): number | null {
+  if (raw === null) return null;
+  const n = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n)) throw new Error(`ERC8004_AGENT_ID must be a non-negative integer, got "${raw}"`);
+  return n;
+}
+
+function uaid(raw: string | null): string | null {
+  if (raw === null) return null;
+  if (!/^uaid:(aid|did):[1-9A-HJ-NP-Za-km-z]+(;[A-Za-z0-9._:@=-]+)*$/.test(raw)) {
+    throw new Error(`HCS14_UAID must be an HCS-14 UAID like uaid:aid:...;uid=0;..., got "${raw}" (run pnpm identity:uaid)`);
+  }
+  return raw;
+}
+
+function hexKey(raw: string | null): string | null {
+  if (raw === null) return null;
+  const hex = raw.replace(/^0x/, "");
+  if (!/^[0-9a-fA-F]{64,200}$/.test(hex) || hex.length % 2 !== 0) {
+    throw new Error("PREFLIGHT_SIGNING_PUBLIC_KEY must be the hex public key (raw or DER), never the private key");
+  }
+  return hex.toLowerCase();
 }
 
 export interface HostingConfig {
@@ -96,8 +148,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const badBuilder = builderAccountIds.find((a) => !ACCOUNT_ID.test(a));
   if (badBuilder !== undefined) throw new Error(`BUILDER_ACCOUNT_IDS must list Hedera account IDs, got "${badBuilder}"`);
 
+  const port = int(env, "PORT", 8402);
   return {
-    port: int(env, "PORT", 8402),
+    port,
     trustProxyHops: int(env, "TRUST_PROXY_HOPS", 0),
     network,
     payTo,
@@ -109,5 +162,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     builderAccountIds,
     spendCapUsdMicroPerHour: usdToMicro("SPEND_CAP_USD_PER_HOUR", env.SPEND_CAP_USD_PER_HOUR || "0.50"),
     hosting: hosting(env),
+    publicBaseUrl: publicBaseUrl(optional(env, "PUBLIC_BASE_URL"), port),
+    erc8004AgentId: agentId(optional(env, "ERC8004_AGENT_ID")),
+    hcs14Uaid: uaid(optional(env, "HCS14_UAID")),
+    signingPublicKey: hexKey(optional(env, "PREFLIGHT_SIGNING_PUBLIC_KEY")),
   };
 }
