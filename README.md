@@ -38,6 +38,26 @@ pnpm smoke    # one paid testnet call against the running service; prints the Ha
 The smoke script pays from `SMOKE_PAYER_ACCOUNT_ID`, a funded testnet buyer account that
 holds testnet USDC, separate from the agent's account.
 
+## The books
+
+`GET /v1/ledger` is free. It returns every ledger row, totals by kind, and the current hour's
+spend cap. Each row has a timestamp, direction, counterparty, amount, asset, USD value,
+purpose and evidence.
+
+- **Four kinds, kept apart:** outside revenue, builder-controlled revenue (shown, never
+  counted), costs, and internal transfers such as top-ups. Net is outside revenue minus costs.
+- **On-chain rows** link to HashScan. Each settled payment writes its revenue row in the same
+  transaction that marks it settled. Payers listed in `BUILDER_ACCOUNT_IDS` count as builder
+  revenue.
+- **Off-chain rows** carry their own evidence: token counts and a request ID for inference, or
+  the invoice line for hosting. Hosting is pro-rated to one row per UTC day.
+- **Hourly spend cap:** every outbound spend debits the hour first with one conditional
+  `UPDATE` (`remaining >= cost`). Zero rows updated means the spend is refused and logged.
+  `SPEND_CAP_USD_PER_HOUR` sets it; the default is $0.50.
+
+Schema version 2 added the ledger's dedupe key. A local database from an earlier build refuses
+to open: delete `./data/preflight.sqlite` and restart.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
