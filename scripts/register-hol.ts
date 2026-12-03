@@ -10,7 +10,7 @@
 // call takes the raw private key: on a shortfall it says how many credits are missing.
 
 import { PrivateKey } from "@x402/hedera";
-import { holFindListing, holListingUrl, holLogin, holQuote, holRegister, holRegistration } from "../src/hol.js";
+import { HolOutcomeUnknown, holFindListing, holListingUrl, holLogin, holQuote, holRegister, holRegistration } from "../src/hol.js";
 import { AGENT_CARD_PATH } from "../src/identity.js";
 
 const TIMEOUT_MS = 15_000;
@@ -36,6 +36,10 @@ const owner = process.env.ERC8004_OWNER_ACCOUNT_ID?.trim();
 if (owner && !/^0\.0\.\d+$/.test(owner)) fail(`ERC8004_OWNER_ACCOUNT_ID must look like 0.0.1234567, got "${owner}"`);
 const keyText = process.env.ERC8004_OWNER_PRIVATE_KEY?.trim() ?? "";
 if (send && (!owner || !keyText)) fail("--send needs ERC8004_OWNER_ACCOUNT_ID and ERC8004_OWNER_PRIVATE_KEY (see env.example).");
+// Same separation as identity:register: the owner is never an account that holds or pays funds.
+if (owner && (owner === process.env.PREFLIGHT_ACCOUNT_ID?.trim() || owner === process.env.SMOKE_PAYER_ACCOUNT_ID?.trim())) {
+  fail("ERC8004_OWNER_ACCOUNT_ID must be a dedicated account, not PREFLIGHT_ACCOUNT_ID or SMOKE_PAYER_ACCOUNT_ID.");
+}
 
 function ownerKey(): PrivateKey {
   const rawHex = keyText.replace(/^0x/, "");
@@ -60,11 +64,16 @@ async function main(): Promise<void> {
   console.log(`Card: ${cardUrl}`);
   console.log(`Listing: ${JSON.stringify(body)}`);
 
-  // 2. Already listed at this endpoint? Then registering again would only buy a duplicate.
-  const existing = await holFindListing(body.endpoint, String(body.profile.display_name));
-  if (existing.length > 0) {
-    for (const uaid of existing) console.log(`Already listed: ${uaid}\nListing link: ${holListingUrl(uaid)}`);
+  // 2. Already listed at this endpoint or card? Then registering again would only buy a duplicate.
+  const existing = await holFindListing(body);
+  if (existing.uaids.length > 0) {
+    for (const uaid of existing.uaids) console.log(`Already listed: ${uaid}\nListing link: ${holListingUrl(uaid)}`);
     return;
+  }
+  if (!existing.complete) {
+    const warning = "The broker's search returned only part of its matches for this name, so a listing may exist unseen.";
+    if (send) fail(`Not registering: ${warning} Check hol.org/registry by hand first.`);
+    console.log(warning);
   }
 
   if (!owner || !keyText) {
@@ -82,11 +91,11 @@ async function main(): Promise<void> {
   });
   const quote = await holQuote(session, body);
   console.log(
-    `Quote: ${quote.requiredCredits} credits required, ${quote.availableCredits} held by ${owner}, ` +
-      `${quote.shortfallCredits} short` +
+    `Quote: ${quote.requiredCredits} credits required, ${quote.availableCredits ?? "unknown"} held by ${owner}, ` +
+      `${quote.shortfallCredits ?? "unknown"} short` +
       (quote.shortfallHbar === null ? "" : ` (about ${quote.shortfallHbar} HBAR at the broker's rate)`),
   );
-  if (quote.shortfallCredits > 0) {
+  if (quote.shortfallCredits !== null && quote.shortfallCredits > 0) {
     const message = `Buy at least ${quote.shortfallCredits} HOL credits for ${owner} at hol.org/registry, then re-run.`;
     if (send) fail(`Not registering: ${message}`);
     console.log(message);
@@ -97,7 +106,19 @@ async function main(): Promise<void> {
   }
 
   // 4. Register.
-  const { uaid, status } = await holRegister(session, body);
+  let result: { uaid: string; status: string };
+  try {
+    result = await holRegister(session, body);
+  } catch (err) {
+    if (err instanceof HolOutcomeUnknown) {
+      fail(
+        `Outcome unknown: ${err.message}\nCredits may be spent and the listing may still appear. Do NOT re-run --send yet: ` +
+          "wait a few minutes, then run the dry run (pnpm directory:register), which finds an existing listing.",
+      );
+    }
+    throw err;
+  }
+  const { uaid, status } = result;
   console.log(`Registered (${status}): ${uaid}`);
   console.log(`Listing link: ${holListingUrl(uaid)}`);
 }
