@@ -28,6 +28,7 @@ const baseConfig: Config = {
   rateLimitPayerPerMin: 1000,
   builderAccountIds: [],
   spendCapUsdMicroPerHour: 500_000,
+  maxPurchaseUsdMicro: 10_000,
   hosting: null,
   publicBaseUrl: "http://localhost:8402",
   erc8004AgentId: null,
