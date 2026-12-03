@@ -2,9 +2,12 @@
 
 ```ts
 import { preflightAgentPlugin } from "preflight-agent";
+import { HederaLangchainToolkit } from "@hashgraph/hedera-agent-kit-langchain";
 const toolkit = new HederaLangchainToolkit({ client, configuration: { plugins: [preflightAgentPlugin] } });
-// Your agent now has check_token and check_address. Each call pays Preflight from `client`'s account.
 ```
+
+Your agent now has `check_token` and `check_address`, and each call pays Preflight from
+`client`'s account.
 
 Set `PREFLIGHT_URL` to Preflight's address first. Fund the paying testnet account from the
 [Hedera faucet](https://portal.hedera.com/faucet) (HBAR) and the
@@ -15,7 +18,7 @@ Set `PREFLIGHT_URL` to Preflight's address first. Fund the paying testnet accoun
 
 Preflight is the check agents run before they pay. Before your agent buys a Hedera token or
 pays an account, it asks Preflight for a verdict (`allow`, `warn` or `block`) with reasons and
-links to the evidence. Each check costs a fraction of a cent in USDC, paid over
+links to the evidence. Each check costs cents or less in USDC, paid over
 [x402](https://x402.org) from your own account.
 
 What sets it apart from other x402 "preflight" packages (`preflight-x402`, `@paystage/preflight`):
@@ -27,20 +30,22 @@ What sets it apart from other x402 "preflight" packages (`preflight-x402`, `@pay
 - **Public books.** Preflight publishes every payment in and out at `/v1/ledger`, so you can
   see what it earns and spends.
 
-| Tool | Checks | Quick ($0.005) | Standard ($0.02) |
+| Tool | Checks | Quick (base $0.005) | Standard (base $0.02) |
 | --- | --- | --- | --- |
 | `check_token` | A Hedera token ID | Rules on mirror-node data | Same rules, reasons written by an LLM |
 | `check_address` | A Hedera account ID or 0x EVM address | Rules on mirror-node data | Same rules, plus a summary of recent transactions |
 
-`check_agent` will follow once Preflight's agent check ships.
+Prices are base prices. Preflight raises them in Lean mode (Standard +25%) and under heavy
+demand; `GET /v1/policy` shows the current ones. The default cap of $0.05 a check covers both
+at default settings. `check_agent` will follow once Preflight's agent check ships.
 
 ## Install
 
 ```sh
-npm install preflight-agent @hashgraph/hedera-agent-kit @hiero-ledger/sdk zod
+npm install preflight-agent @hashgraph/hedera-agent-kit @hashgraph/hedera-agent-kit-langchain @hiero-ledger/sdk zod
 ```
 
-Node 20 or later.
+Node 20 or later. ESM only.
 
 ## With the Hedera Agent Kit
 
@@ -74,8 +79,9 @@ const toolkit = new HederaLangchainToolkit({
 | `signer` | the client's operator | An x402 `ClientHederaSigner`, for a client with no operator key (for example in `RETURN_BYTES` mode) |
 
 Each tool returns `{ raw, humanMessage }`, as the kit's own tools do. `raw` holds the signed
-result plus `payment.transaction`, the Hedera transaction that paid for it. On a failure
-`raw.status` is `"ERROR"` and `humanMessage` says why.
+result plus `payment`: the Hedera transaction that paid for it, and `settled` (true when
+Preflight's receipt names that transaction). On a failure `raw.status` is `"ERROR"`, and
+`raw.paymentTx` names the payment if one was already sent.
 
 ## Without the kit
 
@@ -96,7 +102,7 @@ await preflight.checkAddress({ address: "0.0.1234", tier: "standard" });
 
 `createPreflight` needs only `preflight-agent`; the kit, `@hiero-ledger/sdk` and `zod` are
 optional peers. A failed check throws `PreflightError` with Preflight's `status`, `code` and
-`message`.
+`message`, plus `paymentTx` when a signed payment had already been sent.
 
 ## Money safety
 
@@ -104,8 +110,11 @@ optional peers. A failed check throws `PreflightError` with Preflight's `status`
   `maxPaymentUsd`. A higher price is refused before anything is signed.
 - **You never pay the network fee.** Terms that put the paying account in the transaction ID's
   fee-payer slot are refused, since anyone holding such a transfer could submit it.
-- **Errors are not charged.** Preflight answers an error (bad input, every LLM down) without
-  settling, so the payment is not taken.
+- **Errors should not be charged.** Bad input is refused before the 402. Preflight's x402
+  middleware settles only a successful answer, so an error answer leaves the payment unsettled.
+  Any failure after the payment left (an error answer, a timeout) names the transaction, so
+  you can look it up on HashScan before paying again.
+- **No redirects.** A redirect would carry the signed payment to another host, so it fails.
 - **Network is fixed by the client.** A testnet client never signs a mainnet payment.
 
 ## Result
@@ -118,10 +127,10 @@ optional peers. A failed check throws `PreflightError` with Preflight's `status`
   "score": 40,
   "confidence": "medium",
   "reasons": ["The token has an active wipe key, so its issuer can remove it from any holder."],
-  "findings": [{ "code": "wipe_key", "severity": "medium" }],
+  "findings": [{ "code": "wipe_key", "severity": "high" }],
   "evidence": ["https://hashscan.io/testnet/token/0.0.456858"],
   "signature": { "alg": "ed25519", "publicKey": "…", "value": "…" },
-  "payment": { "transaction": "0.0.9185802@1764786300.123456789", "network": "hedera:testnet" }
+  "payment": { "transaction": "0.0.9185802@1764786300.123456789", "settled": true }
 }
 ```
 

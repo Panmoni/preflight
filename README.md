@@ -74,6 +74,7 @@ Each value is filled in as it goes live. "Pending" names what produces it.
 
 ```ts
 import { preflightAgentPlugin } from "preflight-agent";
+import { HederaLangchainToolkit } from "@hashgraph/hedera-agent-kit-langchain";
 const toolkit = new HederaLangchainToolkit({ client, configuration: { plugins: [preflightAgentPlugin] } });
 ```
 
