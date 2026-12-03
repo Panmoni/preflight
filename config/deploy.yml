@@ -56,10 +56,12 @@ env:
     FACILITATOR_URLS: https://x402.org/facilitator,https://api.testnet.blocky402.com
     DATABASE_PATH: /app/data/preflight.sqlite
     DAILY_FIXED_COST_USD: "0.50"
+    MIN_HBAR: 5
     BALANCE_CHECK_INTERVAL_MIN: 15
   secret:
     - PREFLIGHT_ACCOUNT_ID
-    # ntfy alert target; the topic name is the credential on public ntfy.sh.
+    # ntfy alert target; the topic name is the credential on public ntfy.sh. The image runs
+    # with NODE_ENV=production, so the service refuses to boot without NTFY_TOPIC.
     - NTFY_TOPIC
     - NTFY_TOKEN
 

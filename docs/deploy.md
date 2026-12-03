@@ -15,7 +15,7 @@ The secrets manager supplies these when you run Kamal (for example
 | `PREFLIGHT_SSH_PORT` | SSH port (default `22`) |
 | `PREFLIGHT_HOSTNAME` | Public hostname, proxied by Cloudflare |
 | `PREFLIGHT_ACCOUNT_ID` | The agent's Hedera account (PAN-543) |
-| `NTFY_TOPIC` | ntfy topic for balance alerts (on public ntfy.sh the name is the secret) |
+| `NTFY_TOPIC` | ntfy topic for balance alerts (on public ntfy.sh the name is the secret); required, the service will not boot without it |
 | `NTFY_TOKEN` | ntfy access token, if the topic needs one (may be empty) |
 | `CLOUDFLARE_ORIGIN_CERT_PEM` | Cloudflare Origin CA certificate for the hostname, full PEM |
 | `CLOUDFLARE_ORIGIN_KEY_PEM` | Its private key, full PEM |
@@ -46,13 +46,19 @@ SMOKE_BASE_URL=https://$PREFLIGHT_HOSTNAME pnpm smoke
 
 ## Balance alert
 
-Every 15 minutes (`BALANCE_CHECK_INTERVAL_MIN`) the service reads the agent account's USDC
-and HBAR from the mirror node and logs a `balance_checked` line with the breakdown.
-When the total drops below one day of costs it posts once to `NTFY_TOPIC`, and once more
-when the balance recovers. One day of costs is the larger of `DAILY_FIXED_COST_USD` (set in
-`config/deploy.yml`) and the ledger's costs over the last 24 hours. Three failed checks in a
-row also post an alert. An alert whose send fails is sent again on the next check. Every
-alert is in the container log too (`kamal app logs`).
+Every 15 minutes (`BALANCE_CHECK_INTERVAL_MIN`) the service reads the agent account's USDC and
+HBAR from the mirror node and logs a `balance_checked` line with both. The two are checked
+apart, so plenty of one never hides a shortage of the other:
+
+- **USDC** is low below one day of costs: the larger of `DAILY_FIXED_COST_USD` and the
+  ledger's costs over the last 24 hours.
+- **HBAR** is low below `MIN_HBAR`, the floor for network fees.
+
+On a drop it posts "Preflight balance low" to `NTFY_TOPIC`, and again every 6 hours while the
+balance stays low. It posts "recovered" once both are back above twice their low lines, so a
+balance sitting at the line does not flap. Three failed checks in a row post "check failing",
+and the next good check posts "check recovered". An alert whose send fails is sent again on
+the next check. Each alert sent logs an `alert_sent` line (`kamal app logs`).
 
 ## Data and backups
 
