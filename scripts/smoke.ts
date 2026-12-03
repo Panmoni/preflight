@@ -31,7 +31,7 @@ try {
   console.error(String(err instanceof Error ? err.message : err));
   process.exit(1);
 }
-const signer = createClientHederaSigner(payer, key, { network: "testnet" });
+const signer = createClientHederaSigner(payer, key, { network: "hedera:testnet" });
 const http = new x402HTTPClient(new x402Client().register("hedera:testnet", new ExactHederaScheme(signer)));
 
 const url = `${baseUrl}/v1/check/token`;
