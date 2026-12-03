@@ -89,6 +89,27 @@ describe("ledger and spend-cap config", () => {
   });
 });
 
+describe("HCS config", () => {
+  const hcsEnv = { ...base, HCS_TOPIC_ID: "0.0.9001", HCS_OPERATOR_ID: "0.0.7002", HCS_OPERATOR_KEY: "302e" };
+
+  it("is off when no topic is set", () => {
+    expect(loadConfig(base).hcs).toBeNull();
+  });
+
+  it("reads the topic and operator, and keeps the key out of the config", () => {
+    const c = loadConfig(hcsEnv);
+    expect(c.hcs).toEqual({ topicId: "0.0.9001", operatorId: "0.0.7002" });
+    expect(JSON.stringify(c)).not.toContain("302e");
+  });
+
+  it("refuses a half-set or malformed HCS block", () => {
+    expect(() => loadConfig({ ...base, HCS_OPERATOR_ID: "0.0.7002" })).toThrow(/HCS_TOPIC_ID must be set/);
+    expect(() => loadConfig({ ...hcsEnv, HCS_TOPIC_ID: "topic" })).toThrow(/HCS_TOPIC_ID must be a topic ID/);
+    expect(() => loadConfig({ ...hcsEnv, HCS_OPERATOR_ID: "" })).toThrow(/HCS_OPERATOR_ID/);
+    expect(() => loadConfig({ ...hcsEnv, HCS_OPERATOR_KEY: " " })).toThrow(/HCS_OPERATOR_KEY/);
+  });
+});
+
 describe("usdToMicro", () => {
   it("converts exactly", () => {
     expect(usdToMicro("K", "0.5")).toBe(500_000);

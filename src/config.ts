@@ -53,6 +53,8 @@ export interface Config {
   /** HCS topic for the public books and policy changes. Null until it exists: messages wait in the outbox. */
   hcsTopicId: string | null;
   policy: PolicyConfig;
+  /** Null until a topic exists: ledger rows and receipt roots queue in the outbox. */
+  hcs: HcsConfig | null;
 }
 
 export interface PolicyConfig {
@@ -64,6 +66,13 @@ export interface PolicyConfig {
   demandRpmThreshold: number;
   /** How far demand pricing raises prices, in percent. */
   demandPriceUpPct: number;
+}
+
+/** The public HCS topic. Its keys stay in env (HCS_OPERATOR_KEY, HCS_SUBMIT_KEY), never here. */
+export interface HcsConfig {
+  topicId: string;
+  /** Account that pays HCS fees, signing with HCS_OPERATOR_KEY. */
+  operatorId: string;
 }
 
 function optional(env: NodeJS.ProcessEnv, key: string): string | null {
@@ -234,6 +243,21 @@ function policy(env: NodeJS.ProcessEnv, payTo: string): PolicyConfig {
   };
 }
 
+function hcs(env: NodeJS.ProcessEnv): HcsConfig | null {
+  const topicId = env.HCS_TOPIC_ID?.trim() ?? "";
+  const operatorId = env.HCS_OPERATOR_ID?.trim() ?? "";
+  const hasKey = (env.HCS_OPERATOR_KEY?.trim() ?? "") !== "";
+  if (topicId === "") {
+    // A half-set block would leave the books unpublished without a word.
+    if (operatorId !== "" || hasKey) throw new Error("HCS_TOPIC_ID must be set when HCS_OPERATOR_ID or HCS_OPERATOR_KEY is");
+    return null;
+  }
+  if (!ACCOUNT_ID.test(topicId)) throw new Error(`HCS_TOPIC_ID must be a topic ID like 0.0.1234567, got "${topicId}"`);
+  if (!ACCOUNT_ID.test(operatorId)) throw new Error("HCS_OPERATOR_ID must be a Hedera account ID when HCS_TOPIC_ID is set");
+  if (!hasKey) throw new Error("HCS_OPERATOR_KEY must be set when HCS_TOPIC_ID is set");
+  return { topicId, operatorId };
+}
+
 function int(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
   const raw = env[key];
   if (raw === undefined || raw === "") return fallback;
@@ -333,5 +357,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ensLookup: ensLookup(env),
     hcsTopicId,
     policy: policy(env, payTo),
+    hcs: hcs(env),
   };
 }
