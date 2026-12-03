@@ -8,7 +8,6 @@ import {
   NO_EVIDENCE_REASON,
   payerOutflowTinybars,
   TOKEN_HISTORY_REASON,
-  TRUNCATED_REASON,
 } from "../src/checks/txRules.js";
 
 const base: DecodedTx = {
@@ -28,7 +27,6 @@ const base: DecodedTx = {
   treasuryChange: null,
   accountDelete: null,
   contractCall: null,
-  truncated: false,
 };
 
 const sendHbar = (tinybars: number): DecodedTx => ({
@@ -84,9 +82,29 @@ describe("evaluateTx", () => {
     expect(r.reasons).toContain(HISTORY_UNREAD_REASON);
   });
 
-  it("says token amounts were not compared with history", () => {
-    const tx: DecodedTx = { ...base, tokenTransfers: [{ tokenId: "0.0.5", account: "0.0.1001", amount: "-7", approved: false }] };
-    expect(evaluateTx({ tx, history: history(), payerFound: true }).reasons).toContain(TOKEN_HISTORY_REASON);
+  it("states token and NFT outflows from the payer and says tokens were not compared with history", () => {
+    const tx: DecodedTx = {
+      ...base,
+      tokenTransfers: [
+        { tokenId: "0.0.5", account: "0.0.1001", amount: "-7", approved: false },
+        { tokenId: "0.0.5", account: "0.0.2002", amount: "7", approved: false },
+      ],
+      nftTransfers: [{ tokenId: "0.0.6", sender: "0.0.1001", receiver: "0.0.2002", serial: "3", approved: false }],
+    };
+    const r = evaluateTx({ tx, history: history(), payerFound: true });
+    expect(codes(r)).toEqual(["token_outflow", "nft_outflow"]);
+    expect(r.reasons).toContain("This transaction sends 7 base units of token 0.0.5 from the payer.");
+    expect(r.reasons).toContain("This transaction sends 1 NFT(s) from the payer: 0.0.6 #3.");
+    expect(r.reasons).toContain(TOKEN_HISTORY_REASON);
+  });
+
+  it("words an empty history plainly", () => {
+    expect(evaluateTx({ tx: sendHbar(1), history: [], payerFound: true }).reasons[0]).toBe("The payer has no recent transactions on record; this one sends 0.00000001 HBAR.");
+  });
+
+  it("refuses an amount that is not an integer rather than read it as zero", () => {
+    const tx: DecodedTx = { ...base, allowances: [{ kind: "hbar", owner: null, spender: "0.0.3", tinybars: "lots" }] };
+    expect(() => evaluateTx({ tx, history: history(), payerFound: true })).toThrow("not an integer");
   });
 
   it("blocks an account key change and an account deletion", () => {
@@ -108,13 +126,19 @@ describe("evaluateTx", () => {
         { kind: "token", tokenId: "0.0.5", owner: "0.0.1001", spender: "0.0.3", amount: "9223372036854775807" },
         { kind: "nft", tokenId: "0.0.6", owner: "0.0.1001", spender: "0.0.3", serials: null, allSerials: true },
         { kind: "token", tokenId: "0.0.8", owner: "0.0.1001", spender: "0.0.3", amount: "0" },
+        { kind: "nft", tokenId: "0.0.9", owner: "0.0.1001", spender: "0.0.3", serials: [], allSerials: false },
       ],
     };
     const r = evaluateTx({ tx, history: history(), payerFound: true });
     expect(r.verdict).toBe("block");
     expect(r.score).toBe(100);
-    expect(codes(r)).toEqual(["allowance_hbar", "allowance_unlimited", "allowance_nft_all", "allowance_removed"]);
+    expect(codes(r)).toEqual(["allowance_hbar", "allowance_unlimited", "allowance_nft_all", "allowance_removed", "allowance_removed"]);
     expect(r.reasons[0]).toBe("This transaction lets 0.0.3 spend up to 10 HBAR from 0.0.1001 without asking again.");
+  });
+
+  it("treats an HBAR allowance at the int64 ceiling as unlimited", () => {
+    const tx: DecodedTx = { ...base, allowances: [{ kind: "hbar", owner: null, spender: "0.0.3", tinybars: "9223372036854775807" }] };
+    expect(codes(evaluateTx({ tx, history: history(), payerFound: true }))).toEqual(["allowance_unlimited"]);
   });
 
   it("warns on a contract approve call and on token key and treasury changes", () => {
@@ -130,15 +154,14 @@ describe("evaluateTx", () => {
     expect(evaluateTx({ tx: token, history: history(), payerFound: true })).toMatchObject({ verdict: "warn", score: 60 });
   });
 
-  it("marks a type it does not decode as low confidence", () => {
+  it("warns, at low confidence, on a type it does not decode", () => {
     const r = evaluateTx({ tx: { ...base, type: "scheduleCreate" }, history: history(), payerFound: true });
-    expect(r).toMatchObject({ confidence: "low", findings: [{ code: "type_not_decoded" }] });
+    expect(r).toMatchObject({ verdict: "warn", confidence: "low", findings: [{ code: "type_not_decoded" }] });
   });
 
-  it("notes a missing payer, existing signatures and a cut list", () => {
-    const r = evaluateTx({ tx: { ...base, signatureCount: 2, truncated: true }, history: null, payerFound: false });
+  it("notes a missing payer and existing signatures", () => {
+    const r = evaluateTx({ tx: { ...base, signatureCount: 2 }, history: null, payerFound: false });
     expect(codes(r)).toEqual(["payer_not_found", "already_signed"]);
-    expect(r.reasons).toContain(TRUNCATED_REASON);
     expect(r.confidence).toBe("medium");
   });
 });

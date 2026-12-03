@@ -27,7 +27,6 @@ const TINYBARS_PER_HBAR = 100_000_000n;
 export const NO_EVIDENCE_REASON = "No allowance grants, key changes or unusual amounts found in this transaction.";
 export const HISTORY_UNREAD_REASON = "The payer's recent transactions could not be read, so amounts were not compared with its history.";
 export const TOKEN_HISTORY_REASON = "Token amounts were not compared with history: only the payer's HBAR history is read.";
-export const TRUNCATED_REASON = "The transaction lists more entries than were read; only the first 25 of each kind were checked.";
 
 export interface TxFacts {
   tx: DecodedTx;
@@ -46,12 +45,10 @@ export function formatHbar(tinybars: bigint): string {
   return `${neg ? "-" : ""}${whole}${frac ? `.${frac}` : ""} HBAR`;
 }
 
+/** Amounts come from the SDK as integer strings; anything else is a decode fault, never a zero. */
 const big = (s: string): bigint => {
-  try {
-    return BigInt(s);
-  } catch {
-    return 0n;
-  }
+  if (!/^-?\d+$/.test(s)) throw new Error(`tx rules: amount "${s}" is not an integer`);
+  return BigInt(s);
 };
 
 /** HBAR the payer sends: its debits in the transfer list plus any amount paid into a contract. */
@@ -72,6 +69,14 @@ function allowanceFindings(tx: DecodedTx): Finding[] {
     if (a.kind === "hbar") {
       const amount = big(a.tinybars);
       if (amount === 0n) return { code: "allowance_removed", severity: "info", points: 0, reason: `This transaction removes ${spender}'s HBAR allowance on ${owner}.` };
+      if (amount >= UNLIMITED_FROM) {
+        return {
+          code: "allowance_unlimited",
+          severity: "high",
+          points: 50,
+          reason: `This transaction lets ${spender} take an effectively unlimited amount of HBAR from ${owner}.`,
+        };
+      }
       return {
         code: "allowance_hbar",
         severity: "high",
@@ -105,11 +110,14 @@ function allowanceFindings(tx: DecodedTx): Finding[] {
         reason: `This transaction lets ${spender} transfer every NFT of token ${a.tokenId} that ${owner} holds, now or later.`,
       };
     }
+    if (!a.serials || a.serials.length === 0) {
+      return { code: "allowance_removed", severity: "info", points: 0, reason: `This transaction names no serials of token ${a.tokenId} for ${spender}, so it grants no NFT allowance.` };
+    }
     return {
       code: "allowance_nft",
       severity: "medium",
       points: 15,
-      reason: `This transaction lets ${spender} transfer NFT serials ${(a.serials ?? []).join(", ") || "(none named)"} of token ${a.tokenId} from ${owner}.`,
+      reason: `This transaction lets ${spender} transfer NFT serials ${a.serials.join(", ")} of token ${a.tokenId} from ${owner}.`,
     };
   });
 }
@@ -200,7 +208,8 @@ function typeFindings(tx: DecodedTx): Finding[] {
     {
       code: "type_not_decoded",
       severity: "medium",
-      points: 15,
+      // Enough to warn on its own: what the rules cannot see is never allowed by default.
+      points: WARN_AT,
       reason: `This is a ${tx.type} transaction, which Preflight does not decode in detail, so what it moves was not checked.`,
     },
   ];
@@ -218,7 +227,10 @@ function amountFindings(tx: DecodedTx, history: RecentTransaction[] | null): Fin
         code: "amount_no_history",
         severity: "medium",
         points: 15,
-        reason: `The payer sent no HBAR in its last ${n} transactions; this one sends ${sends}.`,
+        reason:
+          n === 0
+            ? `The payer has no recent transactions on record; this one sends ${sends}.`
+            : `The payer sent no HBAR in its last ${n} transactions; this one sends ${sends}.`,
       },
     ];
   }
@@ -254,6 +266,25 @@ function amountFindings(tx: DecodedTx, history: RecentTransaction[] | null): Fin
   ];
 }
 
+/** Tokens and NFTs leaving the payer. Not compared with history, so stated, never left to the model. */
+function tokenOutflowFindings(tx: DecodedTx): Finding[] {
+  const out: Finding[] = [];
+  const debits = new Map<string, bigint>();
+  for (const t of tx.tokenTransfers) {
+    const amount = big(t.amount);
+    if (t.account === tx.payer && amount < 0n) debits.set(t.tokenId, (debits.get(t.tokenId) ?? 0n) - amount);
+  }
+  for (const [tokenId, amount] of debits) {
+    out.push({ code: "token_outflow", severity: "low", points: 10, reason: `This transaction sends ${amount} base units of token ${tokenId} from the payer.` });
+  }
+  const nfts = tx.nftTransfers.filter((t) => t.sender === tx.payer);
+  if (nfts.length > 0) {
+    const what = nfts.slice(0, 10).map((t) => `${t.tokenId} #${t.serial}`).join(", ") + (nfts.length > 10 ? ` and ${nfts.length - 10} more` : "");
+    out.push({ code: "nft_outflow", severity: "low", points: 10, reason: `This transaction sends ${nfts.length} NFT(s) from the payer: ${what}.` });
+  }
+  return out;
+}
+
 function payerFindings(tx: DecodedTx, payerFound: boolean | null): Finding[] {
   const out: Finding[] = [];
   if (payerFound === false) {
@@ -279,6 +310,7 @@ export function evaluateTx(f: TxFacts): RulesResult {
     ...contractFindings(f.tx),
     ...typeFindings(f.tx),
     ...amountFindings(f.tx, f.history),
+    ...tokenOutflowFindings(f.tx),
     ...payerFindings(f.tx, f.payerFound),
   ];
   const findings = [...all].sort((a, b) => rank(a.severity) - rank(b.severity));
@@ -287,12 +319,11 @@ export function evaluateTx(f: TxFacts): RulesResult {
   const verdict: Verdict = critical || score >= BLOCK_AT ? "block" : score >= WARN_AT ? "warn" : "allow";
 
   const notDecoded = !DECODED_TYPES.has(f.tx.type);
-  const confidence: Confidence = notDecoded ? "low" : f.history === null || f.payerFound !== true || f.tx.truncated ? "medium" : "high";
+  const confidence: Confidence = notDecoded ? "low" : f.history === null || f.payerFound !== true ? "medium" : "high";
 
   const scored = findings.filter((x) => x.severity !== "info");
   const reasons = scored.length > 0 ? findings.map((x) => x.reason) : [NO_EVIDENCE_REASON, ...findings.map((x) => x.reason)];
   if (f.history === null && payerOutflowTinybars(f.tx) > 0n) reasons.push(HISTORY_UNREAD_REASON);
   if (f.tx.tokenTransfers.some((t) => t.account === f.tx.payer && big(t.amount) < 0n)) reasons.push(TOKEN_HISTORY_REASON);
-  if (f.tx.truncated) reasons.push(TRUNCATED_REASON);
   return { verdict, score, confidence, findings, reasons };
 }
