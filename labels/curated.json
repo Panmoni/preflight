@@ -81,5 +81,47 @@
       "sourceUrl": "https://docs.saucerswap.finance/developerx/contract-deployments",
       "sourceDate": "2026-12-03"
     }
+  ],
+  "exploits": [
+    {
+      "account": "0.0.2015705",
+      "category": "exploit",
+      "name": "Hedera HSCS precompile exploit, March 2023: attacker account that deployed the exploit contract",
+      "txId": "0.0.2015705-1678215654-200464051",
+      "sourceUrl": "https://hedera.com/blog/analysis-remediation-of-the-precompile-attack-on-the-hedera-network",
+      "sourceDate": "2023-03-11"
+    },
+    {
+      "account": "0.0.2015717",
+      "category": "exploit",
+      "name": "Hedera HSCS precompile exploit, March 2023: attacker account that received the drained pool tokens",
+      "txId": "0.0.2015717-1678354301-249281606",
+      "sourceUrl": "https://hedera.com/blog/analysis-remediation-of-the-precompile-attack-on-the-hedera-network",
+      "sourceDate": "2023-03-11"
+    },
+    {
+      "account": "0.0.2015837",
+      "category": "exploit",
+      "name": "Hedera HSCS precompile exploit, March 2023: attacker's authorization contract",
+      "txId": "0.0.2015705-1678215654-200464051",
+      "sourceUrl": "https://hedera.com/blog/analysis-remediation-of-the-precompile-attack-on-the-hedera-network",
+      "sourceDate": "2023-03-11"
+    },
+    {
+      "account": "0.0.2015850",
+      "category": "exploit",
+      "name": "Hedera HSCS precompile exploit, March 2023: attacker's token-extraction contract",
+      "txId": "0.0.2015717-1678295172-757995189",
+      "sourceUrl": "https://hedera.com/blog/analysis-remediation-of-the-precompile-attack-on-the-hedera-network",
+      "sourceDate": "2023-03-11"
+    },
+    {
+      "account": "0.0.10633526",
+      "category": "exploit",
+      "name": "Bonzo Lend oracle exploit, July 2026: attacker wallet that received the drained USDC",
+      "txId": "0.0.995584-1783731103-632042789",
+      "sourceUrl": "https://rekt.news/bonzo-finance-rekt",
+      "sourceDate": "2026-07-14"
+    }
   ]
 }
