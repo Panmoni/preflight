@@ -658,6 +658,7 @@ was written, and by whom, is in [AI_USAGE.md](AI_USAGE.md).
 | `@x402/core`, `@x402/express`, `@x402/hedera`, `@x402/fetch` | x402 payments: the paywall, settling on Hedera, and paying sellers |
 | `@hiero-ledger/sdk` | Hedera keys, transactions and HCS |
 | `@hashgraph/hedera-agent-kit` | The kit the plugin targets (a peer dependency) |
+| `zod` | Tool schemas in the Agent Kit plugin (an optional peer dependency) |
 | `@bloxchain/contracts`, `@bloxchain/sdk` | The governed treasury account behind the guard |
 | `viem` | EVM calls for ERC-8004 identity and the guard |
 | `@anthropic-ai/sdk` | The Claude Haiku fallback writer |
