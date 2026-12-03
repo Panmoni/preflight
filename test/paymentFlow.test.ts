@@ -680,6 +680,7 @@ describe("reconciling unsure settle outcomes", () => {
       signer,
       tokenCheck: async (input) => fakeOutcome(`c${++checkRuns}`, input),
       addressCheck: noAddress,
+      agentCheck: (i) => agentCheckFor(i),
       spendCap: createSpendCap(db, baseConfig.spendCapUsdMicroPerHour),
       txReader,
     });
