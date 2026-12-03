@@ -89,10 +89,20 @@ function success(subject: string, result: CheckResult): Envelope {
 function txSuccess(result: CheckResult): Envelope {
   const sha = result.transaction!.bytesSha256;
   const envelope = success(`transaction ${sha.slice(0, 16)}`, result);
+  const advice =
+    result.verdict === "block"
+      ? "Preflight blocks this transaction: do not sign it."
+      : "If you sign, sign only these bytes, unchanged.";
   return {
     raw: { ...envelope.raw, bytesMatch: true },
-    humanMessage: `${envelope.humanMessage} The verdict covers exactly these bytes (SHA-256 ${sha}); sign only these bytes, unchanged.`,
+    humanMessage: `${envelope.humanMessage} The verdict covers exactly these bytes (SHA-256 ${sha}). ${advice}`,
   };
+}
+
+/** A failed tx check: no verdict covers the transaction, so the agent must not sign on it. */
+function txFailure(err: unknown): Envelope {
+  const envelope = failure(err);
+  return { raw: { ...envelope.raw, bytesMatch: false }, humanMessage: `${envelope.humanMessage} No verdict covers this transaction; do not sign it on this check.` };
 }
 
 /** Reads a tool's JSON output back into the kit's { raw, humanMessage } shape. */
@@ -185,16 +195,19 @@ export function preflightPlugin(options: PreflightPluginOptions = {}): Plugin {
           method: "check_tx",
           name: "Preflight transaction check",
           description:
-            "Before you sign a Hedera transaction, have Preflight read it: pass the frozen, unsigned bytes (the RETURN_BYTES output) and get what it does in plain language, compared with the payer's history, with allow, warn or block. Deep tier, base price $0.10 in USDC, paid from your account; busy periods cost more. The tool checks that the verdict covers exactly the bytes you passed; if it reports hash_mismatch, do not sign.",
+            "Before you sign a Hedera transaction, have Preflight read it: pass the frozen, unsigned bytes (the RETURN_BYTES output) and get what it does in plain language, compared with the payer's history, with allow, warn or block. Deep tier, base price $0.10 in USDC, paid from your account; busy periods cost more. The tool checks that the verdict covers exactly the bytes you passed. On block, or on any error (hash_mismatch included), do not sign.",
           parameters: txParams,
           toolType: "transaction",
           outputParser,
           execute: async (client: Client, ctx: Context, params: z.infer<typeof txParams>) => {
+            let result: CheckResult;
             try {
-              return txSuccess(await clientFor(client, ctx).checkTx(params));
+              result = await clientFor(client, ctx).checkTx(params);
             } catch (err) {
-              return failure(err);
+              return txFailure(err);
             }
+            // Outside the try: the check is paid for, so nothing here may read as "before any payment".
+            return txSuccess(result);
           },
         },
       ];

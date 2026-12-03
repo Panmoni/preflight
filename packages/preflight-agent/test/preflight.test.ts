@@ -229,6 +229,40 @@ describe("check_tx", () => {
     expect(out.raw).toMatchObject({ status: "SUCCESS", check: "tx", bytesMatch: true, transaction: { bytesSha256: sha } });
     expect(out.humanMessage).toContain(sha);
     expect(out.humanMessage).toContain("covers exactly these bytes");
+    expect(out.humanMessage).toContain("If you sign, sign only these bytes");
+  });
+
+  it("tells the agent not to sign a blocked transaction", async () => {
+    const { fetchFn } = fake(async (req: Request) => {
+      const ok = okResponse(req);
+      const result = { ...RESULT, verdict: "block", check: "tx", tier: "deep", transaction: { bytesSha256: sha } };
+      return new Response(JSON.stringify(result), { status: 200, headers: ok.headers });
+    });
+    const out = await tools({ fetch: fetchFn }).check_tx!.execute(kitClient, {}, { transaction: hex });
+    expect(out.raw).toMatchObject({ status: "SUCCESS", verdict: "block" });
+    expect(out.humanMessage).toContain("do not sign it");
+    expect(out.humanMessage).not.toContain("If you sign");
+  });
+
+  it.each([
+    ["another kind of check", { check: "token", tier: "quick" }],
+    ["a cheaper tier", { check: "tx", tier: "quick" }],
+    ["an unknown verdict", { check: "tx", tier: "deep", verdict: "ALLOW" }],
+  ])("refuses %s, even with the right hash", async (_name, fields) => {
+    const { fetchFn } = fake(async (req: Request) => {
+      const ok = okResponse(req);
+      return new Response(JSON.stringify({ ...RESULT, ...fields, transaction: { bytesSha256: sha } }), { status: 200, headers: ok.headers });
+    });
+    const out = await tools({ fetch: fetchFn }).check_tx!.execute(kitClient, {}, { transaction: hex });
+    expect(out.raw).toMatchObject({ status: "ERROR", error: "malformed_result", bytesMatch: false });
+    expect(out.humanMessage).toContain("do not sign it on this check");
+  });
+
+  it("tells the agent not to sign after any failure", async () => {
+    const { fetchFn } = fake(() => new Response(JSON.stringify({ error: "internal_error" }), { status: 500 }));
+    const out = await tools({ fetch: fetchFn }).check_tx!.execute(kitClient, {}, { transaction: hex });
+    expect(out.raw).toMatchObject({ status: "ERROR", error: "internal_error", bytesMatch: false });
+    expect(out.humanMessage).toContain("No verdict covers this transaction");
   });
 
   it("takes hex with or without 0x", async () => {
@@ -262,16 +296,6 @@ describe("check_tx", () => {
     expect(out.humanMessage).not.toContain("can still settle");
   });
 
-  it("refuses a verdict on another kind of check, even with the right hash", async () => {
-    const { fetchFn } = fake(async (req: Request) => {
-      const ok = okResponse(req);
-      return new Response(JSON.stringify({ ...RESULT, transaction: { bytesSha256: sha } }), { status: 200, headers: ok.headers });
-    });
-    const out = await tools({ fetch: fetchFn }).check_tx!.execute(kitClient, {}, { transaction: hex });
-    expect(out.raw).toMatchObject({ status: "ERROR", error: "hash_mismatch" });
-    expect(out.humanMessage).toContain("is a token check");
-  });
-
   it("accepts the hash in upper case", async () => {
     const { fetchFn } = fake(deepResponse(() => sha.toUpperCase()));
     const out = await tools({ fetch: fetchFn }).check_tx!.execute(kitClient, {}, { transaction: hex });
@@ -299,7 +323,7 @@ describe("check_tx", () => {
   ])("sends nothing for %s", async (_name, transaction) => {
     const { fetchFn, requests } = fake();
     const preflight = createPreflight({ accountId: PAYER, privateKey: key, baseUrl: BASE, fetch: fetchFn });
-    await expect(preflight.checkTx({ transaction })).rejects.toThrow(/frozen Hedera transaction/);
+    await expect(preflight.checkTx({ transaction })).rejects.toMatchObject({ code: "invalid_transaction", paymentTx: undefined });
     expect(requests).toHaveLength(0);
   });
 

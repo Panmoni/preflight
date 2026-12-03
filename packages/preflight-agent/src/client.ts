@@ -264,6 +264,8 @@ const isResult = (v: unknown): v is CheckResult => {
   );
 };
 
+const VERDICTS: readonly unknown[] = ["allow", "warn", "block"];
+
 interface Payer {
   x402: x402Client;
   option: "maxPaymentUsd" | "maxDeepPaymentUsd";
@@ -373,13 +375,19 @@ export function createPreflightClient(options: PreflightClientOptions): Prefligh
     checkAgent: ({ tier = "quick", ...id }) => post("/v1/check/agent", id.agentId !== undefined ? { agentId: id.agentId, tier } : { uaid: id.uaid, tier }),
     checkTx: async ({ transaction }) => {
       const bytes = parseTxBytes(transaction);
-      if (!bytes) throw new Error(`transaction must be the bytes of a frozen Hedera transaction, raw or as hex or base64, at most ${MAX_TX_BYTES} bytes`);
+      if (!bytes) {
+        const message = `transaction must be the bytes of a frozen Hedera transaction, raw or as hex or base64, at most ${MAX_TX_BYTES} bytes. No payment was sent.`;
+        throw new PreflightError(0, "invalid_transaction", message, null);
+      }
       const sha = createHash("sha256").update(bytes).digest("hex");
       // Sent as hex, so Preflight reads exactly the bytes hashed here.
       return post("/v1/check/tx", { transaction: Buffer.from(bytes).toString("hex"), tier: "deep" }, deep, (r) => {
         const theirs = typeof r.transaction?.bytesSha256 === "string" ? r.transaction.bytesSha256.toLowerCase() : null;
-        if (r.check === "tx" && theirs === sha) return null;
-        const covers = r.check !== "tx" ? `is a ${String(r.check)} check` : theirs ? `covers bytes with SHA-256 ${theirs}` : "names no transaction hash";
+        if (r.check !== "tx" || r.tier !== "deep" || !VERDICTS.includes(r.verdict)) {
+          return { code: "malformed_result", detail: `Preflight's answer is not a Deep tx verdict (check ${String(r.check)}, tier ${String(r.tier)}, verdict ${String(r.verdict)}). Do not sign on it` };
+        }
+        if (theirs === sha) return null;
+        const covers = theirs ? `covers bytes with SHA-256 ${theirs}` : "names no transaction hash";
         return { code: "hash_mismatch", detail: `Preflight's verdict ${covers}, not this transaction's bytes (SHA-256 ${sha}). Do not sign on this verdict` };
       });
     },
