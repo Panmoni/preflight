@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { buildVersion, fetchSnapshot, MAINNET_MIRROR, OFAC_SDN_URL, UK_SANCTIONS_URL } from "../src/labels/snapshot.js";
+import { buildVersion, download, fetchSnapshot, MAINNET_MIRROR, OFAC_SDN_URL, UK_SANCTIONS_URL } from "../src/labels/snapshot.js";
 import { loadLabelSet } from "../src/labels/set.js";
 
 const EVM = "0x098b716b8aaf21512996dc57eb0615e2383e2f96";
@@ -81,5 +81,12 @@ describe("label set snapshots", () => {
       String(url) === OFAC_SDN_URL ? new Response(OFAC.slice(0, -40)) : fakeFetch()(url)) as typeof fetch;
     await expect(fetchSnapshot(dir, "s1", { fetchImpl: truncated })).rejects.toThrow();
     await expect(buildVersion(dir, "v1", "s1")).rejects.toThrow(/ENOENT/);
+  });
+
+  it("refuses a download shorter than its declared Content-Length", async () => {
+    const short = (async () => new Response("<a/>", { headers: { "content-length": "999" } })) as typeof fetch;
+    await expect(download(OFAC_SDN_URL, short)).rejects.toThrow(/sent 4 bytes but declared 999/);
+    const failed = (async () => new Response("nope", { status: 503 })) as typeof fetch;
+    await expect(download(OFAC_SDN_URL, failed)).rejects.toThrow(/answered 503/);
   });
 });

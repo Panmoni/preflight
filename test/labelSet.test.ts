@@ -167,8 +167,27 @@ describe("buildRows", () => {
     });
   });
 
-  it("stops on a mirror-node error instead of building a thinner set", async () => {
-    const failing: MirrorGet = async (path) => (path.includes("/contracts/") ? { status: 503, body: {} } : mirror(path));
-    await expect(buildRows({ ofacXml: OFAC, ukXml: UK, curated, mirror: failing })).rejects.toThrow(/503/);
+  it("adds a KYC revocation that is still in force", async () => {
+    const withKyc: MirrorGet = async (path) =>
+      path === txPath("TOKENREVOKEKYC")
+        ? { status: 200, body: { transactions: [{ entity_id: "0.0.6003", transaction_id: "0.0.439909-1764000000-9", consensus_timestamp: "1764000000.000000009" }], links: { next: null } } }
+        : path === "/api/v1/accounts/0.0.6003/tokens?token.id=0.0.456858"
+          ? { status: 200, body: { tokens: [{ token_id: "0.0.456858", freeze_status: "UNFROZEN", kyc_status: "REVOKED" }] } }
+          : mirror(path);
+    const { rows, counts } = await buildRows({ ofacXml: OFAC, ukXml: UK, curated, mirror: withKyc });
+    expect(rows).toContainEqual(
+      expect.objectContaining({ address: "hedera:mainnet:0.0.6003", label: "issuer-frozen", category: "kyc-revoked:USDC", tier: 2, source: expect.stringContaining("revoked KYC on USDC") }),
+    );
+    expect(counts).toMatchObject({ issuers: [{ kycRevokeTxs: 1, kycRevokedNow: 1, frozenNow: 1 }] });
+  });
+
+  it.each([
+    ["a must-pass contract read", "/api/v1/contracts/0.0.3045981", 503],
+    ["an issuer's transaction page", "/api/v1/transactions?page=2", 500],
+    ["an account's token relationship", "/api/v1/accounts/0.0.6001/tokens?token.id=0.0.456858", 500],
+    ["an EVM alias lookup", `/api/v1/accounts/${EVM}?transactions=false`, 429],
+  ])("stops on a mirror-node error in %s instead of building a thinner set", async (_, failingPath, status) => {
+    const failing: MirrorGet = async (path) => (path === failingPath ? { status, body: {} } : mirror(path));
+    await expect(buildRows({ ofacXml: OFAC, ukXml: UK, curated, mirror: failing })).rejects.toThrow(String(status));
   });
 });
