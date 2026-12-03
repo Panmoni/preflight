@@ -1,7 +1,8 @@
-// Entry point: load config, open the database, start the HTTP server.
+// Entry point: load config, open the database, start the balance alert and the HTTP server.
 
 import { HTTPFacilitatorClient } from "@x402/core/server";
 import { createApp } from "./app.js";
+import { createBalanceMonitor, loadBalanceAlertConfig, ntfyNotifier } from "./balanceAlert.js";
 import { loadConfig } from "./config.js";
 import { openDb } from "./db.js";
 import { accrueHosting } from "./hosting.js";
@@ -12,6 +13,9 @@ if (!process.env.PUBLIC_BASE_URL?.trim()) {
   console.warn(`PUBLIC_BASE_URL is unset: the agent card and identity headers advertise ${config.publicBaseUrl}`);
 }
 const facilitators = config.facilitatorUrls.map((url) => new HTTPFacilitatorClient({ url }));
+const alertConfig = loadBalanceAlertConfig();
+if (!alertConfig.ntfy) console.warn("NTFY_TOPIC is not set: balance alerts go to the log only");
+createBalanceMonitor({ db, config: alertConfig, notify: ntfyNotifier(alertConfig.ntfy) }).start();
 
 // Hosting accrues one ledger row per day: at boot, then hourly to pick up each new day.
 const hosting = config.hosting;

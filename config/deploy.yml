@@ -54,8 +54,13 @@ env:
     HEDERA_NETWORK: hedera:testnet
     FACILITATOR_URLS: https://x402.org/facilitator,https://api.testnet.blocky402.com
     DATABASE_PATH: /app/data/preflight.sqlite
+    DAILY_FIXED_COST_USD: "0.50"
+    BALANCE_CHECK_INTERVAL_MIN: 15
   secret:
     - PREFLIGHT_ACCOUNT_ID
+    # ntfy alert target; the topic name is the credential on public ntfy.sh.
+    - NTFY_TOPIC
+    - NTFY_TOKEN
 
 logging:
   driver: journald

@@ -15,6 +15,8 @@ The secrets manager supplies these when you run Kamal (for example
 | `PREFLIGHT_SSH_PORT` | SSH port (default `22`) |
 | `PREFLIGHT_HOSTNAME` | Public hostname, proxied by Cloudflare |
 | `PREFLIGHT_ACCOUNT_ID` | The agent's Hedera account (PAN-543) |
+| `NTFY_TOPIC` | ntfy topic for balance alerts (on public ntfy.sh the name is the secret) |
+| `NTFY_TOKEN` | ntfy access token, if the topic needs one (may be empty) |
 | `CLOUDFLARE_ORIGIN_CERT_PEM` | Cloudflare Origin CA certificate for the hostname, full PEM |
 | `CLOUDFLARE_ORIGIN_KEY_PEM` | Its private key, full PEM |
 
@@ -37,6 +39,14 @@ Run one paid testnet call against the public hostname and open the HashScan link
 ```sh
 SMOKE_BASE_URL=https://$PREFLIGHT_HOSTNAME pnpm smoke
 ```
+
+## Balance alert
+
+Every 15 minutes the service reads the agent account's USDC and HBAR from the mirror node.
+When the total drops below one day of costs it posts once to `NTFY_TOPIC`, and once more
+when the balance recovers. One day of costs is the larger of `DAILY_FIXED_COST_USD` (set in
+`config/deploy.yml`) and the ledger's costs over the last 24 hours. Three failed checks in a
+row also post an alert. Every alert is in the container log too (`kamal app logs`).
 
 ## Data and backups
 
