@@ -136,6 +136,7 @@ export function labelSetFromRows(version: string, rows: LabelRow[], network: Hed
 export interface LoadedLabelSet {
   set: LabelSet;
   manifest: SetManifest;
+  rows: LabelRow[];
 }
 
 /** Loads labels/sets/<version>, refusing a set.csv whose hash differs from its manifest. */
@@ -148,5 +149,5 @@ export function loadLabelSet(labelsDir: string, version: string, network: Hedera
   if (hash !== manifest.sha256) throw new Error(`label set ${version}: set.csv hashes to ${hash}, manifest says ${manifest.sha256}`);
   const rows = parseCsv(csv.toString("utf8"));
   if (rows.length !== manifest.rows) throw new Error(`label set ${version}: ${rows.length} rows, manifest says ${manifest.rows}`);
-  return { set: labelSetFromRows(version, rows, network), manifest };
+  return { set: labelSetFromRows(version, rows, network), manifest, rows };
 }
