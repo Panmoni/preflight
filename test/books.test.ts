@@ -56,7 +56,6 @@ describe("readBooks", () => {
       payers: { outsideCount: 0, named: [], unnamed: { count: 0, checks: 0, revenueUsd: "0.000000" } },
       recentChecks: [],
       policyHistory: [],
-      hcsPending: { count: 0, oldestAt: null, maxAttempts: 0 },
     });
     expect(books.totals.netUsd).toBe("0.000000");
   });
@@ -134,14 +133,6 @@ describe("readBooks", () => {
     expect(readBooks(db, opts).recentChecks[0]).toMatchObject({ tier: null, tokenId: null, verdict: null, score: null });
   });
 
-  it("shows HCS posts still waiting to go out", () => {
-    const db = openDb(":memory:");
-    const add = db.prepare("INSERT INTO hcs_outbox (topic_id, message_json, created_at, attempts, sent_at) VALUES ('0.0.5001', '{}', ?, ?, ?)");
-    add.run("2026-12-03T10:00:00.000Z", 3, null);
-    add.run("2026-12-03T11:00:00.000Z", 1, null);
-    add.run("2026-12-03T09:00:00.000Z", 1, "2026-12-03T09:00:01.000Z");
-    expect(readBooks(db, opts).hcsPending).toEqual({ count: 2, oldestAt: "2026-12-03T10:00:00.000Z", maxAttempts: 3 });
-  });
 
   it("lists the latest mode changes with the runway each was decided on, newest first", () => {
     const db = openDb(":memory:");

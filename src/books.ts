@@ -1,4 +1,5 @@
 // The public books (R15): what the dashboard shows, read from one instance's database.
+// Pending HCS posts come from hcs.ts's outboxStatus, added by the route.
 //
 // Each instance serves one network, so the testnet and mainnet books come from two
 // instances and the page puts them side by side. Revenue from builder-controlled
@@ -75,8 +76,6 @@ export interface BooksView {
   recentChecks: BooksCheck[];
   /** The latest mode and price changes, newest first: the runway over the period, as each was decided. */
   policyHistory: BooksPolicyEvent[];
-  /** HCS messages not yet posted. */
-  hcsPending: { count: number; oldestAt: string | null; maxAttempts: number };
 }
 
 export const RECENT_CHECKS = 20;
@@ -192,10 +191,6 @@ export function readBooks(db: Db, opts: BooksOptions): BooksView {
     };
   });
 
-  const outbox = db
-    .prepare("SELECT COUNT(*) AS n, MIN(created_at) AS oldest, COALESCE(MAX(attempts), 0) AS attempts FROM hcs_outbox WHERE sent_at IS NULL")
-    .get() as { n: number; oldest: string | null; attempts: number };
-
   return {
     network: opts.network,
     period: { from: span.first, to: span.last },
@@ -208,6 +203,5 @@ export function readBooks(db: Db, opts: BooksOptions): BooksView {
     },
     recentChecks,
     policyHistory,
-    hcsPending: { count: outbox.n, oldestAt: outbox.oldest, maxAttempts: outbox.attempts },
   };
 }

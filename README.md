@@ -257,8 +257,8 @@ the other network's instance, and the page shows both side by side, mainnet firs
   HashScan link.
 - **Runway over time:** the last 50 mode or price changes, each with the balance and runway
   it was decided on.
-- **HCS posts pending:** how many outbox messages have not gone out yet, the oldest one, and
-  the highest attempt count.
+- **HCS posts pending:** the same `hcs` block as `/v1/ledger`: how many messages have not
+  posted, the oldest one and its failed attempts, receipts waiting for a batch, and the topic.
 
 ## Published on HCS
 

@@ -106,10 +106,13 @@ function render(b, origin) {
   ));
 
   s.append(el("h3", "HCS posts pending"));
-  const h = b.hcsPending;
-  s.append(el("p", h.count === 0 ? "None: every post has gone out." :
-    h.count + " waiting since " + when(h.oldestAt) + ", up to " + h.maxAttempts + " attempt(s)" + (b.hcsTopicId ? "." : "; no HCS topic is set yet."), h.count === 0 ? "muted" : ""));
-  if (b.hcsTopicId) { const a = el("a", "HCS topic " + b.hcsTopicId); a.href = "https://hashscan.io/" + (b.network === "hedera:mainnet" ? "mainnet" : "testnet") + "/topic/" + encodeURIComponent(b.hcsTopicId); a.rel = "noopener noreferrer"; a.target = "_blank"; s.append(a); }
+  const h = b.hcs || {};
+  const hcsNotes = [h.unposted === 0 ? "None: every message has gone out." :
+    h.unposted + " message(s) waiting since " + when(h.oldestUnpostedAt) + "; the oldest has failed " + h.headAttempts + " time(s)."];
+  if (h.pendingReceipts > 0) hcsNotes.push(h.pendingReceipts + " check receipt(s) waiting for the next batch.");
+  if (!h.topicId) hcsNotes.push("No HCS topic is set yet, so messages queue until one is.");
+  s.append(el("p", hcsNotes.join(" "), h.unposted === 0 ? "muted" : ""));
+  if (typeof h.topicId === "string" && /^0\\.0\\.\\d+$/.test(h.topicId)) { const a = el("a", "HCS topic " + h.topicId); a.href = "https://hashscan.io/" + (b.network === "hedera:mainnet" ? "mainnet" : "testnet") + "/topic/" + h.topicId; a.rel = "noopener noreferrer"; a.target = "_blank"; s.append(a); }
   return s;
 }
 
