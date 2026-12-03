@@ -79,6 +79,8 @@ export type PayingKeyCheck = { checked: true } | { checked: false; reason: strin
  * raw bytes inside. Throws on a match, and on any definite mirror answer that leaves the check
  * undone (a 3xx, a 4xx, a body that is not JSON, another account, no key). Returns checked: false, with the reason, only when
  * the mirror node is down (a network error, a 5xx or a 429); the caller logs that loudly and starts.
+ * accountVar names the env variable that holds payTo, so a demo's check against MAIN_AGENT_ACCOUNT_ID
+ * (PAN-586) says which account it read.
  */
 export async function checkKeysNotPayingKey(
   mirrorUrl: string,
@@ -86,6 +88,7 @@ export async function checkKeysNotPayingKey(
   keys: readonly NamedKey[],
   fetchImpl: typeof fetch = fetch,
   timeoutMs = 4000,
+  accountVar = "PREFLIGHT_ACCOUNT_ID",
 ): Promise<PayingKeyCheck> {
   const url = `${mirrorUrl.replace(/\/+$/, "")}/api/v1/accounts/${payTo}`;
   let status: number;
@@ -105,23 +108,23 @@ export async function checkKeysNotPayingKey(
     try {
       body = JSON.parse(text) as AccountBody;
     } catch {
-      throw new Error(`mirror node returned an unreadable body for PREFLIGHT_ACCOUNT_ID ${payTo}; check MIRROR_NODE_URL`);
+      throw new Error(`mirror node returned an unreadable body for ${accountVar} ${payTo}; check MIRROR_NODE_URL`);
     }
   }
   // Only an outage skips. Any other answer is definite about this account, so it stops the boot.
   if (status >= 500 || status === 429) return { checked: false, reason: `mirror node returned ${status} for ${payTo}` };
-  if (!body) throw new Error(`mirror node returned ${status} for PREFLIGHT_ACCOUNT_ID ${payTo}; check MIRROR_NODE_URL and PREFLIGHT_ACCOUNT_ID`);
+  if (!body) throw new Error(`mirror node returned ${status} for ${accountVar} ${payTo}; check MIRROR_NODE_URL and ${accountVar}`);
   // Compared as numbers: the mirror node answers 0.0.0123 as 0.0.123.
   if (accountNumber(body.account) !== accountNumber(payTo)) {
-    throw new Error(`mirror node answered for ${String(body.account)} when asked for PREFLIGHT_ACCOUNT_ID ${payTo}`);
+    throw new Error(`mirror node answered for ${String(body.account)} when asked for ${accountVar} ${payTo}`);
   }
   if (typeof body.key?.key !== "string") {
-    throw new Error(`mirror node shows no key for PREFLIGHT_ACCOUNT_ID ${payTo}, so its keys cannot be checked against it`);
+    throw new Error(`mirror node shows no key for ${accountVar} ${payTo}, so its keys cannot be checked against it`);
   }
   const accountKey = body.key.key.toLowerCase();
   for (const [name, key] of keys) {
     if (publicKeysOfSecret(key).some((pub) => accountKey.includes(pub))) {
-      throw new Error(`${name} is the paying key of ${payTo}; give it its own key`);
+      throw new Error(`${name} is the paying key of ${payTo} (${accountVar}); give it its own key`);
     }
   }
   return { checked: true };

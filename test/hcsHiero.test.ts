@@ -162,6 +162,19 @@ describe("checkKeysNotPayingKey", () => {
     await expect(check({ HCS_OPERATOR_KEY: ecdsa.toStringDer() }, fetchImpl, padded)).rejects.toThrow(/HCS_OPERATOR_KEY is the paying key of 0\.0\.05005/);
   });
 
+  it("names the account variable it checked, so a demo's check against the main agent says so (PAN-586)", async () => {
+    const mainKey = accountKey("ED25519", ed.publicKey.toStringRaw());
+    await expect(checkKeysNotPayingKey(mirror, payTo, [signingKeyForCheck(ed.toStringDer())], mainKey, 4000, "MAIN_AGENT_ACCOUNT_ID")).rejects.toThrow(
+      /SIGNING_PRIVATE_KEY is the paying key of 0\.0\.5005 \(MAIN_AGENT_ACCOUNT_ID\)/,
+    );
+    await expect(checkKeysNotPayingKey(mirror, payTo, hcsKeyList(other), answer({ _status: "bad" }, 400), 4000, "MAIN_AGENT_ACCOUNT_ID")).rejects.toThrow(
+      /returned 400 for MAIN_AGENT_ACCOUNT_ID 0\.0\.5005/,
+    );
+    await expect(checkKeysNotPayingKey(mirror, payTo, hcsKeyList(other), answer({ account: payTo, key: null }), 4000, "MAIN_AGENT_ACCOUNT_ID")).rejects.toThrow(
+      /shows no key for MAIN_AGENT_ACCOUNT_ID/,
+    );
+  });
+
   it("refuses a malformed HCS key before reading the mirror node", async () => {
     const never = (async () => {
       throw new Error("must not be called");
