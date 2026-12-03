@@ -48,6 +48,24 @@ Preflight is also an agent with its own books. It earns from every check and pay
 inputs, and every revenue and cost row is public (see [The books](#the-books)). Its npm package
 is `preflight-agent`.
 
+## Live
+
+Each value is filled in as it goes live. "Pending" names what produces it.
+
+| What | Value |
+| --- | --- |
+| Agent account, testnet | Pending: `PREFLIGHT_ACCOUNT_ID` once funded |
+| Agent account, mainnet | Pending: `PREFLIGHT_MAINNET_ACCOUNT_ID` once funded |
+| Service | Pending: `PUBLIC_BASE_URL` once deployed |
+| Ledger | Pending: `<service>/v1/ledger` once deployed |
+| HCS topic | Pending: receipts and ledger rows go to one public topic |
+| ERC-8004 identity (testnet) | Pending: the agent ID `pnpm identity:register --send` prints |
+| HCS-14 UAID (mainnet) | Pending: the UAID `pnpm identity:uaid` prints |
+| Directory listing | Pending: the HOL link `pnpm directory:register --send` prints |
+| ENS | `preflight.eth` on Sepolia, pending registration |
+| npm | [`preflight-agent`](https://www.npmjs.com/package/preflight-agent), pending publish |
+| Label set | Pending v1 (see [Label set](#label-set)) |
+
 - Pre-event plan: [`docs/planning/`](docs/planning/)
 - AI usage: documented per file in `AI_USAGE.md` (added during the build)
 
