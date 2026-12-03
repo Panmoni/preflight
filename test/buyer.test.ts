@@ -178,6 +178,16 @@ describe("buyer", () => {
     expect(readLedger(db, "hedera:testnet").rowCount).toBe(0);
   });
 
+  it("reports the seller's reason when it refuses the payment with another 402", async () => {
+    const refusal = new Response("{}", {
+      status: 402,
+      headers: { "PAYMENT-REQUIRED": encodePaymentRequiredHeader({ ...terms([term()]), error: "invalid_exact_hedera_payload_signature_invalid" }) },
+    });
+    const { db, buyer } = setup([paymentRequired([term()]), refusal]);
+    await expect(buyer.buy(HBAR402_TOKEN_SNAPSHOT, "0.0.429274")).rejects.toThrow(/402: invalid_exact_hedera_payload_signature_invalid/);
+    expect(readLedger(db, "hedera:testnet").rowCount).toBe(0);
+  });
+
   it("books nothing when the settle receipt reports failure", async () => {
     const { db, buyer } = setup([paymentRequired([term()]), delivered(false)]);
     await expect(buyer.buy(HBAR402_TOKEN_SNAPSHOT, "0.0.429274")).rejects.toMatchObject({ stage: "deliver" });

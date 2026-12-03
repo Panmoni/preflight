@@ -81,7 +81,7 @@ const log = (level: "info" | "error", event: string, fields: Record<string, unkn
 
 /** The x402 HTTP client that signs with the agent's key. The library's own cap backs up the buyer's. */
 export function createAgentPaymentClient(network: HederaNetwork, payer: string, key: PrivateKey, maxPurchaseUsdMicro: number): x402HTTPClient {
-  const signer = createClientHederaSigner(payer, key, { network: network === "hedera:mainnet" ? "mainnet" : "testnet" });
+  const signer = createClientHederaSigner(payer, key, { network });
   const client = new x402Client().register(network, new ExactHederaScheme(signer));
   client.setSpendControls({ maxAmountPerPayment: false, allowedAssets: [{ network, asset: USDC[network], maxAmountPerPayment: String(maxPurchaseUsdMicro) }] });
   return new x402HTTPClient(client);
@@ -155,8 +155,15 @@ export function createBuyer(deps: BuyerDeps): Buyer {
         throw new PurchaseError(id, "deliver", `paid call failed: ${String(err)}`);
       }
       if (paid.status !== 200) {
-        log("error", "x402_purchase_failed", { product: id, subject, url, costUsdMicro, status: paid.status });
-        throw new PurchaseError(id, "deliver", `paid call returned ${paid.status}`);
+        // A seller that refuses the payment answers 402 again, with the reason in its terms.
+        let reason: string | undefined;
+        try {
+          reason = deps.http.getPaymentRequiredResponse((h) => paid.headers.get(h)).error;
+        } catch {
+          reason = undefined;
+        }
+        log("error", "x402_purchase_failed", { product: id, subject, url, costUsdMicro, status: paid.status, reason });
+        throw new PurchaseError(id, "deliver", `paid call returned ${paid.status}${reason ? `: ${reason}` : ""}`);
       }
 
       let settle: SettleResponse | null;
