@@ -18,7 +18,8 @@
     "identity:uaid": "node --env-file-if-exists=.env --import tsx scripts/uaid.ts",
     "buy": "node --env-file-if-exists=.env --import tsx scripts/buy.ts",
     "ens:records": "node --env-file-if-exists=.env --import tsx scripts/ens-records.ts",
-    "directory:register": "node --env-file-if-exists=.env --import tsx scripts/register-hol.ts"
+    "directory:register": "node --env-file-if-exists=.env --import tsx scripts/register-hol.ts",
+    "verify-receipt": "node --env-file-if-exists=.env --import tsx scripts/verifyReceipt.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.16.0",
