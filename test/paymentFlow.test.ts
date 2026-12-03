@@ -1,14 +1,16 @@
 // End-to-end payment flow through the real x402 middleware, against a fake facilitator.
 
 import request from "supertest";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FacilitatorClient } from "@x402/core/server";
 import type { PaymentPayload, PaymentRequirements, SettleResponse, VerifyResponse } from "@x402/core/types";
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from "@x402/core/http";
 import { AccountId, Hbar, TransactionId, TransferTransaction } from "@x402/hedera";
-import { createApp } from "../src/app.js";
+import { createApp, pricedTiers } from "../src/app.js";
+import { createPolicy, MODE_HOLD_MS, type Policy } from "../src/policy.js";
 import type { Config } from "../src/config.js";
 import { openDb, type Db } from "../src/db.js";
+import { recordLedgerRow } from "../src/ledger.js";
 import type { TokenCheckInput, TokenCheckOutcome } from "../src/checks/token.js";
 import { createSigner, verifySignedResult } from "../src/signing.js";
 
@@ -493,5 +495,128 @@ describe("agent identity in responses", () => {
     const replay = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN);
     expect(replay.body.agent).toEqual(first.body.agent);
     expect(replay.headers["x-agent-erc8004"]).toBe(ERC8004);
+  });
+});
+
+describe("adaptive policy at the paid route", () => {
+  let db: Db;
+  let facilitator: FakeFacilitator;
+  let checkRuns: number;
+  let balance: number;
+  let now: number;
+  let policy: Policy;
+
+  const make = () =>
+    createApp({
+      config: baseConfig,
+      db,
+      facilitators: facilitator,
+      signer,
+      policy,
+      tokenCheck: async (input) => {
+        checkRuns++;
+        return fakeOutcome(`c${checkRuns}`, input);
+      },
+    });
+  const amountAsked = async (app: Parameters<typeof request>[0], body: object) => {
+    const res = await request(app).post("/v1/check/token").send(body);
+    expect(res.status).toBe(402);
+    return decodePaymentRequiredHeader(res.headers["payment-required"] ?? "").accepts[0]!.amount;
+  };
+
+  beforeEach(() => {
+    db = openDb(":memory:");
+    facilitator = new FakeFacilitator();
+    checkRuns = 0;
+    balance = 100_000_000;
+    now = Date.parse("2026-12-05T12:00:00.000Z");
+    policy = createPolicy({ db, config: baseConfig, routes: pricedTiers(baseConfig), fetchBalanceUsdMicro: async () => balance, now: () => now });
+    vi.spyOn(console, "log").mockImplementation(() => {});
+  });
+
+  it("asks for the demand price once requests pass the threshold", async () => {
+    const app = make();
+    await policy.evaluate();
+    for (let i = 0; i < 31; i++) await request(app).post("/v1/check/token").send(TOKEN);
+    await policy.evaluate();
+    expect(await amountAsked(app, TOKEN)).toBe("7500"); // $0.005 + 50%
+    expect(await amountAsked(app, { ...TOKEN, tier: "standard" })).toBe("30000");
+  });
+
+  it("raises Standard by 25% in Lean and leaves Quick alone", async () => {
+    balance = 10_000_000; // $10 at $1 a day: 10 days, Lean
+    recordLedgerRow(db, {
+      kind: "cost",
+      direction: "out",
+      counterparty: "DeepInfra",
+      amountAtomic: "1000000",
+      asset: "USD",
+      usdMicro: 1_000_000,
+      purpose: "inference",
+      evidence: { invoiceLine: "test" },
+      dedupeKey: "burn",
+      at: new Date(now - 60_000).toISOString(),
+    });
+    expect((await policy.evaluate()).mode).toBe("lean");
+    const app = make();
+    expect(await amountAsked(app, TOKEN)).toBe("5000");
+    expect(await amountAsked(app, { ...TOKEN, tier: "standard" })).toBe("25000");
+  });
+
+  it("takes only Quick in Survival", async () => {
+    balance = 2_000_000; // $2 at $1 a day: 2 days, Survival
+    recordLedgerRow(db, {
+      kind: "cost",
+      direction: "out",
+      counterparty: "DeepInfra",
+      amountAtomic: "1000000",
+      asset: "USD",
+      usdMicro: 1_000_000,
+      purpose: "inference",
+      evidence: { invoiceLine: "test" },
+      dedupeKey: "burn",
+      at: new Date(now - 60_000).toISOString(),
+    });
+    expect((await policy.evaluate()).mode).toBe("survival");
+    const app = make();
+    const standard = await request(app).post("/v1/check/token").send({ ...TOKEN, tier: "standard" });
+    expect(standard.status).toBe(503);
+    expect(standard.body).toMatchObject({ error: "unavailable_in_mode", mode: "survival" });
+    expect(await amountAsked(app, TOKEN)).toBe("5000");
+  });
+
+  it("refuses new work in Hibernate before the paywall, but still answers a paid replay", async () => {
+    const app = make();
+    await policy.evaluate();
+    const header = await payFor(app);
+    expect((await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN)).status).toBe(200);
+
+    balance = 0;
+    now += MODE_HOLD_MS;
+    expect((await policy.evaluate()).mode).toBe("hibernate");
+
+    const fresh = await request(app).post("/v1/check/token").send(TOKEN);
+    expect(fresh.status).toBe(503);
+    expect(fresh.body).toMatchObject({ error: "unavailable_in_mode", mode: "hibernate" });
+    expect(fresh.headers["payment-required"]).toBeUndefined();
+
+    const replay = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN);
+    expect(replay.status).toBe(200);
+    expect(replay.body.checkId).toBe("c1");
+    expect(checkRuns).toBe(1);
+    expect(facilitator.settleCalls).toBe(1);
+  });
+
+  it("serves the mode, runway and prices at GET /v1/policy", async () => {
+    await policy.evaluate();
+    const res = await request(make()).get("/v1/policy");
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      instance: "main",
+      mode: "healthy",
+      runwayDays: "unlimited",
+      balanceUsd: "100.000000",
+      prices: { quick: "0.005000", standard: "0.020000" },
+    });
   });
 });

@@ -275,7 +275,8 @@ export function createPolicy(deps: PolicyDeps): Policy {
     price(route) {
       const p = routes[route];
       if (!p) throw new Error(`policy: no price for route ${route}`);
-      return `$${formatUsd(priceUsdMicro(p, effectiveMode(), demand, demandPriceUpPct))}`;
+      // Trailing zeros dropped: "$0.005", the form the config and agent card use.
+      return `$${formatUsd(priceUsdMicro(p, effectiveMode(), demand, demandPriceUpPct)).replace(/\.?0+$/, "")}`;
     },
     allows: (tier) => modeAllows(effectiveMode(), tier),
   };

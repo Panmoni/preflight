@@ -1,7 +1,7 @@
 // Entry point: load config, open the database, start the balance alert and the HTTP server.
 
 import { HTTPFacilitatorClient } from "@x402/core/server";
-import { createApp } from "./app.js";
+import { createApp, createDefaultPolicy } from "./app.js";
 import { createBalanceMonitor, loadBalanceAlertConfig, ntfyNotifier } from "./balanceAlert.js";
 import { createTokenCheck } from "./checks/token.js";
 import { loadConfig } from "./config.js";
@@ -69,7 +69,17 @@ const tokenCheck = createTokenCheck({
     log("warn", { event: "llm_failed", provider: writer.provider, model: writer.model, status: outcome.status, detail: outcome.detail }),
 });
 
-const server = createApp({ config, db, facilitators, tokenCheck, signer }).listen(config.port, () => {
+// The adaptive policy re-reads the balance and the books every minute. The first
+// evaluation runs before the server listens, so the first 402 already carries its prices.
+const policy = createDefaultPolicy(config, db);
+const evaluatePolicy = () =>
+  policy.evaluate().catch((err: unknown) => {
+    console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "policy_evaluate_failed", error: String(err) }));
+  });
+await evaluatePolicy();
+setInterval(evaluatePolicy, 60_000).unref();
+
+const server = createApp({ config, db, facilitators, tokenCheck, signer, policy }).listen(config.port, () => {
   console.log(`preflight listening on :${config.port} (${config.network}, pay to ${config.payTo}, signing key ${signer.publicKey})`);
 });
 

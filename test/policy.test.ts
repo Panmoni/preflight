@@ -114,8 +114,8 @@ describe("createPolicy", () => {
     now += 1;
     const s = await p.evaluate();
     expect(s).toMatchObject({ mode: "lean", runwayDays: 10, netBurn24hUsd: "10.000000" });
-    expect(p.price(STANDARD)).toBe("$0.025000");
-    expect(p.price(QUICK)).toBe("$0.001000");
+    expect(p.price(STANDARD)).toBe("$0.025");
+    expect(p.price(QUICK)).toBe("$0.001");
     expect(events(db).map((e) => [e.previous_mode, e.mode])).toEqual([
       [null, "healthy"],
       ["healthy", "lean"],
@@ -145,7 +145,7 @@ describe("createPolicy", () => {
     for (let i = 0; i < 31; i++) p.recordRequest();
     let s = await p.evaluate();
     expect(s).toMatchObject({ demandPricing: true, requestsPerMinute: 31 });
-    expect(p.price(QUICK)).toBe("$0.001500");
+    expect(p.price(QUICK)).toBe("$0.0015");
     expect(outbox(db)[1]).toMatchObject({ demandPricing: true, prices: { [QUICK]: "0.001500" } });
 
     now += 2 * MIN; // traffic gone, but demand pricing holds its minimum
@@ -153,7 +153,7 @@ describe("createPolicy", () => {
     now = T0 + SURGE_MIN_MS;
     s = await p.evaluate();
     expect(s.demandPricing).toBe(false);
-    expect(p.price(QUICK)).toBe("$0.001000");
+    expect(p.price(QUICK)).toBe("$0.001");
     expect(outbox(db)).toHaveLength(3);
   });
 

@@ -1,15 +1,17 @@
-// The Express app: per-IP rate limit, the free ledger route, input validation,
-// then the x402 paywall in front of the paid check routes.
+// The Express app: per-IP rate limit, the free ledger and policy routes, input
+// validation, the policy gate, then the x402 paywall in front of the paid check routes.
 
 import express, { type ErrorRequestHandler, type Express, type RequestHandler } from "express";
 import type { FacilitatorClient } from "@x402/core/server";
 import { decodePaymentSignatureHeader } from "@x402/core/http";
 import { paymentMiddleware, x402ResourceServer } from "@x402/express";
 import { ExactHederaScheme } from "@x402/hedera/exact/server";
-import type { Config, HederaNetwork } from "./config.js";
+import { mirrorUsdcBalance } from "./balance.js";
+import { usdToMicro, type Config, type HederaNetwork } from "./config.js";
 import type { Db } from "./db.js";
 import { formatUsd, readLedger, recordLedgerRow } from "./ledger.js";
 import { paymentIdOf, registerPaymentHooks, type SettledPayment } from "./payments.js";
+import { createPolicy, type Policy, type PricedRoute } from "./policy.js";
 import { createRateLimiter, ipRateLimit } from "./rateLimit.js";
 import { createSpendCap } from "./spendCap.js";
 import { AGENT_CARD_PATH, agentIdentity, buildAgentCard, identityHeaders } from "./identity.js";
@@ -22,9 +24,28 @@ export interface AppDeps {
   facilitators: FacilitatorClient | FacilitatorClient[];
   tokenCheck: TokenCheck;
   signer: Signer;
+  /** The adaptive policy; built from config with a mirror-node balance when omitted. */
+  policy?: Policy;
 }
 
 const TOKEN_ROUTE = "/v1/check/token";
+
+/** Each tier's base price, before the policy's Lean and demand uplifts. */
+export function pricedTiers(config: Config): Record<Tier, PricedRoute> {
+  return {
+    quick: { tier: "quick", baseUsdMicro: usdToMicro("PRICE_QUICK_USD", config.priceQuickUsd) },
+    standard: { tier: "standard", baseUsdMicro: usdToMicro("PRICE_STANDARD_USD", config.priceStandardUsd) },
+  };
+}
+
+export function createDefaultPolicy(config: Config, db: Db): Policy {
+  return createPolicy({
+    db,
+    config,
+    routes: pricedTiers(config),
+    fetchBalanceUsdMicro: mirrorUsdcBalance(config.network, config.payTo),
+  });
+}
 
 /** The tier a validated body asks for; Quick when it names none. */
 const tierOf = (body: unknown): Tier => ((body as { tier?: Tier } | undefined)?.tier === "standard" ? "standard" : "quick");
@@ -45,7 +66,9 @@ const validateTokenBody: RequestHandler = (req, res, next) => {
 
 export function createApp(deps: AppDeps): Express {
   const { config, db, tokenCheck, signer } = deps;
-  const priceOf = (tier: Tier) => `$${tier === "standard" ? config.priceStandardUsd : config.priceQuickUsd}`;
+  const policy = deps.policy ?? createDefaultPolicy(config, db);
+  // Read per request, so a mode or demand change reprices the next 402.
+  const priceOf = (tier: Tier) => policy.price(tier);
 
   const scheme = new ExactHederaScheme();
   // Prices are set in USD and settle in the network's default USDC, whose 6 decimals make
@@ -119,10 +142,38 @@ export function createApp(deps: AppDeps): Express {
     res.json(agentCard);
   });
 
+  // The agent's mode, runway, demand and current prices.
+  app.get("/v1/policy", (_req, res) => {
+    res.json(policy.state());
+  });
+
   app.use(express.json({ limit: "16kb" }));
 
-  // Validate before the paywall, so a malformed request is never asked to pay.
-  app.post(TOKEN_ROUTE, validateTokenBody);
+  const settledPayment = db.prepare("SELECT 1 FROM consumed_payments WHERE payment_id = ? AND status = 'settled'");
+  // Counts demand, then refuses work the current mode does not take (Survival: Quick only;
+  // Hibernate: nothing). A paid replay of finished work is still answered from the payment record.
+  const policyGate: RequestHandler = (req, res, next) => {
+    policy.recordRequest();
+    const tier = tierOf(req.body);
+    if (policy.allows(tier)) return next();
+    const header = req.get("payment-signature") ?? req.get("x-payment");
+    if (header) {
+      try {
+        if (settledPayment.get(paymentIdOf(decodePaymentSignatureHeader(header))) !== undefined) return next();
+      } catch {
+        // An undecodable header is not a replay; refuse it like any new request.
+      }
+    }
+    const { mode } = policy.state();
+    res
+      .status(503)
+      .set("Retry-After", "900")
+      .json({ error: "unavailable_in_mode", mode, message: `Preflight is in ${mode} mode and is not taking ${tier} checks` });
+  };
+
+  // Validate before the paywall, so a malformed request is never asked to pay, and gate on
+  // the mode before it, so a refused request is never charged.
+  app.post(TOKEN_ROUTE, validateTokenBody, policyGate);
 
   app.use(
     paymentMiddleware(
