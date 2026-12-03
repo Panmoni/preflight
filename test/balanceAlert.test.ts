@@ -309,7 +309,7 @@ describe("loadBalanceAlertConfig", () => {
   });
 
   it("uses mainnet USDC on mainnet", () => {
-    const c = loadBalanceAlertConfig({ ...env, HEDERA_NETWORK: "hedera:mainnet" });
+    const c = loadBalanceAlertConfig({ ...env, HEDERA_NETWORK: "hedera:mainnet", NTFY_TOPIC: "t" });
     expect(c.usdcTokenId).toBe("0.0.456858");
     expect(c.mirrorNodeUrl).toBe("https://mainnet.mirrornode.hedera.com");
   });
@@ -331,6 +331,13 @@ describe("loadBalanceAlertConfig", () => {
     expect(() => loadBalanceAlertConfig({ ...env, NODE_ENV: "production" })).toThrow(/NTFY_TOPIC must be set/);
     expect(loadBalanceAlertConfig({ ...env, NODE_ENV: "production", BALANCE_CHECK_INTERVAL_MIN: "0" }).intervalMs).toBe(0);
     expect(loadBalanceAlertConfig({ ...env, NODE_ENV: "production", NTFY_TOPIC: "t" }).ntfy?.topic).toBe("t");
+  });
+
+  it("refuses to start on mainnet without live alerts, in any environment", () => {
+    const mainnet = { ...env, HEDERA_NETWORK: "hedera:mainnet" };
+    expect(() => loadBalanceAlertConfig(mainnet)).toThrow(/NTFY_TOPIC must be set on mainnet/);
+    expect(() => loadBalanceAlertConfig({ ...mainnet, NTFY_TOPIC: "t", BALANCE_CHECK_INTERVAL_MIN: "0" })).toThrow(/BALANCE_CHECK_INTERVAL_MIN must be above 0 on mainnet/);
+    expect(loadBalanceAlertConfig({ ...mainnet, NTFY_TOPIC: "t" }).intervalMs).toBe(15 * 60_000);
   });
 
   it("turns the monitor off at interval 0", () => {

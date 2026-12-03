@@ -84,6 +84,11 @@ export function loadBalanceAlertConfig(env: NodeJS.ProcessEnv = process.env): Ba
   }
 
   const topic = env.NTFY_TOPIC || "";
+  // Mainnet holds real money: the float must never run without someone hearing about it.
+  if (network === "hedera:mainnet") {
+    if (intervalMs === 0) throw new Error("BALANCE_CHECK_INTERVAL_MIN must be above 0 on mainnet: the balance alert cannot be off");
+    if (!topic) throw new Error("NTFY_TOPIC must be set on mainnet, or balance alerts reach no one");
+  }
   if (!topic && intervalMs > 0 && env.NODE_ENV === "production") {
     throw new Error(
       "NTFY_TOPIC must be set in production, or balance alerts reach no one; set BALANCE_CHECK_INTERVAL_MIN=0 to turn the monitor off",
