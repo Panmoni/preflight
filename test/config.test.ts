@@ -228,3 +228,36 @@ describe("policy config", () => {
     expect(() => loadConfig({ ...base, DAILY_FIXED_COST_USD: "0" })).toThrow(/above 0/);
   });
 });
+
+describe("public books config", () => {
+  it("names no payer and has no peers by default", () => {
+    const c = loadConfig(base);
+    expect(c.booksPublicPayers).toEqual(new Map());
+    expect(c.booksPeerUrls).toEqual([]);
+  });
+
+  it("reads the payers who agreed to be named", () => {
+    const c = loadConfig({ ...base, BOOKS_PUBLIC_PAYERS: "0.0.8001=Team Alpha, 0.0.8002 = Beta Bot (v2)" });
+    expect([...c.booksPublicPayers]).toEqual([
+      ["0.0.8001", "Team Alpha"],
+      ["0.0.8002", "Beta Bot (v2)"],
+    ]);
+  });
+
+  it.each(["0.0.8001", "alice=Team", "0.0.8001=", "0.0.8001=<script>", `0.0.8001=${"x".repeat(41)}`, "0.0.8001=A,0.0.8001=B"])(
+    "refuses BOOKS_PUBLIC_PAYERS %j",
+    (raw) => {
+      expect(() => loadConfig({ ...base, BOOKS_PUBLIC_PAYERS: raw })).toThrow(/BOOKS_PUBLIC_PAYERS/);
+    },
+  );
+
+  it("reads peer origins and refuses anything but an https origin", () => {
+    expect(loadConfig({ ...base, BOOKS_PEER_URLS: "https://mainnet.preflight.example/, http://localhost:8403" }).booksPeerUrls).toEqual([
+      "https://mainnet.preflight.example",
+      "http://localhost:8403",
+    ]);
+    for (const raw of ["http://mainnet.preflight.example", "https://a.example/books", "https://u:p@a.example", "not a url"]) {
+      expect(() => loadConfig({ ...base, BOOKS_PEER_URLS: raw })).toThrow(/BOOKS_PEER_URLS/);
+    }
+  });
+});

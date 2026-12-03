@@ -54,6 +54,8 @@ const baseConfig: Config = {
   labelSetVersion: "none",
   ensName: null,
   ensLookup: null,
+  booksPublicPayers: new Map(),
+  booksPeerUrls: [],
   policy: { instance: "main", fixedCostUsdMicroPerDay: 500_000, demandRpmThreshold: 30, demandPriceUpPct: 50 },
   hcs: null,
   treasuryGuard: null,

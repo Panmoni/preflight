@@ -50,6 +50,10 @@ export interface Config {
   ensName: string | null;
   /** Where counterparty ENS names are looked up. Null: the lookup is off. */
   ensLookup: { rpcUrl: string; network: EnsNetwork } | null;
+  /** Payers who agreed to be named on the public books: account ID to public name. Everyone else is counted, never named. */
+  booksPublicPayers: Map<string, string>;
+  /** Origins of the other networks' instances, whose books the dashboard shows beside this one's. */
+  booksPeerUrls: string[];
   policy: PolicyConfig;
   /** Null until a topic exists: ledger rows, receipt roots and policy changes queue in the outbox. */
   hcs: HcsConfig | null;
@@ -102,6 +106,39 @@ function publicBaseUrl(raw: string | null, port: number): string {
     throw new Error("PUBLIC_BASE_URL must be an origin only, with no path, query or credentials");
   }
   return url.origin;
+}
+
+const PAYER_NAME = /^[\p{L}\p{N} .'&()_-]{1,40}$/u;
+
+/** "0.0.8001=Team Alpha,0.0.8002=Beta Bot": payers who gave permission to be named. */
+function publicPayers(raw: string | null): Map<string, string> {
+  const payers = new Map<string, string>();
+  for (const pair of (raw ?? "").split(",").map((p) => p.trim()).filter(Boolean)) {
+    const eq = pair.indexOf("=");
+    const account = pair.slice(0, eq).trim();
+    const name = pair.slice(eq + 1).trim();
+    if (eq < 0 || !ACCOUNT_ID.test(account) || !PAYER_NAME.test(name)) {
+      throw new Error(`BOOKS_PUBLIC_PAYERS must list account=name pairs like 0.0.8001=Team Alpha (name: up to 40 letters, digits, spaces or .'&()_-), got "${pair}"`);
+    }
+    if (payers.has(account)) throw new Error(`BOOKS_PUBLIC_PAYERS names ${account} twice`);
+    payers.set(account, name);
+  }
+  return payers;
+}
+
+/** Other networks' instances: https origins, fetched by the dashboard in the reader's browser. */
+function peerUrls(raw: string | null): string[] {
+  return (raw ?? "")
+    .split(",")
+    .map((u) => u.trim())
+    .filter(Boolean)
+    .map((u) => {
+      const url = httpsUrl("BOOKS_PEER_URLS", u, `"${u}" (e.g. https://mainnet.preflight.example)`);
+      if (url.pathname !== "/" || url.search || url.hash || url.username || url.password) {
+        throw new Error("BOOKS_PEER_URLS must list origins only, with no path, query or credentials");
+      }
+      return url.origin;
+    });
 }
 
 function agentId(raw: string | null): number | null {
@@ -398,6 +435,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     labelSetVersion: env.LABEL_SET_VERSION || "none",
     ensName: ensName(optional(env, "ENS_NAME")),
     ensLookup: ensLookup(env),
+    booksPublicPayers: publicPayers(optional(env, "BOOKS_PUBLIC_PAYERS")),
+    booksPeerUrls: peerUrls(optional(env, "BOOKS_PEER_URLS")),
     policy: policy(env, payTo),
     hcs: hcs(env, payTo),
     treasuryGuard: treasuryGuard(env),
