@@ -172,6 +172,23 @@ async function local(): Promise<void> {
   }
 }
 
+/**
+ * The guard only holds if its keys are apart: owner, agent and recovery must differ, the
+ * broadcaster may be the agent but never the owner or recovery, and no vendor may be any
+ * of them (a listed agent could pay itself the whole cap every day).
+ */
+function assertKeysSeparate(s: Setup): void {
+  const owner = s.owner.account!.address.toLowerCase();
+  const agent = s.agent.account!.address.toLowerCase();
+  const broadcaster = s.broadcaster.account!.address.toLowerCase();
+  const recovery = s.recovery.toLowerCase();
+  if (new Set([owner, agent, recovery]).size !== 3) throw new Error("owner, agent and recovery must be three different addresses");
+  if (broadcaster === owner || broadcaster === recovery) throw new Error("the broadcaster must not be the owner or the recovery address");
+  const keys = new Set([owner, agent, broadcaster, recovery]);
+  const bad = s.vendors.find((v) => keys.has(v.toLowerCase()));
+  if (bad) throw new Error(`vendor ${bad} is one of the guard's own keys`);
+}
+
 async function deploy(): Promise<void> {
   const chainId = Number(env("GUARD_CHAIN_ID"));
   if (chainId !== sepolia.id) throw new Error(`GUARD_CHAIN_ID ${chainId} is not supported; use ${sepolia.id} (Sepolia)`);
@@ -198,6 +215,7 @@ async function deploy(): Promise<void> {
     fundWei: parseEther(process.env.GUARD_FUND_ETH || "0.003"),
     timeLockSec: timeLockSeconds(),
   };
+  assertKeysSeparate(setup);
   const { account, guard } = await run(setup);
   log("\nAdd to the service's .env (GUARD_RPC_URL: the same URL as in .env.guard):");
   log("GUARD_RPC_URL=<your Sepolia RPC URL>");
