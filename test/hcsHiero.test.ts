@@ -241,6 +241,23 @@ describe("checkServerKeysNotPayingKeys", () => {
     );
   });
 
+  it("stops the boot on a definite answer for MAIN_AGENT_ACCOUNT_ID, and skips both accounts only on an outage", async () => {
+    const hollowMain = (async (url: string | URL | Request) => {
+      const account = String(url).split("/").pop() ?? "";
+      const key = account === mainAccount ? null : { _type: "ED25519", key: demoPaying.publicKey.toStringRaw() };
+      return new Response(JSON.stringify({ account, key }));
+    }) as typeof fetch;
+    await expect(checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, distinctKeys(), hollowMain)).rejects.toThrow(
+      /shows no key for MAIN_AGENT_ACCOUNT_ID 0\.0\.7007/,
+    );
+    const { fetchImpl } = mirrorFor([demoAccount, mainAccount]);
+    const results = await checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, distinctKeys(), fetchImpl);
+    expect(results.map((r) => [r.accountVar, r.checked])).toEqual([
+      ["PREFLIGHT_ACCOUNT_ID", false],
+      ["MAIN_AGENT_ACCOUNT_ID", false],
+    ]);
+  });
+
   it("reads nothing when the instance holds no keys", async () => {
     const { asked, fetchImpl } = mirrorFor();
     await expect(checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, [], fetchImpl)).resolves.toEqual([]);

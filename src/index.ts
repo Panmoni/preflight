@@ -31,8 +31,10 @@ const log = (level: "info" | "warn", fields: Record<string, unknown>) =>
 const config = loadConfig();
 // The paying key holds the float and must never sit on the VPS as an HCS key (PAN-581) or as the
 // response-signing key (PAN-585). When PREFLIGHT_PRIVATE_KEY shares this env, it is compared
-// directly; the mirror node check runs either way. A match throws and the service does not start;
-// a mirror node that is down skips the mirror check, which is logged here and alerted once ntfy is up.
+// directly; the mirror node check runs either way, against PREFLIGHT_ACCOUNT_ID and, on a demo
+// instance, against MAIN_AGENT_ACCOUNT_ID too (PAN-586). A match throws and the service does not
+// start; a mirror node that is down skips that account's check, which is logged here and alerted
+// once ntfy is up.
 const payingKeyText = process.env.PREFLIGHT_PRIVATE_KEY?.trim();
 if (payingKeyText) {
   const payingKey = parsePrivateKey("PREFLIGHT_PRIVATE_KEY", payingKeyText);

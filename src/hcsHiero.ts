@@ -151,7 +151,7 @@ export async function checkServerKeysNotPayingKeys(
   if (mainAgentAccountId) accounts.push(["MAIN_AGENT_ACCOUNT_ID", mainAgentAccountId]);
   const results: AccountKeyCheck[] = [];
   for (const [accountVar, account] of accounts) {
-    results.push({ accountVar, account, ...(await checkKeysNotPayingKey(mirrorUrl, account, keys, fetchImpl, 4000, accountVar)) });
+    results.push({ accountVar, account, ...(await checkKeysNotPayingKey(mirrorUrl, account, keys, fetchImpl, undefined, accountVar)) });
   }
   return results;
 }
