@@ -18,6 +18,7 @@
     "identity:uaid": "node --env-file-if-exists=.env --import tsx scripts/uaid.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
     "@x402/core": "2.33.0",
     "@x402/express": "2.33.0",
     "@x402/hedera": "2.33.0",
