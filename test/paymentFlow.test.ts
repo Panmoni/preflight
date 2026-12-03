@@ -8,7 +8,7 @@ import type { PaymentPayload, PaymentRequirements, SettleResponse, VerifyRespons
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from "@x402/core/http";
 import { AccountId, Hbar, TransactionId, TransferTransaction } from "@x402/hedera";
 import { basePrices, createApp } from "../src/app.js";
-import { paymentIdOf } from "../src/payments.js";
+import { findMisbookedRevenue, paymentIdOf } from "../src/payments.js";
 import { createPolicy, MODE_HOLD_MS, type Policy } from "../src/policy.js";
 import type { Config } from "../src/config.js";
 import { openDb, type Db } from "../src/db.js";
@@ -1021,6 +1021,28 @@ describe("reconciling unsure settle outcomes", () => {
     }
     const changes = lines.map((l) => JSON.parse(l)).filter((e) => e.event === "payment_transition" && e.paymentId === id);
     expect(changes).toEqual([expect.objectContaining({ from: "settle_failed", to: "settled", reason: "reconciled_settled" })]);
+  });
+});
+
+describe("finding revenue booked on another transaction", () => {
+  it("lists only payment revenue rows whose tx_id names another transaction", () => {
+    const db = openDb(":memory:");
+    const insert = db.prepare(
+      `INSERT INTO ledger (network, kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose, tx_id, dedupe_key)
+       VALUES ('hedera:testnet', ?, 'in', '0.0.8001', '5000', '0.0.429274', 5000, 'check', ?, ?)`,
+    );
+    // Its own transaction, in SDK form and in mirror-node form.
+    insert.run("revenue_external", "0.0.8001@1700000000.5", "payment:0.0.8001@1700000000.5");
+    insert.run("revenue_external", "0.0.8001-1700000000-000000006", "payment:0.0.8001@1700000000.6");
+    // Another transaction, and none at all.
+    insert.run("revenue_builder", "0.0.9999@1600000000.1", "payment:0.0.8001@1700000000.7");
+    insert.run("revenue_external", null, "payment:0.0.8001@1700000000.8");
+    // Not a payment row.
+    insert.run("revenue_external", "0.0.9999@1600000000.2", "hosting:2026-12-03");
+    expect(findMisbookedRevenue(db)).toEqual([
+      { ledgerId: 3, network: "hedera:testnet", paymentId: "0.0.8001@1700000000.7", txId: "0.0.9999@1600000000.1" },
+      { ledgerId: 4, network: "hedera:testnet", paymentId: "0.0.8001@1700000000.8", txId: null },
+    ]);
   });
 });
 

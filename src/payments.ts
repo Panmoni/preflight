@@ -627,3 +627,24 @@ export function registerPaymentHooks(
     },
   };
 }
+
+/** A revenue row for a payment whose transaction ID does not name the payment's own transaction. */
+export interface MisbookedRevenue {
+  ledgerId: number;
+  network: string;
+  paymentId: string;
+  txId: string | null;
+}
+
+/**
+ * Revenue rows (dedupe key `payment:<id>`) booked on another transaction's word: rows written
+ * before settles were checked against the payment's own transaction (PAN-580). Read-only.
+ */
+export function findMisbookedRevenue(db: Db): MisbookedRevenue[] {
+  const rows = db
+    .prepare("SELECT id, network, dedupe_key, tx_id FROM ledger WHERE dedupe_key LIKE 'payment:%' ORDER BY id")
+    .all() as { id: number; network: string; dedupe_key: string; tx_id: string | null }[];
+  return rows
+    .map((r) => ({ ledgerId: r.id, network: r.network, paymentId: r.dedupe_key.slice("payment:".length), txId: r.tx_id }))
+    .filter((r) => r.txId === null || txKey(r.txId) !== txKey(r.paymentId));
+}
