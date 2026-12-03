@@ -2,143 +2,298 @@
 //
 // The @x402/express middleware verifies with the facilitator, runs the route
 // handler with its response buffered, settles, then flushes the response. These
-// hooks add what Preflight needs around that:
+// hooks on x402ResourceServer add what Preflight needs around that:
 //
-//   after verify   claim the payment ID in consumed_payments before any work.
-//                  A replay of a settled payment skips the handler and gets the
-//                  cached result; a replay of an unsettled one is refused.
-//                  The per-payer rate limit runs here, after the 402.
-//   handler        records its result against the claimed payment (status worked).
-//   before settle  a replay reuses the stored settle response instead of
-//                  settling again; a claim with no recorded result never settles.
-//   after settle   marks the payment settled and stores the settle response.
-//   settle failed  discards the result and marks the payment settle_failed.
-//   canceled       (handler threw or failed) releases the claim; nothing was charged.
+//   after verify   claim the payment ID before any work (per-payer rate limit here,
+//                  after the 402). A byte-identical replay of a settled payment for
+//                  the same request skips the handler and gets the cached result;
+//                  any other reuse of the ID is refused.
+//   handler        records its result against the claim (claimed -> worked).
+//   before settle  a replay reuses the stored settle response, so it never settles
+//                  twice; a claim with no recorded result never settles.
+//   after settle   worked -> settled, storing the settle response.
+//   settle failed  -> settle_failed. The result is kept but never served; the
+//                  failure response (and its transaction, if one was broadcast) is
+//                  stored for reconciliation.
+//   canceled       the core library dispatches this when the handler threw or
+//                  failed, when settle preflight failed, and when an after-verify
+//                  hook aborted. Only the request that owns the claim releases it
+//                  (-> released), so a refused duplicate never touches the original.
+//
+// Core logs and swallows errors thrown from most hooks, so every hook here catches
+// its own errors: after verify fails closed (abort), the others log at error level.
+// Every transition is one transaction: the status UPDATE plus a payment_events row.
 
 import { createHash } from "node:crypto";
+import type { SQLInputValue } from "node:sqlite";
 import type { x402ResourceServer } from "@x402/core/server";
-import type { PaymentPayload, SettleResponse } from "@x402/core/types";
+import type { SettleResponse } from "@x402/core/types";
 import { inspectHederaTransaction, isCryptoTransferPayload } from "@x402/hedera";
 import type { Db } from "./db.js";
 import type { RateLimiter } from "./rateLimit.js";
 
-type ReadonlyPayload = Pick<PaymentPayload, "payload"> | { readonly payload: Readonly<Record<string, unknown>> };
+type Status = "claimed" | "worked" | "settled" | "settle_failed" | "released";
+
+interface PaymentRow {
+  status: Status;
+  payload_sha256: string;
+  request_sha256: string;
+  result_json: string | null;
+  settle_response_json: string | null;
+  settle_tx: string | null;
+}
+
+type WithPayload = { readonly payload: Readonly<Record<string, unknown>> };
+
+function sortKeys(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(sortKeys);
+  if (v !== null && typeof v === "object") {
+    return Object.fromEntries(
+      Object.keys(v)
+        .sort()
+        .map((k) => [k, sortKeys((v as Record<string, unknown>)[k])]),
+    );
+  }
+  return v;
+}
+
+const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+const canonicalHash = (v: unknown) => sha256(JSON.stringify(sortKeys(v)));
 
 /**
  * The payment's unique ID: its Hedera transaction ID for a crypto-transfer payment,
- * else a hash of the signed payload. Either way, the same signed payment maps to the
- * same ID, so a replay hits the unique key.
+ * else a canonical hash of the payload. A malformed transaction also falls back to
+ * the hash; the facilitator rejects it at verify.
  */
-export function paymentIdOf(paymentPayload: ReadonlyPayload): string {
+export function paymentIdOf(paymentPayload: WithPayload): string {
   const inner = paymentPayload.payload;
   if (isCryptoTransferPayload(inner)) {
     try {
       return inspectHederaTransaction(inner.transaction).transactionId;
     } catch {
-      // Malformed transaction: the facilitator rejects it, but never crash the hook.
+      // fall through to the hash
     }
   }
-  return `sha256:${createHash("sha256").update(JSON.stringify(inner)).digest("hex")}`;
+  return `sha256:${canonicalHash(inner)}`;
 }
 
-interface PaymentRow {
-  status: "claimed" | "worked" | "settled" | "settle_failed";
-  result_json: string | null;
-  settle_response_json: string | null;
+/** Hash of the route and body, so a cached result is only served for the same request. */
+function requestHashOf(transportContext: unknown): { route: string; hash: string } {
+  const req = (transportContext as { request?: { routePattern?: string; path?: string; adapter?: { getBody?(): unknown } } })
+    ?.request;
+  const route = req?.routePattern ?? req?.path ?? "";
+  return { route, hash: canonicalHash({ route, body: req?.adapter?.getBody?.() ?? null }) };
+}
+
+function log(level: "info" | "error", fields: Record<string, unknown>): void {
+  const line = JSON.stringify({ at: new Date().toISOString(), level, ...fields });
+  if (level === "error") console.error(line);
+  else console.log(line);
 }
 
 export interface PaymentStore {
   /** Store the handler's result against a claimed payment. Throws if the payment is not claimed. */
   recordResult(paymentId: string, result: unknown): void;
-  get(paymentId: string): PaymentRow | undefined;
 }
 
-export function registerPaymentHooks(
-  server: x402ResourceServer,
-  db: Db,
-  payerLimiter: RateLimiter,
-): PaymentStore {
+export function registerPaymentHooks(server: x402ResourceServer, db: Db, payerLimiter: RateLimiter): PaymentStore {
   const getRow = db.prepare(
-    "SELECT status, result_json, settle_response_json FROM consumed_payments WHERE payment_id = ?",
+    `SELECT status, payload_sha256, request_sha256, result_json, settle_response_json, settle_tx
+     FROM consumed_payments WHERE payment_id = ?`,
   );
-  const claim = db.prepare(
-    `INSERT INTO consumed_payments (payment_id, payer, route, network, asset, amount_atomic, status)
-     VALUES (?, ?, ?, ?, ?, ?, 'claimed')`,
+  const insertClaim = db.prepare(
+    `INSERT INTO consumed_payments
+       (payment_id, payload_sha256, request_sha256, payer, route, network, asset, amount_atomic, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'claimed')`,
   );
-  const markWorked = db.prepare(
-    `UPDATE consumed_payments SET status = 'worked', result_json = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-     WHERE payment_id = ? AND status = 'claimed'`,
+  const reclaim = db.prepare(
+    `UPDATE consumed_payments SET status = 'claimed', payload_sha256 = ?, request_sha256 = ?, payer = ?, route = ?,
+       network = ?, asset = ?, amount_atomic = ?, result_json = NULL, settle_response_json = NULL, settle_tx = NULL,
+       settle_error = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+     WHERE payment_id = ? AND status = 'released'`,
   );
-  const markSettled = db.prepare(
-    `UPDATE consumed_payments SET status = 'settled', settle_response_json = ?, settle_tx = ?,
-       updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-     WHERE payment_id = ? AND status = 'worked'`,
+  const insertEvent = db.prepare(
+    "INSERT INTO payment_events (payment_id, from_status, to_status, reason, detail_json) VALUES (?, ?, ?, ?, ?)",
   );
-  const markSettleFailed = db.prepare(
-    `UPDATE consumed_payments SET status = 'settle_failed', result_json = NULL,
-       updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-     WHERE payment_id = ? AND status IN ('claimed', 'worked')`,
-  );
-  const release = db.prepare("DELETE FROM consumed_payments WHERE payment_id = ? AND status IN ('claimed', 'worked')");
 
   const get = (id: string) => getRow.get(id) as PaymentRow | undefined;
 
-  server.onAfterVerify(async (ctx) => {
-    if (!ctx.result.isValid) return;
-    const id = paymentIdOf(ctx.paymentPayload);
-    const row = get(id);
-    if (row?.status === "settled" && row.result_json !== null) {
-      return {
-        skipHandler: true,
-        response: { contentType: "application/json", body: JSON.parse(row.result_json) },
-      };
-    }
-    if (row) return { abort: true, reason: "payment_already_used" };
-
-    const payer = ctx.result.payer ?? null;
-    if (payer !== null && !payerLimiter.hit(payer)) return { abort: true, reason: "payer_rate_limited" };
-
+  function inTransaction<T>(fn: () => T): T {
+    db.exec("BEGIN IMMEDIATE");
     try {
-      claim.run(
-        id,
-        payer,
-        ctx.paymentPayload.resource?.url ?? "",
-        ctx.requirements.network,
-        ctx.requirements.asset,
-        ctx.requirements.amount,
-      );
+      const out = fn();
+      db.exec("COMMIT");
+      return out;
     } catch (err) {
-      if (err instanceof Error && /UNIQUE/.test(err.message)) return { abort: true, reason: "payment_already_used" };
+      db.exec("ROLLBACK");
       throw err;
+    }
+  }
+
+  /** Move a payment between states, with its history row, in one transaction. False if the row is not in `from`. */
+  function transition(
+    id: string,
+    from: Status[],
+    to: Status,
+    reason: string,
+    fields: Record<string, SQLInputValue> = {},
+    detail: Record<string, unknown> = {},
+  ): boolean {
+    const prior = inTransaction(() => {
+      const row = get(id);
+      if (!row || !from.includes(row.status)) return { ok: false as const, status: row?.status ?? null };
+      const cols = Object.keys(fields);
+      db.prepare(
+        `UPDATE consumed_payments SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')${cols
+          .map((c) => `, ${c} = ?`)
+          .join("")} WHERE payment_id = ?`,
+      ).run(to, ...cols.map((c) => fields[c]!), id);
+      insertEvent.run(id, row.status, to, reason, JSON.stringify(detail));
+      return { ok: true as const, status: row.status };
+    });
+    log(prior.ok ? "info" : "error", {
+      event: prior.ok ? "payment_transition" : "payment_transition_refused",
+      paymentId: id,
+      from: prior.status,
+      to,
+      reason,
+    });
+    return prior.ok;
+  }
+
+  // Payloads whose claim this process made. The same object reaches every hook of one request.
+  const owned = new WeakSet<object>();
+
+  server.onAfterVerify(async (ctx) => {
+    try {
+      if (!ctx.result.isValid) return;
+      const id = paymentIdOf(ctx.paymentPayload);
+      const payer = ctx.result.payer;
+      if (!payer) {
+        log("error", { event: "payment_refused", paymentId: id, reason: "payer_unknown" });
+        return { abort: true, reason: "payer_unknown" };
+      }
+      const payloadHash = canonicalHash(ctx.paymentPayload.payload);
+      const request = requestHashOf(ctx.transportContext);
+
+      const existing = get(id);
+      if (existing?.status === "settled") {
+        if (
+          existing.payload_sha256 === payloadHash &&
+          existing.request_sha256 === request.hash &&
+          existing.result_json !== null
+        ) {
+          log("info", { event: "payment_replay_served", paymentId: id, payer });
+          return {
+            skipHandler: true,
+            response: { contentType: "application/json", body: JSON.parse(existing.result_json) },
+          };
+        }
+        log("error", { event: "payment_refused", paymentId: id, payer, reason: "payment_already_used" });
+        return { abort: true, reason: "payment_already_used" };
+      }
+      if (existing && existing.status !== "released") {
+        log("info", { event: "payment_refused", paymentId: id, payer, reason: "payment_already_used", status: existing.status });
+        return { abort: true, reason: "payment_already_used" };
+      }
+      if (!payerLimiter.hit(payer)) {
+        log("info", { event: "payment_refused", paymentId: id, payer, reason: "payer_rate_limited" });
+        return { abort: true, reason: "payer_rate_limited" };
+      }
+
+      const req = ctx.requirements;
+      const params = [payloadHash, request.hash, payer, request.route, req.network, req.asset, req.amount] as const;
+      const claimed = inTransaction(() => {
+        const row = get(id);
+        if (!row) insertClaim.run(id, ...params);
+        else if (row.status !== "released" || reclaim.run(...params, id).changes !== 1) return false;
+        insertEvent.run(id, row?.status ?? null, "claimed", "verified", JSON.stringify({ payer }));
+        return true;
+      });
+      if (!claimed) {
+        log("info", { event: "payment_refused", paymentId: id, payer, reason: "payment_already_used" });
+        return { abort: true, reason: "payment_already_used" };
+      }
+      owned.add(ctx.paymentPayload);
+      log("info", { event: "payment_transition", paymentId: id, payer, to: "claimed", reason: "verified" });
+    } catch (err) {
+      log("error", { event: "payment_claim_failed", error: String(err) });
+      return { abort: true, reason: "claim_failed" };
     }
   });
 
   server.onBeforeSettle(async (ctx) => {
-    const row = get(paymentIdOf(ctx.paymentPayload));
-    if (row?.status === "settled" && row.settle_response_json !== null) {
+    const id = paymentIdOf(ctx.paymentPayload);
+    const row = get(id);
+    if (
+      row?.status === "settled" &&
+      row.settle_response_json !== null &&
+      row.payload_sha256 === canonicalHash(ctx.paymentPayload.payload)
+    ) {
       return { skip: true, result: JSON.parse(row.settle_response_json) as SettleResponse };
     }
-    if (row?.status !== "worked") return { abort: true, reason: "no_result_recorded" };
+    if (row?.status !== "worked" || !owned.has(ctx.paymentPayload)) {
+      log("error", { event: "settle_refused", paymentId: id, status: row?.status ?? null, reason: "no_result_recorded" });
+      return { abort: true, reason: "no_result_recorded" };
+    }
   });
 
   server.onAfterSettle(async (ctx) => {
-    if (ctx.phase === "cancel" || !ctx.result.success) return;
-    markSettled.run(JSON.stringify(ctx.result), ctx.result.transaction, paymentIdOf(ctx.paymentPayload));
+    try {
+      if (!ctx.result.success) return;
+      const id = paymentIdOf(ctx.paymentPayload);
+      const row = get(id);
+      // A replay's skipped settle still reaches this hook; the row is already settled.
+      if (row?.status === "settled" && row.settle_tx === ctx.result.transaction) return;
+      transition(id, ["worked"], "settled", "settled", {
+        settle_response_json: JSON.stringify(ctx.result),
+        settle_tx: ctx.result.transaction,
+      });
+    } catch (err) {
+      log("error", { event: "payment_settle_record_failed", transaction: ctx.result.transaction, error: String(err) });
+    }
   });
 
   server.onSettleFailure(async (ctx) => {
-    markSettleFailed.run(paymentIdOf(ctx.paymentPayload));
+    try {
+      const id = paymentIdOf(ctx.paymentPayload);
+      const e = ctx.error as Error & Partial<Pick<SettleResponse, "transaction" | "errorReason" | "errorMessage">>;
+      const failure = {
+        errorReason: e.errorReason ?? null,
+        errorMessage: e.errorMessage ?? e.message,
+        transaction: e.transaction || null,
+      };
+      transition(
+        id,
+        ["claimed", "worked"],
+        "settle_failed",
+        failure.errorReason ?? "settle_error",
+        { settle_error: failure.errorMessage, settle_tx: failure.transaction, settle_response_json: JSON.stringify(failure) },
+        failure,
+      );
+    } catch (err) {
+      log("error", { event: "payment_settle_failure_record_failed", error: String(err) });
+    }
   });
 
   server.onVerifiedPaymentCanceled(async (ctx) => {
-    release.run(paymentIdOf(ctx.paymentPayload));
+    try {
+      if (!owned.has(ctx.paymentPayload)) return;
+      owned.delete(ctx.paymentPayload);
+      transition(paymentIdOf(ctx.paymentPayload), ["claimed", "worked"], "released", ctx.reason, {}, {
+        error: ctx.error === undefined ? null : String(ctx.error),
+        responseStatus: ctx.responseStatus ?? null,
+      });
+    } catch (err) {
+      log("error", { event: "payment_release_failed", error: String(err) });
+    }
   });
 
   return {
-    get,
     recordResult(paymentId, result) {
-      const { changes } = markWorked.run(JSON.stringify(result), paymentId);
-      if (changes !== 1) throw new Error(`payment ${paymentId} is not in the claimed state`);
+      if (!transition(paymentId, ["claimed"], "worked", "check_completed", { result_json: JSON.stringify(result) })) {
+        throw new Error(`payment ${paymentId} is not in the claimed state`);
+      }
     },
   };
 }

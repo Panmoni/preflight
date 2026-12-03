@@ -1,7 +1,7 @@
 // The Express app: per-IP rate limit, input validation, then the x402 paywall
 // in front of the paid check routes.
 
-import express, { type Express, type RequestHandler } from "express";
+import express, { type ErrorRequestHandler, type Express, type RequestHandler } from "express";
 import type { FacilitatorClient } from "@x402/core/server";
 import { decodePaymentSignatureHeader } from "@x402/core/http";
 import { paymentMiddleware, x402ResourceServer } from "@x402/express";
@@ -83,5 +83,15 @@ export function createApp(deps: AppDeps): Express {
     }
   });
 
+  app.use(jsonErrors);
+
   return app;
 }
+
+/** Final error handler: JSON only, never a stack trace. Body-parser errors keep their 4xx status. */
+const jsonErrors: ErrorRequestHandler = (err, _req, res, _next) => {
+  const status = typeof err?.status === "number" && err.status >= 400 && err.status < 500 ? err.status : 500;
+  if (status === 500) console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "request_failed", error: String(err) }));
+  if (res.headersSent) return;
+  res.status(status).json({ error: status === 500 ? "internal_error" : "invalid_request" });
+};

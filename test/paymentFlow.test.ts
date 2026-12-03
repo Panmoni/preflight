@@ -33,7 +33,8 @@ class FakeFacilitator implements FacilitatorClient {
 
   async verify(payload: PaymentPayload): Promise<VerifyResponse> {
     this.verifyCalls++;
-    return { isValid: true, payer: String(payload.payload.payer ?? "0.0.8001") };
+    const payer = String(payload.payload.payer ?? "0.0.8001");
+    return payer === "none" ? { isValid: true } : { isValid: true, payer };
   }
 
   async settle(_payload: PaymentPayload, req: PaymentRequirements): Promise<SettleResponse> {
@@ -55,17 +56,25 @@ class FakeFacilitator implements FacilitatorClient {
 
 const TOKEN = { tokenId: "0.0.456858" };
 
-/** Ask for the 402, then build a signed-shape payment for it from a fresh Hedera transaction. */
-async function payFor(app: Parameters<typeof request>[0], payer = "0.0.8001"): Promise<string> {
+interface PayOptions {
+  payer?: string;
+  txId?: TransactionId;
+  tinybars?: number;
+}
+
+/** Ask for the 402, then build a signed-shape payment for it from a Hedera transaction. */
+async function payFor(app: Parameters<typeof request>[0], opts: PayOptions = {}): Promise<string> {
+  const payer = opts.payer ?? "0.0.8001";
   const res = await request(app).post("/v1/check/token").send(TOKEN);
   expect(res.status).toBe(402);
   const required = decodePaymentRequiredHeader(res.headers["payment-required"] ?? "");
   const accepted = required.accepts[0]!;
+  const amount = opts.tinybars ?? 1;
   const tx = new TransferTransaction()
-    .setTransactionId(TransactionId.generate(AccountId.fromString(payer)))
+    .setTransactionId(opts.txId ?? TransactionId.generate(AccountId.fromString(payer === "none" ? "0.0.8001" : payer)))
     .setNodeAccountIds([new AccountId(3)])
-    .addHbarTransfer(payer, Hbar.fromTinybars(-1))
-    .addHbarTransfer(PAY_TO, Hbar.fromTinybars(1))
+    .addHbarTransfer(payer === "none" ? "0.0.8001" : payer, Hbar.fromTinybars(-amount))
+    .addHbarTransfer(PAY_TO, Hbar.fromTinybars(amount))
     .freeze();
   const payload: PaymentPayload = {
     x402Version: required.x402Version,
@@ -83,7 +92,7 @@ describe("paid token check", () => {
   let tokenCheck: () => Promise<CheckResult>;
 
   const make = (overrides: Partial<Config> = {}) =>
-    createApp({ config: { ...baseConfig, ...overrides }, db, facilitators: facilitator, tokenCheck });
+    createApp({ config: { ...baseConfig, ...overrides }, db, facilitators: facilitator, tokenCheck: () => tokenCheck() });
 
   beforeEach(() => {
     db = openDb(":memory:");
@@ -139,8 +148,9 @@ describe("paid token check", () => {
     const res = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN);
     expect(res.status).toBe(402);
     expect(res.body.checkId).toBeUndefined();
-    const row = db.prepare("SELECT status, result_json FROM consumed_payments").get() as Record<string, unknown>;
-    expect(row).toMatchObject({ status: "settle_failed", result_json: null });
+    const row = db.prepare("SELECT status, settle_error FROM consumed_payments").get() as Record<string, unknown>;
+    expect(row.status).toBe("settle_failed");
+    expect(row.settle_error).toBeTruthy();
 
     facilitator.settleFails = false;
     const replay = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN);
@@ -148,7 +158,8 @@ describe("paid token check", () => {
     expect(checkRuns).toBe(1);
   });
 
-  it("releases the claim and does not settle when the check throws", async () => {
+  it("releases the claim without settling when the check throws, and lets the same payment retry", async () => {
+    const working = tokenCheck;
     tokenCheck = async () => {
       throw new Error("boom");
     };
@@ -156,14 +167,87 @@ describe("paid token check", () => {
     const header = await payFor(app);
     const res = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN);
     expect(res.status).toBe(500);
+    expect(res.body).toEqual({ error: "internal_error" });
     expect(facilitator.settleCalls).toBe(0);
-    expect(db.prepare("SELECT COUNT(*) AS n FROM consumed_payments").get()).toEqual({ n: 0 });
+    expect(db.prepare("SELECT status FROM consumed_payments").get()).toEqual({ status: "released" });
+
+    tokenCheck = working;
+    const retry = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN);
+    expect(retry.status).toBe(200);
+    expect(facilitator.settleCalls).toBe(1);
+    const events = db.prepare("SELECT from_status, to_status FROM payment_events ORDER BY id").all();
+    expect(events.map((e) => `${e.from_status}->${e.to_status}`)).toEqual([
+      "null->claimed",
+      "claimed->released",
+      "released->claimed",
+      "claimed->worked",
+      "worked->settled",
+    ]);
+  });
+
+  it("refuses a concurrent duplicate without disturbing the original payment", async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    tokenCheck = async () => {
+      checkRuns++;
+      await gate;
+      return { checkId: "slow", verdict: "warn", score: 50, confidence: "none", reasons: [], evidence: [] };
+    };
+    const app = make();
+    const header = await payFor(app);
+    const original = request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN).then((r) => r);
+    while (checkRuns === 0) await new Promise((r) => setTimeout(r, 5));
+    const duplicate = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN);
+    expect(duplicate.status).toBe(402);
+    open();
+    expect((await original).status).toBe(200);
+    expect(checkRuns).toBe(1);
+    expect(db.prepare("SELECT status FROM consumed_payments").get()).toEqual({ status: "settled" });
+  });
+
+  it("refuses a replay of a settled payment for a different token, and does no work", async () => {
+    const app = make();
+    const header = await payFor(app);
+    await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN);
+    const other = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send({ tokenId: "0.0.1" });
+    expect(other.status).toBe(402);
+    expect(checkRuns).toBe(1);
+  });
+
+  it("refuses a different transaction that reuses a settled transaction ID", async () => {
+    const app = make();
+    const txId = TransactionId.generate(AccountId.fromString("0.0.8001"));
+    await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", await payFor(app, { txId })).send(TOKEN);
+    const forged = await payFor(app, { txId, tinybars: 2 });
+    const res = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", forged).send(TOKEN);
+    expect(res.status).toBe(402);
+    expect(res.body.checkId).toBeUndefined();
+    expect(checkRuns).toBe(1);
+    expect(facilitator.settleCalls).toBe(1);
+  });
+
+  it("refuses a payment whose verify response names no payer", async () => {
+    const app = make();
+    const res = await request(app)
+      .post("/v1/check/token")
+      .set("PAYMENT-SIGNATURE", await payFor(app, { payer: "none" }))
+      .send(TOKEN);
+    expect(res.status).toBe(402);
+    expect(checkRuns).toBe(0);
+  });
+
+  it("answers malformed JSON with a JSON 400 and no stack trace", async () => {
+    const res = await request(make()).post("/v1/check/token").set("content-type", "application/json").send("{bad");
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: "invalid_request" });
+    expect(res.text).not.toMatch(/at .*\.(js|ts):/);
   });
 
   it("rate-limits a payer after verification", async () => {
     const app = make({ rateLimitPayerPerMin: 1 });
     const first = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", await payFor(app)).send(TOKEN);
     const second = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", await payFor(app)).send(TOKEN);
+    expect(second.status).toBe(402);
     expect(first.status).toBe(200);
     expect(second.status).not.toBe(200);
     expect(checkRuns).toBe(1);
