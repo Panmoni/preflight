@@ -88,34 +88,44 @@ On top of the testnet list, the deployer's environment must hold:
 | `PREFLIGHT_MAINNET_ACCOUNT_ID` | The mainnet agent account (its own keys, never the testnet ones) |
 | `MAINNET_SIGNING_PRIVATE_KEY` | Mainnet response-signing key, Ed25519 DER hex; required, mainnet will not boot without it |
 | `MAINNET_SIGNING_PUBLIC_KEY` | Its public half (optional; shown on the agent card) |
-| `MAINNET_BUILDER_ACCOUNT_IDS` | Mainnet accounts the builder pays from, kept out of outside revenue (optional) |
+| `MAINNET_BUILDER_ACCOUNT_IDS` | Mainnet accounts the builder pays from, kept out of outside revenue; set before any builder payment, since ledger rows are append-only |
+| `MAINNET_HCS_TOPIC_ID`, `MAINNET_HCS_OPERATOR_ID` | Mainnet's own public HCS topic and fee account (empty keeps HCS off; messages queue) |
+| `MAINNET_HCS_OPERATOR_KEY`, `MAINNET_HCS_SUBMIT_KEY` | Their keys, mainnet-only, never the testnet ones |
 
-`NTFY_TOPIC`, `NTFY_TOKEN`, the LLM keys and the Cloudflare certificate are shared. Alerts
-name the account, so the two services stay apart on one topic.
+`NTFY_TOPIC`, `NTFY_TOKEN`, the LLM keys and the Cloudflare certificate are shared. Every alert
+title names its network (`[hedera:mainnet]`), so the two services stay apart on one topic.
 
-Mainnet refuses to boot without `NTFY_TOPIC` or with the balance check off, so the spend cap
-(`SPEND_CAP_USD_PER_HOUR`, inherited) and the balance alert are live before the float lands.
-Launch order:
+Both services accrue the full VPS cost from the inherited `HOSTING_*` values, so neither
+ledger understates its costs; adding the two ledgers together counts hosting twice.
+
+Mainnet refuses to boot without `NTFY_TOPIC` or with the balance check off, and refuses a
+testnet facilitator, so the spend cap (`SPEND_CAP_USD_PER_HOUR`, inherited) and the balance
+alert are live before the float lands. Launch order:
 
 1. Create the mainnet agent account with its own key, and fund it with a few HBAR for fees.
-2. Associate it with mainnet USDC. The dry run reads the mirror node and sends nothing:
+   Store the key in the secrets manager as `PREFLIGHT_MAINNET_PRIVATE_KEY`; it never goes on
+   the server.
+2. Associate it with mainnet USDC. The dry run reads the mirror node and sends nothing. The
+   single quotes keep the key out of shell history; the secrets manager fills it in:
 
    ```sh
-   HEDERA_NETWORK=hedera:mainnet PREFLIGHT_ACCOUNT_ID=$PREFLIGHT_MAINNET_ACCOUNT_ID pnpm usdc:associate
-   HEDERA_NETWORK=hedera:mainnet PREFLIGHT_ACCOUNT_ID=$PREFLIGHT_MAINNET_ACCOUNT_ID \
-     PREFLIGHT_PRIVATE_KEY=<mainnet account key> pnpm usdc:associate --send
+   infisical run --env=prod -- sh -c 'HEDERA_NETWORK=hedera:mainnet PREFLIGHT_ACCOUNT_ID=$PREFLIGHT_MAINNET_ACCOUNT_ID pnpm usdc:associate'
+   infisical run --env=prod -- sh -c 'HEDERA_NETWORK=hedera:mainnet PREFLIGHT_ACCOUNT_ID=$PREFLIGHT_MAINNET_ACCOUNT_ID PREFLIGHT_PRIVATE_KEY=$PREFLIGHT_MAINNET_PRIVATE_KEY pnpm usdc:associate --send'
    ```
 
 3. Deploy: `kamal deploy -d mainnet` (the first time, `kamal setup -d mainnet`), then check
    `https://$PREFLIGHT_MAINNET_HOSTNAME/health` and `/v1/ledger` (`"network": "hedera:mainnet"`).
-4. Fund the small USDC float. Keep it above `DAILY_FIXED_COST_USD`, or the low-balance alert fires.
-5. The launch is done when one outside payer's mainnet payment shows on HashScan and as a
+4. Before funding: confirm a test message reaches `NTFY_TOPIC` (for example
+   `curl -d test ntfy.sh/$NTFY_TOPIC`), and that the off-box backup copies
+   `preflight_mainnet_data`.
+5. Fund the small USDC float. Keep it above `DAILY_FIXED_COST_USD`, or the low-balance alert fires.
+6. The launch is done when one outside payer's mainnet payment shows on HashScan and as a
    `revenue_external` row in `/v1/ledger`. `pnpm smoke` is testnet only; it never pays on mainnet.
 
 ## Data and backups
 
 The SQLite database sits in the `preflight_data` Docker volume, which lives under
 `/var/lib/docker/volumes/preflight_data/_data` on the host; mainnet's is
-`preflight_mainnet_data`. The daily off-box backup (PAN-542) must copy both directories. The database runs in WAL mode, so take the copy with
-SQLite's online backup (`sqlite3 preflight.sqlite ".backup /path/to/copy.sqlite"`), not a
+`preflight_mainnet_data`. The daily off-box backup (PAN-542) must copy both directories.
+The database runs in WAL mode, so take the copy with SQLite's online backup (`sqlite3 preflight.sqlite ".backup /path/to/copy.sqlite"`), not a
 raw file copy.

@@ -26,5 +26,9 @@ env:
     # mainnet card does not claim it.
     ERC8004_AGENT_ID: ""
     PREFLIGHT_SIGNING_PUBLIC_KEY: <%= ENV.fetch("MAINNET_SIGNING_PUBLIC_KEY", "").to_json %>
+    # Mainnet's own public HCS topic and fee account. Empty keeps HCS off (messages queue);
+    # never the testnet topic, which a mainnet client cannot post to.
+    HCS_TOPIC_ID: <%= ENV.fetch("MAINNET_HCS_TOPIC_ID", "").to_json %>
+    HCS_OPERATOR_ID: <%= ENV.fetch("MAINNET_HCS_OPERATOR_ID", "").to_json %>
     # The balance alert cannot be off on mainnet; the service refuses to boot without it.
     BALANCE_CHECK_INTERVAL_MIN: 15
