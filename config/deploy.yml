@@ -1,0 +1,61 @@
+# Kamal deploy for the Preflight service. See docs/deploy.md for the one-time setup.
+#
+# Nothing secret lives here. Host details come from the deployer's environment, and
+# every value under env.secret is resolved by .kamal/secrets from that same environment,
+# which the secrets manager fills (for example `infisical run -- kamal deploy`).
+
+service: preflight
+image: preflight
+
+servers:
+  web:
+    hosts:
+      - <%= ENV.fetch("PREFLIGHT_VPS_HOST") %>
+
+ssh:
+  user: <%= ENV.fetch("PREFLIGHT_SSH_USER", "deploy") %>
+  port: <%= ENV.fetch("PREFLIGHT_SSH_PORT", "22") %>
+
+# Local registry: Kamal pushes the image to the box over an SSH tunnel, so there are
+# no registry credentials to manage.
+registry:
+  server: localhost:5555
+
+builder:
+  arch: amd64
+
+# kamal-proxy terminates TLS with a Cloudflare Origin CA certificate. Cloudflare serves
+# the public certificate; the box only accepts web traffic from Cloudflare IPs (PAN-542).
+proxy:
+  host: <%= ENV.fetch("PREFLIGHT_HOSTNAME") %>
+  app_port: 8402
+  # Keep Cloudflare's X-Forwarded-For. kamal-proxy drops it by default under TLS, which
+  # would make every request look like it came from a Cloudflare edge IP.
+  forward_headers: true
+  ssl:
+    certificate_pem: CLOUDFLARE_ORIGIN_CERT_PEM
+    private_key_pem: CLOUDFLARE_ORIGIN_KEY_PEM
+  healthcheck:
+    path: /health
+    interval: 5
+    timeout: 3
+
+# The SQLite database. A named volume takes the image's /app/data ownership (node user).
+# On the host it lives under /var/lib/docker/volumes/preflight_data/_data; back that up.
+volumes:
+  - preflight_data:/app/data
+
+env:
+  clear:
+    PORT: 8402
+    # Two proxy hops: Cloudflare, then kamal-proxy. Express takes the client IP that
+    # Cloudflare appended, so a spoofed X-Forwarded-For prefix is ignored.
+    TRUST_PROXY_HOPS: 2
+    HEDERA_NETWORK: hedera:testnet
+    FACILITATOR_URLS: https://x402.org/facilitator,https://api.testnet.blocky402.com
+    DATABASE_PATH: /app/data/preflight.sqlite
+  secret:
+    - PREFLIGHT_ACCOUNT_ID
+
+logging:
+  driver: journald

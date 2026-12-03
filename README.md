@@ -79,6 +79,8 @@ the payment account. After registering, the script clears the registry's `agentW
 card's `payTo` is the only payee. Set the printed `ERC8004_AGENT_ID` and `HCS14_UAID` in the service's environment. With
 `ERC8004_AGENT_ID` already set, `identity:register` updates the agentURI instead.
 
+Deploying to the VPS with Kamal: [docs/deploy.md](docs/deploy.md).
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

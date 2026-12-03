@@ -1,0 +1,47 @@
+# Deploy
+
+Preflight runs as one container on its own VPS (PAN-542), deployed with Kamal behind
+Cloudflare. `config/deploy.yml` holds the shape; nothing secret is in the repo or the image.
+
+## What the deployer's environment must hold
+
+The secrets manager supplies these when you run Kamal (for example
+`infisical run --env=prod -- kamal deploy`).
+
+| Variable | What it is |
+|---|---|
+| `PREFLIGHT_VPS_HOST` | The VPS IP address or SSH host |
+| `PREFLIGHT_SSH_USER` | SSH user with Docker access (default `deploy`) |
+| `PREFLIGHT_SSH_PORT` | SSH port (default `22`) |
+| `PREFLIGHT_HOSTNAME` | Public hostname, proxied by Cloudflare |
+| `PREFLIGHT_ACCOUNT_ID` | The agent's Hedera account (PAN-543) |
+| `CLOUDFLARE_ORIGIN_CERT_PEM` | Cloudflare Origin CA certificate for the hostname, full PEM |
+| `CLOUDFLARE_ORIGIN_KEY_PEM` | Its private key, full PEM |
+
+Set the Cloudflare zone's SSL mode to **Full (strict)**, so Cloudflare checks the origin
+certificate.
+
+## First deploy
+
+```sh
+kamal setup      # boots kamal-proxy and the app on a fresh box
+```
+
+After that, every release is `kamal deploy`. Kamal waits for `GET /health` to answer 200
+before it switches traffic.
+
+## Check the live box
+
+Run one paid testnet call against the public hostname and open the HashScan link it prints:
+
+```sh
+SMOKE_BASE_URL=https://$PREFLIGHT_HOSTNAME pnpm smoke
+```
+
+## Data and backups
+
+The SQLite database sits in the `preflight_data` Docker volume, which lives under
+`/var/lib/docker/volumes/preflight_data/_data` on the host. The daily off-box backup
+(PAN-542) copies that directory. The database runs in WAL mode, so take the copy with
+SQLite's online backup (`sqlite3 preflight.sqlite ".backup /path/to/copy.sqlite"`), not a
+raw file copy.
