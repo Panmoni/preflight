@@ -75,6 +75,12 @@ env:
     # with NODE_ENV=production, so the service refuses to boot without NTFY_TOPIC.
     - NTFY_TOPIC
     - NTFY_TOKEN
+    # Response-signing key (Ed25519 DER hex). Unset on testnet gives a per-boot key, so
+    # signatures stop verifying after each deploy; set it before announcing the service.
+    - SIGNING_PRIVATE_KEY
+    # Standard-tier LLM keys. With neither set, Standard answers 503 and never settles.
+    - DEEPINFRA_API_KEY
+    - ANTHROPIC_API_KEY
 
 logging:
   driver: journald
