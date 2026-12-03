@@ -88,6 +88,12 @@ if (!settle.success || !settle.transaction) {
 console.log("Result:", JSON.stringify(result));
 // Printed verbatim: the facilitator's own form of the ID, pinned as a txKey fixture (PAN-582).
 console.log(`Settled: ${settle.transaction}`);
-console.log(`Settle names own transaction: ${txKey(settle.transaction) === txKey(ownTx) ? "yes" : "NO"}`);
+const ownSettled = txKey(settle.transaction) === txKey(ownTx);
+console.log(`Settle names own transaction: ${ownSettled ? "yes" : "NO"}`);
+if (!ownSettled) {
+  // A service without the PAN-580 check served a result on another transaction's word.
+  console.error("The settle names another transaction than the payment's own.");
+  process.exit(1);
+}
 // HashScan takes the mirror-node form of a transaction ID: 0.0.x-seconds-nanos.
 console.log(`HashScan: https://hashscan.io/testnet/transaction/${txKey(settle.transaction)}`);
