@@ -6,6 +6,7 @@ import { recordLedgerRow, type LedgerEntry } from "../src/ledger.js";
 let key = 0;
 const row = (over: Partial<LedgerEntry>): LedgerEntry => ({
   dedupeKey: `k${++key}`,
+  network: "hedera:testnet",
   kind: "revenue_external",
   direction: "in",
   counterparty: "0.0.8001",
@@ -178,5 +179,20 @@ describe("readBooks", () => {
       { at: "2026-12-04T10:00:00.000Z", mode: "lean", reason: "runway 9.5 days", balanceUsd: "4.000000", runwayDays: 9.5 },
       { at: "2026-12-03T10:00:00.000Z", mode: "healthy", reason: "first reading", balanceUsd: "50.000000", runwayDays: "unlimited" },
     ]);
+  });
+
+  it("reads only this process's network", () => {
+    const db = openDb(":memory:");
+    recordLedgerRow(db, row({ at: "2026-12-03T10:00:00Z" }));
+    // A mainnet row, as a mis-pointed DATABASE_PATH could leave it, never reaches the testnet books.
+    recordLedgerRow(db, row({ network: "hedera:mainnet", counterparty: "0.0.8002", usdMicro: 70_000, at: "2026-12-04T10:00:00Z" }));
+    settle(db, "pay-1", "0.0.8001", "2026-12-03T10:00:00.000Z");
+    db.prepare("UPDATE consumed_payments SET network = 'hedera:mainnet'").run();
+    const books = readBooks(db, opts);
+    expect(books.totals.outsideRevenueUsd).toBe("0.005000");
+    expect(books.period.to).toBe("2026-12-03T10:00:00.000Z");
+    expect(books.daily.map((d) => d.day)).toEqual(["2026-12-03"]);
+    expect(books.payers.outsideCount).toBe(1);
+    expect(books.recentChecks).toEqual([]);
   });
 });

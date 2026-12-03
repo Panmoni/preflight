@@ -179,8 +179,8 @@ export interface LedgerView {
 /** Most rows returned in one response; totals always cover every row. */
 export const LEDGER_ROW_LIMIT = 5000;
 
-/** Totals over every row, and the row count. */
-export function readTotals(db: Db): { totals: LedgerTotals; rowCount: number } {
+/** Totals over every row of the network, and the row count. */
+export function readTotals(db: Db, network: HederaNetwork): { totals: LedgerTotals; rowCount: number } {
   const sums = db
     .prepare("SELECT kind, direction, COUNT(*) AS n, COALESCE(SUM(usd_micro), 0) AS usd FROM ledger WHERE network = ? GROUP BY kind, direction")
     .all(network) as { kind: LedgerKind; direction: Direction; n: number; usd: number }[];
@@ -222,7 +222,7 @@ export function readLedger(db: Db, network: HederaNetwork): LedgerView {
   }[];
 
   return {
-    ...readTotals(db),
+    ...readTotals(db, network),
     rows: rows.map((r) => ({
       id: r.id,
       timestamp: r.created_at,

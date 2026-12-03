@@ -106,7 +106,9 @@ function parseObject(json: string | null): Record<string, unknown> {
 export function readBooks(db: Db, opts: BooksOptions): BooksView {
   const builders = new Set(opts.builderAccountIds);
 
-  const span = db.prepare("SELECT MIN(created_at) AS first, MAX(created_at) AS last FROM ledger").get() as {
+  // Like the ledger's own reads, every query keeps to this process's network.
+  const net = opts.network;
+  const span = db.prepare("SELECT MIN(created_at) AS first, MAX(created_at) AS last FROM ledger WHERE network = ?").get(net) as {
     first: string | null;
     last: string | null;
   };
@@ -114,9 +116,9 @@ export function readBooks(db: Db, opts: BooksOptions): BooksView {
   const dayRows = db
     .prepare(
       `SELECT substr(created_at, 1, 10) AS day, kind, SUM(usd_micro) AS usd
-       FROM ledger WHERE kind <> 'internal_transfer' GROUP BY day, kind ORDER BY day`,
+       FROM ledger WHERE network = ? AND kind <> 'internal_transfer' GROUP BY day, kind ORDER BY day`,
     )
-    .all() as { day: string; kind: string; usd: number }[];
+    .all(net) as { day: string; kind: string; usd: number }[];
   const days = new Map<string, { outside: number; builder: number; cost: number }>();
   for (const r of dayRows) {
     const d = days.get(r.day) ?? { outside: 0, builder: 0, cost: 0 };
@@ -136,9 +138,9 @@ export function readBooks(db: Db, opts: BooksOptions): BooksView {
   const payerRows = db
     .prepare(
       `SELECT counterparty, COUNT(*) AS n, SUM(usd_micro) AS usd
-       FROM ledger WHERE kind = 'revenue_external' GROUP BY counterparty ORDER BY usd DESC, counterparty`,
+       FROM ledger WHERE network = ? AND kind = 'revenue_external' GROUP BY counterparty ORDER BY usd DESC, counterparty`,
     )
-    .all() as { counterparty: string; n: number; usd: number }[];
+    .all(net) as { counterparty: string; n: number; usd: number }[];
   const named: BooksPayer[] = [];
   const unnamed = { count: 0, checks: 0, usd: 0 };
   for (const p of payerRows) {
@@ -156,10 +158,10 @@ export function readBooks(db: Db, opts: BooksOptions): BooksView {
   const checkRows = db
     .prepare(
       `SELECT c.updated_at, c.route, c.payer, c.settle_tx, c.result_json, l.usd_micro, l.kind
-       FROM consumed_payments c LEFT JOIN ledger l ON l.dedupe_key = 'payment:' || c.payment_id
-       WHERE c.status = 'settled' ORDER BY c.updated_at DESC, c.payment_id DESC LIMIT ?`,
+       FROM consumed_payments c LEFT JOIN ledger l ON l.dedupe_key = 'payment:' || c.payment_id AND l.network = c.network
+       WHERE c.network = ? AND c.status = 'settled' ORDER BY c.updated_at DESC, c.payment_id DESC LIMIT ?`,
     )
-    .all(opts.recentLimit ?? RECENT_CHECKS) as {
+    .all(net, opts.recentLimit ?? RECENT_CHECKS) as {
     updated_at: string;
     route: string;
     payer: string;
@@ -209,7 +211,7 @@ export function readBooks(db: Db, opts: BooksOptions): BooksView {
   return {
     network: opts.network,
     period: { from: span.first, to: span.last },
-    ...readTotals(db),
+    ...readTotals(db, net),
     daily,
     payers: {
       outsideCount: payerRows.length,
