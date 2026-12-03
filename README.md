@@ -237,24 +237,31 @@ audit the books and prove a verdict was published.
   and sequence number once the batch posts.
 - **Outbox:** every message sits in `hcs_outbox` with an `hcs_posted` flag and a retry count.
   Every 15 seconds the worker drains it in order, then seals due batches and drains again. A
-  failed post backs off from 15 seconds up to 10 minutes. The fifth failure logs an
-  `alert` event (`hcs_post_failing`); when that message finally posts, a `preflight.gap`
-  notice goes to the topic with the outage window. `/v1/ledger` shows the topic and anything
-  not yet posted under `hcs`. A post that timed out after reaching the network is retried,
-  so a message can appear twice: dedupe by ledger `id` or batch `root`.
-- **Keys:** `HCS_OPERATOR_ID` and `HCS_OPERATOR_KEY` pay the fees; `HCS_SUBMIT_KEY` also signs
-  when the topic has a submit key. Until `HCS_TOPIC_ID` is set, messages queue and post later.
+  failed post backs off from 15 seconds up to 10 minutes. Every fifth failure raises an
+  `hcs_post_failing` alert (log and ntfy); when that message finally posts, a `preflight.gap`
+  notice goes to the topic with the outage window. Five failing worker cycles in a row raise
+  `hcs_cycle_failing`. Each post debits the hourly spend cap first ($0.0008 per 1024-byte
+  chunk); at the cap the queue waits for the next hour. `/v1/ledger` shows the topic and
+  what has not posted yet under `hcs`, as counts only. A post that timed out after reaching the network is retried,
+  so a message can appear twice: dedupe ledger rows by `key` (the row's dedupe key) and
+  batches by `root`.
+- **Keys:** `HCS_OPERATOR_ID` and `HCS_OPERATOR_KEY` pay the fees, from an account other than
+  `PREFLIGHT_ACCOUNT_ID`. Create the topic with a submit key, or anyone can post to it, and
+  with no admin key, or one held off the box, so the service cannot change or delete it. `HCS_SUBMIT_KEY` signs each post when that key differs from the operator key. Until
+  `HCS_TOPIC_ID` is set, messages queue and post later.
 
 ```sh
-pnpm verify-receipt https://<service> <checkId> [response.json]
+HCS_TOPIC_ID=<Preflight's topic> pnpm verify-receipt https://<service> <checkId> [response.json]
 ```
 
-The verify script walks the proof to the batch root and reads the topic message at the
-receipt's sequence number from a mirror node. Given the saved check response, it also proves
+The verify script walks the proof to the batch root and reads the message at the receipt's
+sequence number on the topic you name, from a mirror node. It trusts nothing the service
+says about the topic. Given the saved check response, it also proves
 the receipt covers that exact verdict.
 
-Schema version 3 added the HCS outbox and receipt batches. A local database from an earlier
-build refuses to open: delete `./data/preflight.sqlite` and restart.
+Schema version 3 added the HCS outbox and receipt batches. A version-2 database upgrades in
+place at boot and queues its existing ledger rows for the topic. An older one refuses to open:
+delete `./data/preflight.sqlite` and restart.
 
 ## The adaptive policy
 

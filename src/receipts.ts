@@ -8,6 +8,7 @@
 //
 // A batch is sealed when 50 settled receipts are waiting, or when the oldest has
 // waited 10 minutes. Nothing is sealed, and nothing posted, while none are waiting.
+// (Plan § "Batch the receipts": the idle cost of a fixed schedule exceeds the revenue.)
 
 import type { Db } from "./db.js";
 import { merkleProof, merkleRoot, type ProofStep } from "./merkle.js";
