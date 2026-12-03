@@ -1,0 +1,13 @@
+.git
+.claude
+.kamal
+.env
+.env.*
+node_modules
+dist
+coverage
+data
+*.sqlite
+*.db
+*.log
+docs
