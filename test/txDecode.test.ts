@@ -82,7 +82,6 @@ describe("decodeTransaction", () => {
       nftTransfers: [{ tokenId: "0.0.6006", sender: "0.0.1001", receiver: "0.0.2002", serial: "3", approved: false }],
       allowances: [],
       keyChanges: [],
-      truncated: false,
     });
     expect(d.transactionId).toMatch(/^0\.0\.1001@\d+\.\d+$/);
   });
@@ -136,12 +135,10 @@ describe("decodeTransaction", () => {
     expect(d.contractCall).toEqual({ contractId: "0.0.7007", payableTinybars: "42", selector: "0x095ea7b3" });
   });
 
-  it("lists at most 25 transfers and says it cut the list", () => {
+  it("keeps every transfer, so the rules can score them all", () => {
     const tx = new TransferTransaction().addHbarTransfer(PAYER, Hbar.fromTinybars(-30));
     for (let i = 0; i < 30; i++) tx.addHbarTransfer(`0.0.${2000 + i}`, Hbar.fromTinybars(1));
-    const d = decode(tx);
-    expect(d.hbarTransfers).toHaveLength(25);
-    expect(d.truncated).toBe(true);
+    expect(decode(tx).hbarTransfers).toHaveLength(31);
   });
 });
 

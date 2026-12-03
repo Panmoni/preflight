@@ -4,8 +4,9 @@
 // an unparseable answer serves the rules' reasons, marked llm: unavailable; every provider
 // down returns llm_down (503, no settle), with cause "spend_cap" when the cap refused.
 //
-// The result names the SHA-256 of the bytes it checked, so a signed verdict cannot be
-// passed off as covering a different transaction.
+// The result names the SHA-256 of the exact unsigned bytes submitted. A buyer that hashes the
+// bytes it is about to sign can tell whether this verdict covers them; signing adds
+// signatures, so the hash of the signed transaction differs.
 
 import { createHash, randomUUID } from "node:crypto";
 import type { HederaNetwork } from "../config.js";
@@ -15,7 +16,7 @@ import type { RecentTransaction } from "./addressRules.js";
 import { cleanLabel } from "./token.js";
 import type { Confidence, Severity, Verdict } from "./tokenRules.js";
 import { decodeTransaction, type DecodedTx } from "./txDecode.js";
-import { evaluateTx, HISTORY_UNREAD_REASON, TOKEN_HISTORY_REASON, TRUNCATED_REASON } from "./txRules.js";
+import { evaluateTx, HISTORY_UNREAD_REASON, TOKEN_HISTORY_REASON } from "./txRules.js";
 
 export interface TxCheckInput {
   /** The frozen transaction's bytes, already parsed from hex or base64. */
@@ -27,8 +28,11 @@ export interface TxCheckResult {
   check: "tx";
   tier: "deep";
   network: HederaNetwork;
-  /** The decoded transaction, with its memo cleaned, and the hash of the exact bytes checked. */
-  transaction: DecodedTx & { bytesSha256: string };
+  /**
+   * The decoded transaction, with its memo cleaned and each list cut to MAX_LISTED entries
+   * (truncated says so; the rules read every entry), and the hash of the exact bytes checked.
+   */
+  transaction: DecodedTx & { truncated: boolean; bytesSha256: string };
   verdict: Verdict;
   /** Risk score: 0 is no evidence of risk, 100 the most risk. */
   score: number;
@@ -56,11 +60,35 @@ export interface TxCheckDeps {
   onLlmFailure?: (writer: ReasonWriter, outcome: Exclude<WriteOutcome, { status: "ok" }>) => void;
 }
 
-/** Gaps in what the rules could read; kept whatever the model writes. */
-const GAP_REASONS = new Set([HISTORY_UNREAD_REASON, TOKEN_HISTORY_REASON, TRUNCATED_REASON]);
+/** Entries per list shown in the result and sent to the model. The rules read them all. */
+export const MAX_LISTED = 25;
 
-/** Serious findings keep the rules' own wording, so a model cannot drop or soften them. */
-const isPinned = (f: { severity: string }) => f.severity === "critical" || f.severity === "high";
+export const TRUNCATED_REASON = `The transaction lists more than ${MAX_LISTED} entries of one kind; the response shows the first ${MAX_LISTED}, and the rules checked them all.`;
+
+/** Gaps in what the rules could read; kept whatever the model writes. */
+const GAP_REASONS = new Set([HISTORY_UNREAD_REASON, TOKEN_HISTORY_REASON]);
+
+/** Every scored finding keeps the rules' own wording, so a model cannot drop or soften it. */
+const isPinned = (f: { severity: string }) => f.severity !== "info";
+
+/** A shard.realm.num ID: the only payer form that goes into a mirror-node URL. */
+const PAYER_ID = /^\d{1,19}\.\d{1,19}\.\d{1,19}$/;
+
+/** Format characters (bidi overrides, zero-width) can hide text from a reader; cleanLabel keeps them. */
+const cleanMemo = (memo: string): string => cleanLabel(memo.replace(/\p{Cf}/gu, "")) ?? "";
+
+function capLists(tx: DecodedTx): DecodedTx & { truncated: boolean } {
+  const lists = [tx.hbarTransfers, tx.tokenTransfers, tx.nftTransfers, tx.allowances, tx.keyChanges];
+  return {
+    ...tx,
+    hbarTransfers: tx.hbarTransfers.slice(0, MAX_LISTED),
+    tokenTransfers: tx.tokenTransfers.slice(0, MAX_LISTED),
+    nftTransfers: tx.nftTransfers.slice(0, MAX_LISTED),
+    allowances: tx.allowances.slice(0, MAX_LISTED),
+    keyChanges: tx.keyChanges.slice(0, MAX_LISTED),
+    truncated: lists.some((l) => l.length > MAX_LISTED),
+  };
+}
 
 const hashscanAccount = (network: HederaNetwork, id: string) =>
   `https://hashscan.io/${network === "hedera:mainnet" ? "mainnet" : "testnet"}/account/${id}`;
@@ -75,12 +103,12 @@ export function createTxCheck(deps: TxCheckDeps): TxCheck {
     const decoded = decodeTransaction(bytes);
     // The route validates the bytes before the paywall, so this is a programming error.
     if (!decoded) throw new Error("tx check reached with bytes that do not decode");
-    const tx: DecodedTx = { ...decoded, memo: cleanLabel(decoded.memo) ?? "" };
+    const tx: DecodedTx = { ...decoded, memo: cleanMemo(decoded.memo) };
 
     let history: RecentTransaction[] | null = null;
     let payerFound: boolean | null = null;
     let sources: string[] = [];
-    if (tx.payer) {
+    if (tx.payer && PAYER_ID.test(tx.payer)) {
       try {
         const reading = await deps.mirror.readAccount(tx.payer);
         payerFound = reading !== null;
@@ -94,10 +122,13 @@ export function createTxCheck(deps: TxCheckDeps): TxCheck {
       }
     }
 
+    // The rules read every entry; the result and the model see at most MAX_LISTED of each list.
+    const shown = capLists(tx);
     const rules = evaluateTx({ tx, history, payerFound });
+    if (shown.truncated) rules.reasons.push(TRUNCATED_REASON);
     const written = await writeStandardReasons(
       deps.writers,
-      { check: "tx", network: deps.network, transaction: tx, payerHistory: history, verdict: rules.verdict, score: rules.score, findings: rules.findings },
+      { check: "tx", network: deps.network, transaction: shown, payerHistory: history, verdict: rules.verdict, score: rules.score, findings: rules.findings },
       deps.onUsage,
       deps.onLlmFailure,
     );
@@ -107,7 +138,7 @@ export function createTxCheck(deps: TxCheckDeps): TxCheck {
     let llm = "unavailable";
     if (written.status === "ok") {
       const pinned = rules.findings.filter(isPinned).map((f) => f.reason);
-      reasons = [...pinned, ...written.reasons, ...rules.reasons.filter((r) => GAP_REASONS.has(r))];
+      reasons = [...pinned, ...written.reasons, ...rules.reasons.filter((r) => GAP_REASONS.has(r) || r === TRUNCATED_REASON)];
       llm = written.model;
     }
 
@@ -118,7 +149,7 @@ export function createTxCheck(deps: TxCheckDeps): TxCheck {
         check: "tx",
         tier: "deep",
         network: deps.network,
-        transaction: { ...tx, bytesSha256: createHash("sha256").update(bytes).digest("hex") },
+        transaction: { ...shown, bytesSha256: createHash("sha256").update(bytes).digest("hex") },
         verdict: rules.verdict,
         score: rules.score,
         confidence: rules.confidence,

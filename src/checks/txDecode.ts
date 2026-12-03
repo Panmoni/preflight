@@ -25,9 +25,6 @@ import {
 /** Hedera's limit on a signed transaction's size. */
 export const MAX_TX_BYTES = 6144;
 
-/** Allowances and transfers past this many are counted, not listed. */
-const MAX_LISTED = 25;
-
 export interface HbarTransfer {
   account: string;
   tinybars: string;
@@ -87,8 +84,6 @@ export interface DecodedTx {
   treasuryChange: { tokenId: string | null; newTreasury: string } | null;
   accountDelete: { accountId: string | null; transferTo: string | null } | null;
   contractCall: { contractId: string | null; payableTinybars: string; selector: string | null } | null;
-  /** True when a list was cut at MAX_LISTED. */
-  truncated: boolean;
 }
 
 /** Hex (with or without 0x) or base64 transaction bytes; null when it is neither or out of size. */
@@ -144,12 +139,6 @@ export function decodeTransaction(bytes: Uint8Array): DecodedTx | null {
   } catch {
     return null;
   }
-  let truncated = false;
-  const cap = <T>(list: T[]): T[] => {
-    if (list.length > MAX_LISTED) truncated = true;
-    return list.slice(0, MAX_LISTED);
-  };
-
   const id = tx.transactionId;
   const out: DecodedTx = {
     type: dataCase(tx),
@@ -168,30 +157,26 @@ export function decodeTransaction(bytes: Uint8Array): DecodedTx | null {
     treasuryChange: null,
     accountDelete: null,
     contractCall: null,
-    truncated: false,
   };
 
   if (tx instanceof TransferTransaction) {
-    out.hbarTransfers = cap(
-      tx.hbarTransfersList.map((t) => ({ account: t.accountId.toString(), tinybars: t.amount.toTinybars().toString(), approved: t.isApproved })),
-    );
+    out.hbarTransfers = tx.hbarTransfersList.map((t) => ({ account: t.accountId.toString(), tinybars: t.amount.toTinybars().toString(), approved: t.isApproved }));
+    // The public tokenTransfers and nftTransfers getters drop isApproved, so the lists are read
+    // from the SDK's own fields. The SDK is pinned and the decode tests cover both; if a field
+    // went missing, .map throws before settlement and the buyer is not charged.
     const tokens = (tx as unknown as { _tokenTransfers: Array<{ tokenId: unknown; accountId: unknown; amount: unknown; isApproved: boolean }> })._tokenTransfers;
-    out.tokenTransfers = cap(
-      tokens.map((t) => ({ tokenId: String(t.tokenId), account: String(t.accountId), amount: String(t.amount), approved: t.isApproved })),
-    );
+    out.tokenTransfers = tokens.map((t) => ({ tokenId: String(t.tokenId), account: String(t.accountId), amount: String(t.amount), approved: t.isApproved }));
     const nfts = (tx as unknown as { _nftTransfers: Array<{ tokenId: unknown; senderAccountId: unknown; receiverAccountId: unknown; serialNumber: unknown; isApproved: boolean }> })
       ._nftTransfers;
-    out.nftTransfers = cap(
-      nfts.map((t) => ({
-        tokenId: String(t.tokenId),
-        sender: String(t.senderAccountId),
-        receiver: String(t.receiverAccountId),
-        serial: String(t.serialNumber),
-        approved: t.isApproved,
-      })),
-    );
+    out.nftTransfers = nfts.map((t) => ({
+      tokenId: String(t.tokenId),
+      sender: String(t.senderAccountId),
+      receiver: String(t.receiverAccountId),
+      serial: String(t.serialNumber),
+      approved: t.isApproved,
+    }));
   } else if (tx instanceof AccountAllowanceApproveTransaction) {
-    out.allowances = cap([
+    out.allowances = [
       ...tx.hbarApprovals.map((a): Allowance => ({
         kind: "hbar",
         owner: str(a.ownerAccountId),
@@ -213,7 +198,7 @@ export function decodeTransaction(bytes: Uint8Array): DecodedTx | null {
         serials: a.serialNumbers ? a.serialNumbers.map(String) : null,
         allSerials: a.allSerials === true,
       })),
-    ]);
+    ];
   } else if (tx instanceof AccountUpdateTransaction) {
     if (tx.key) out.keyChanges.push({ entity: "account", id: str(tx.accountId), key: "key", newKey: describeKey(tx.key) });
   } else if (tx instanceof AccountDeleteTransaction) {
@@ -237,6 +222,5 @@ export function decodeTransaction(bytes: Uint8Array): DecodedTx | null {
       selector: params && params.length >= 4 ? `0x${Buffer.from(params.subarray(0, 4)).toString("hex")}` : null,
     };
   }
-  out.truncated = truncated;
   return out;
 }

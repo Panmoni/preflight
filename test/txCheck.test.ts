@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { AccountAllowanceApproveTransaction, AccountId, Hbar, Transaction, TransactionId, TransferTransaction } from "@hiero-ledger/sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createTxCheck, type TxCheckOutcome } from "../src/checks/tx.js";
+import { createTxCheck, TRUNCATED_REASON, type TxCheckOutcome } from "../src/checks/tx.js";
 import { HISTORY_UNREAD_REASON } from "../src/checks/txRules.js";
 import type { ReasonRequest, ReasonWriter, WriteOutcome } from "../src/llm.js";
 import type { AccountReading, MirrorNode } from "../src/mirrorNode.js";
@@ -117,9 +117,22 @@ describe("transaction check", () => {
     });
   });
 
-  it("strips control characters from the memo before the model or the result sees it", async () => {
+  it("scores a payer debit past the listed entries and says the lists were cut", async () => {
+    const tx = new TransferTransaction();
+    for (let i = 0; i < 30; i++) tx.addHbarTransfer(`0.0.${3000 + i}`, Hbar.fromTinybars(-1));
+    tx.addHbarTransfer(PAYER, Hbar.fromTinybars(-50 * 100_000_000)).addHbarTransfer("0.0.2002", Hbar.fromTinybars(50 * 100_000_000 + 30));
+    const w = writer({ status: "ok", reasons: ["Many transfers."], usage });
+    const r = result(await check(mirror(reading), [w])({ bytes: bytesOf(tx) }));
+    expect(r.findings).toContainEqual({ code: "amount_far_above_history", severity: "high" });
+    expect(r.transaction.hbarTransfers).toHaveLength(25);
+    expect(r.transaction.truncated).toBe(true);
+    expect(r.reasons).toContain(TRUNCATED_REASON);
+    expect((w.requests[0] as Extract<ReasonRequest, { check: "tx" }>).transaction.hbarTransfers).toHaveLength(25);
+  });
+
+  it("strips control and format characters from the memo before the model or the result sees it", async () => {
     const w = writer({ status: "ok", reasons: ["ok"], usage });
-    const r = result(await check(mirror(reading), [w])({ bytes: transfer(1, "pay\u0007 now") }));
+    const r = result(await check(mirror(reading), [w])({ bytes: transfer(1, "pay\u0007 \u202enow") }));
     expect(r.transaction.memo).toBe("pay now");
     expect((w.requests[0] as Extract<ReasonRequest, { check: "tx" }>).transaction.memo).toBe("pay now");
   });

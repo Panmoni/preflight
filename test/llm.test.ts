@@ -107,7 +107,6 @@ const TX_REQ: ReasonRequest = {
     treasuryChange: null,
     accountDelete: null,
     contractCall: null,
-    truncated: false,
   },
   payerHistory: null,
   verdict: "warn",
