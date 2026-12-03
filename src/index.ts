@@ -10,6 +10,7 @@ import { accrueHosting } from "./hosting.js";
 import { anthropicWriter, deepInfraWriter, type ReasonWriter } from "./llm.js";
 import { createMirrorNode } from "./mirrorNode.js";
 import { createSigner } from "./signing.js";
+import { createSpendCap } from "./spendCap.js";
 
 const log = (level: "info" | "warn", fields: Record<string, unknown>) =>
   console.log(JSON.stringify({ at: new Date().toISOString(), level, ...fields }));
@@ -19,6 +20,8 @@ const db = openDb(config.databasePath);
 if (!process.env.PUBLIC_BASE_URL?.trim()) {
   console.warn(`PUBLIC_BASE_URL is unset: the agent card and identity headers advertise ${config.publicBaseUrl}`);
 }
+// One spend cap per process: every outbound spend and the ledger route share it.
+const spendCap = createSpendCap(db, config.spendCapUsdMicroPerHour);
 const facilitators = config.facilitatorUrls.map((url) => new HTTPFacilitatorClient({ url }));
 const alertConfig = loadBalanceAlertConfig();
 if (!alertConfig.ntfy) console.warn(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "alerts_log_only", reason: "NTFY_TOPIC is not set" }));
@@ -80,7 +83,7 @@ const evaluatePolicy = () =>
 void evaluatePolicy();
 setInterval(evaluatePolicy, 60_000).unref();
 
-const server = createApp({ config, db, facilitators, tokenCheck, signer, policy }).listen(config.port, () => {
+const server = createApp({ config, db, facilitators, tokenCheck, signer, policy, spendCap }).listen(config.port, () => {
   console.log(`preflight listening on :${config.port} (${config.network}, pay to ${config.payTo}, signing key ${signer.publicKey})`);
 });
 

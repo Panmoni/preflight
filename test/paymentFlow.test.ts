@@ -13,6 +13,7 @@ import { openDb, type Db } from "../src/db.js";
 import { recordLedgerRow } from "../src/ledger.js";
 import type { TokenCheckInput, TokenCheckOutcome } from "../src/checks/token.js";
 import { createSigner, verifySignedResult } from "../src/signing.js";
+import { createSpendCap } from "../src/spendCap.js";
 
 const PAY_TO = "0.0.7001";
 const FEE_PAYER = "0.0.7002";
@@ -141,7 +142,14 @@ describe("paid token check", () => {
   let tokenCheck: (input: TokenCheckInput) => Promise<TokenCheckOutcome>;
 
   const make = (overrides: Partial<Config> = {}) =>
-    createApp({ config: { ...baseConfig, ...overrides }, db, facilitators: facilitator, signer, tokenCheck: (i) => tokenCheck(i) });
+    createApp({
+      config: { ...baseConfig, ...overrides },
+      db,
+      facilitators: facilitator,
+      signer,
+      tokenCheck: (i) => tokenCheck(i),
+      spendCap: createSpendCap(db, baseConfig.spendCapUsdMicroPerHour),
+    });
 
   beforeEach(() => {
     db = openDb(":memory:");
@@ -439,14 +447,17 @@ describe("paid token check", () => {
 describe("agent identity in responses", () => {
   const facilitator = new FakeFacilitator();
   const config: Config = { ...baseConfig, publicBaseUrl: "https://preflight.example", erc8004AgentId: 42 };
-  const make = () =>
-    createApp({
+  const make = () => {
+    const db = openDb(":memory:");
+    return createApp({
       config,
-      db: openDb(":memory:"),
+      db,
       facilitators: facilitator,
       signer,
       tokenCheck: async (input) => fakeOutcome("c1", input),
+      spendCap: createSpendCap(db, config.spendCapUsdMicroPerHour),
     });
+  };
   const ERC8004 = "eip155:296:0x8004A818BFB912233c491871b3d84c89A494BD9e#42";
 
   it("serves the agent card for free", async () => {
@@ -517,6 +528,7 @@ describe("adaptive policy at the paid route", () => {
         checkRuns++;
         return fakeOutcome(`c${checkRuns}`, input);
       },
+      spendCap: createSpendCap(db, baseConfig.spendCapUsdMicroPerHour),
     });
   const amountAsked = async (app: Parameters<typeof request>[0], body: object) => {
     const res = await request(app).post("/v1/check/token").send(body);

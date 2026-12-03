@@ -13,7 +13,7 @@ import { formatUsd, readLedger, recordLedgerRow } from "./ledger.js";
 import { paymentIdOf, registerPaymentHooks, type SettledPayment } from "./payments.js";
 import { createPolicy, type Policy } from "./policy.js";
 import { createRateLimiter, ipRateLimit } from "./rateLimit.js";
-import { createSpendCap } from "./spendCap.js";
+import type { SpendCap } from "./spendCap.js";
 import { AGENT_CARD_PATH, agentIdentity, buildAgentCard, identityHeaders } from "./identity.js";
 import type { Signer } from "./signing.js";
 import { TIERS, TOKEN_ID, type Tier, type TokenCheck } from "./checks/token.js";
@@ -26,6 +26,8 @@ export interface AppDeps {
   signer: Signer;
   /** The adaptive policy; built from config with a mirror-node balance when omitted. */
   policy?: Policy;
+  /** The process's one hourly spend cap, shared with every outbound spend path. */
+  spendCap: SpendCap;
 }
 
 const TOKEN_ROUTE = "/v1/check/token";
@@ -65,7 +67,7 @@ const validateTokenBody: RequestHandler = (req, res, next) => {
 };
 
 export function createApp(deps: AppDeps): Express {
-  const { config, db, tokenCheck, signer } = deps;
+  const { config, db, tokenCheck, signer, spendCap } = deps;
   const policy = deps.policy ?? createDefaultPolicy(config, db);
   // Read per request, so a mode or demand change reprices the next 402.
   const priceOf = (tier: Tier) => policy.price(tier);
@@ -124,7 +126,6 @@ export function createApp(deps: AppDeps): Express {
   app.use(ipRateLimit(createRateLimiter(config.rateLimitIpPerMin)));
 
   // The public books: every ledger row, the totals, and this hour's spend cap.
-  const spendCap = createSpendCap(db, config.spendCapUsdMicroPerHour);
   app.get("/v1/ledger", (_req, res) => {
     const cap = spendCap.status();
     res.json({
