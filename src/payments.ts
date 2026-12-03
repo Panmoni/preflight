@@ -39,7 +39,7 @@ import type { SettleResponse } from "@x402/core/types";
 import { inspectHederaTransaction, isCryptoTransferPayload } from "@x402/hedera";
 import { canonicalHash } from "./canonical.js";
 import type { Db } from "./db.js";
-import type { Transfer, TxOutcome, TxReader } from "./mirrorNode.js";
+import { type Transfer, type TxOutcome, type TxReader, txKey } from "./mirrorNode.js";
 import type { RateLimiter } from "./rateLimit.js";
 
 type Status = "claimed" | "worked" | "settled" | "settle_failed" | "released";
@@ -348,13 +348,14 @@ export function registerPaymentHooks(
       if (!ctx.result.success) return;
       const id = paymentIdOf(ctx.paymentPayload);
       const row = get(id);
-      // A replay's skipped settle still reaches this hook; the row is already settled.
-      if (row?.status === "settled" && row.settle_tx === ctx.result.transaction) return;
       const settleTx = ctx.result.transaction;
-      // The facilitator submits the payer's signed transaction unchanged, so a true settle names
-      // the payment ID. Any other answer is no proof the money moved: book no revenue, and leave
-      // the payment unsure for the reconcile sweep to read its own transaction from the chain.
-      if (settleTx !== id) {
+      // A replay's skipped settle still reaches this hook; the row is already settled.
+      if (row?.status === "settled" && row.settle_tx !== null && txKey(row.settle_tx) === txKey(settleTx)) return;
+      // The facilitator co-signs and submits the payer's signed transaction unchanged (@x402/hedera
+      // settleCryptoTransfer, the only method these routes accept), so a true settle names the
+      // payment ID, in SDK or mirror-node form. Any other answer is no proof the money moved: book
+      // no revenue, and leave the payment unsure for reconcile to read its own transaction on-chain.
+      if (txKey(settleTx) !== txKey(id)) {
         log("error", { event: "settle_tx_mismatch", paymentId: id, transaction: settleTx });
         transition(
           id,
@@ -375,9 +376,9 @@ export function registerPaymentHooks(
         ["worked"],
         "settled",
         "settled",
-        { settle_response_json: JSON.stringify(ctx.result), settle_tx: settleTx },
+        { settle_response_json: JSON.stringify(ctx.result), settle_tx: id },
         {},
-        (r) => bookRevenue(id, r, settleTx, false),
+        (r) => bookRevenue(id, r, id, false),
       );
     } catch (err) {
       log("error", {

@@ -420,6 +420,19 @@ describe("paid token check", () => {
     expect(last2).toEqual({ reason: "ledger_backfilled" });
   });
 
+  it("books a settle that names the payment's own transaction in mirror-node form", async () => {
+    const app = make();
+    const id = "0.0.7002@1700000000.000000005";
+    facilitator.settleTx = "0.0.7002-1700000000-000000005";
+    const header = await payFor(app, { txId: TransactionId.fromString(id) });
+    expect((await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN)).status).toBe(200);
+    expect(db.prepare("SELECT status, settle_tx FROM consumed_payments").get()).toEqual({ status: "settled", settle_tx: id });
+    expect(db.prepare("SELECT tx_id FROM ledger").all()).toEqual([{ tx_id: id }]);
+    // Its replay is served from the cache.
+    expect((await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN)).status).toBe(200);
+    expect(checkRuns).toBe(1);
+  });
+
   it("never backfills revenue for a settled row naming another transaction", async () => {
     const app = make();
     db.exec("CREATE TRIGGER fail_ledger BEFORE INSERT ON ledger BEGIN SELECT RAISE(ABORT, 'ledger down'); END");
