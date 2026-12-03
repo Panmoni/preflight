@@ -342,3 +342,51 @@ describe("paid token check", () => {
     expect(facilitator.verifyCalls).toBe(0);
   });
 });
+
+describe("agent identity in responses", () => {
+  const facilitator = new FakeFacilitator();
+  const config: Config = { ...baseConfig, publicBaseUrl: "https://preflight.example", erc8004AgentId: 42 };
+  const make = () =>
+    createApp({
+      config,
+      db: openDb(":memory:"),
+      facilitators: facilitator,
+      tokenCheck: async () => ({ checkId: "c1", verdict: "warn", score: 50, confidence: "none", reasons: [], evidence: [] }),
+    });
+  const ERC8004 = "eip155:296:0x8004A818BFB912233c491871b3d84c89A494BD9e#42";
+
+  it("serves the agent card for free", async () => {
+    const res = await request(make()).get("/.well-known/agent-card.json");
+    expect(res.status).toBe(200);
+    expect(res.headers["access-control-allow-origin"]).toBe("*");
+    expect(res.body.registrations).toEqual([{ agentRegistry: "eip155:296:0x8004A818BFB912233c491871b3d84c89A494BD9e", agentId: 42 }]);
+    expect(res.body.endpoints[0].url).toBe("https://preflight.example/v1/check/token");
+  });
+
+  it("names the agent on 402, 400 and health responses", async () => {
+    const app = make();
+    for (const res of [
+      await request(app).post("/v1/check/token").send(TOKEN),
+      await request(app).post("/v1/check/token").send({ tokenId: "nope" }),
+      await request(app).get("/health"),
+    ]) {
+      expect(res.headers["x-agent-erc8004"]).toBe(ERC8004);
+      expect(res.headers["x-agent-card"]).toBe("https://preflight.example/.well-known/agent-card.json");
+    }
+  });
+
+  it("puts the identity in a paid result and in its replay", async () => {
+    const app = make();
+    const header = await payFor(app);
+    const first = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN);
+    expect(first.status).toBe(200);
+    expect(first.body.agent).toEqual({
+      card: "https://preflight.example/.well-known/agent-card.json",
+      erc8004: { agentRegistry: "eip155:296:0x8004A818BFB912233c491871b3d84c89A494BD9e", agentId: 42 },
+      uaid: null,
+    });
+    const replay = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN);
+    expect(replay.body.agent).toEqual(first.body.agent);
+    expect(replay.headers["x-agent-erc8004"]).toBe(ERC8004);
+  });
+});

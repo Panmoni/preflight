@@ -12,6 +12,7 @@ import { formatUsd, readLedger, recordLedgerRow } from "./ledger.js";
 import { paymentIdOf, registerPaymentHooks, type SettledPayment } from "./payments.js";
 import { createRateLimiter, ipRateLimit } from "./rateLimit.js";
 import { createSpendCap } from "./spendCap.js";
+import { AGENT_CARD_PATH, agentIdentity, buildAgentCard, identityHeaders } from "./identity.js";
 import { runTokenCheck, TOKEN_ID, type CheckResult, type TokenCheckInput } from "./checks/token.js";
 
 export interface AppDeps {
@@ -70,6 +71,14 @@ export function createApp(deps: AppDeps): Express {
   app.disable("x-powered-by");
   app.set("trust proxy", config.trustProxyHops);
 
+  // Every response, 402s and errors included, names the agent that sent it.
+  const identity = agentIdentity(config);
+  const headers = identityHeaders(identity);
+  app.use((_req, res, next) => {
+    res.set(headers);
+    next();
+  });
+
   app.get("/health", (_req, res) => {
     res.json({ ok: true });
   });
@@ -93,6 +102,13 @@ export function createApp(deps: AppDeps): Express {
       },
     });
   });
+
+  const agentCard = buildAgentCard(config);
+  app.get(AGENT_CARD_PATH, (_req, res) => {
+    res.set("Access-Control-Allow-Origin", "*");
+    res.json(agentCard);
+  });
+
   app.use(express.json({ limit: "16kb" }));
 
   // Validate before the paywall, so a malformed request is never asked to pay.
@@ -121,7 +137,7 @@ export function createApp(deps: AppDeps): Express {
       const header = req.get("payment-signature") ?? req.get("x-payment");
       if (!header) throw new Error("paid route reached without a payment header");
       const paymentId = paymentIdOf(decodePaymentSignatureHeader(header));
-      const result = await tokenCheck({ tokenId: (req.body as TokenCheckInput).tokenId });
+      const result = { ...(await tokenCheck({ tokenId: (req.body as TokenCheckInput).tokenId })), agent: identity };
       payments.recordResult(paymentId, result);
       res.json(result);
     } catch (err) {
