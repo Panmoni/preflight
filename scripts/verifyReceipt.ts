@@ -11,7 +11,8 @@
 import { readFileSync } from "node:fs";
 import type { HederaNetwork } from "../src/config.js";
 import type { ReceiptView } from "../src/receipts.js";
-import { mirrorNodeUrl, verifyReceipt, type MirrorTopicMessage } from "../src/verifyReceipt.js";
+import { DEFAULT_MIRROR_URLS } from "../src/mirrorNode.js";
+import { verifyReceipt, type MirrorTopicMessage } from "../src/verifyReceipt.js";
 
 const [baseUrl, checkId, resultPath] = process.argv.slice(2);
 if (!baseUrl || !checkId) {
@@ -33,7 +34,7 @@ const receipt = receiptRes.body as ReceiptView & { network: HederaNetwork };
 
 let message: MirrorTopicMessage | null = null;
 if (receipt.status === "posted" && receipt.batch?.topicId && receipt.batch.sequenceNumber !== null) {
-  const mirror = (process.env.MIRROR_NODE_URL || mirrorNodeUrl(receipt.network)).replace(/\/$/, "");
+  const mirror = (process.env.MIRROR_NODE_URL || DEFAULT_MIRROR_URLS[receipt.network]).replace(/\/$/, "");
   const msgRes = await getJson(`${mirror}/api/v1/topics/${receipt.batch.topicId}/messages/${receipt.batch.sequenceNumber}`);
   if (msgRes.status === 200) message = msgRes.body as MirrorTopicMessage;
   else if (msgRes.status !== 404) throw new Error(`mirror node answered ${msgRes.status}`);

@@ -1,7 +1,6 @@
 // Checks one receipt against the HCS topic (R10). Pure: the caller fetches the
 // receipt from /v1/receipts/:checkId and the topic message from a mirror node.
 
-import type { HederaNetwork } from "./config.js";
 import { rootFromProof } from "./merkle.js";
 import type { ReceiptView } from "./receipts.js";
 import { checkHash } from "./receipts.js";
@@ -18,10 +17,6 @@ export interface VerifyStep {
   name: string;
   ok: boolean;
   detail: string;
-}
-
-export function mirrorNodeUrl(network: HederaNetwork): string {
-  return network === "hedera:mainnet" ? "https://mainnet-public.mirrornode.hedera.com" : "https://testnet.mirrornode.hedera.com";
 }
 
 /**
