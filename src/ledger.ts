@@ -44,7 +44,8 @@ export interface LedgerEntry {
   evidence?: UsageEvidence | InvoiceEvidence | Record<string, unknown>;
   /**
    * Required, so a retried write can never book twice: rows sharing a key are written
-   * once and later writes are ignored. Use the payment ID, transaction ID or request ID.
+   * once and later writes are ignored. Use the payment ID or transaction ID; where no write
+   * is ever retried, a fresh UUID.
    */
   dedupeKey: string;
   /** ISO timestamp the row covers; defaults to now. */

@@ -132,12 +132,12 @@ describe("spendWithCap", () => {
     expect(readLedger(db, "hedera:testnet").rows).toHaveLength(1);
   });
 
-  it("logs a billed excess the cap cannot take, and still books the row", async () => {
+  it("takes what the cap has left of a billed excess, logs the rest, and still books the row", async () => {
     const { db, cap } = setup(120);
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     const result = await spendWithCap(db, cap, { reserveUsdMicro: 100, purpose: "test spend", call: async () => "data", costRow: () => row(150, "over") });
     expect(result).toBe("data");
-    expect(cap.status().spentUsdMicro).toBe(100);
+    expect(cap.status().spentUsdMicro).toBe(120);
     expect(readLedger(db, "hedera:testnet").rows).toHaveLength(1);
     expect(JSON.parse(String(errors.mock.calls.at(-1)?.[0]))).toMatchObject({
       level: "error",
@@ -145,6 +145,8 @@ describe("spendWithCap", () => {
       purpose: "test spend",
       reserveUsdMicro: 100,
       usdMicro: 150,
+      absorbedUsdMicro: 20,
+      uncappedUsdMicro: 30,
     });
     errors.mockRestore();
   });

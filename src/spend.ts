@@ -15,7 +15,7 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "./db.js";
 import { recordLedgerRow, type LedgerEntry } from "./ledger.js";
-import type { SpendCap } from "./spendCap.js";
+import { SpendCapExceeded, type SpendCap } from "./spendCap.js";
 
 export interface Spend<T> {
   /** Worst-case cost in micro-USD, reserved on the cap before the call. */
@@ -53,22 +53,33 @@ export async function spendWithCap<T>(db: Db, cap: SpendCap, spend: Spend<T>): P
       log("warn", { event: "spend_unbooked", stage: "no_usage", purpose, reserveUsdMicro });
       return result;
     }
-    if (!recordLedgerRow(db, entry)) {
-      log("error", { event: "cost_row_duplicate", purpose, entry });
-      return result;
-    }
+    // The overage counts toward the hour whether or not its row is written.
+    if (entry.usdMicro > reserveUsdMicro) debitOverage(cap, purpose, reserveUsdMicro, entry.usdMicro);
+    if (!recordLedgerRow(db, entry)) log("error", { event: "cost_row_duplicate", purpose, reserveUsdMicro, entry });
   } catch (err) {
-    log("error", { event: "cost_row_failed", stage: entry ? "record" : "build", purpose, entry, error: errorText(err) });
-    return result;
-  }
-  if (entry.usdMicro > reserveUsdMicro) {
-    try {
-      cap.debit(entry.usdMicro - reserveUsdMicro, `${purpose} (over reserve)`);
-    } catch (err) {
-      log("error", { event: "spend_over_reserve_uncapped", purpose, reserveUsdMicro, usdMicro: entry.usdMicro, error: errorText(err) });
-    }
+    log("error", { event: "cost_row_failed", stage: entry ? "record" : "build", purpose, reserveUsdMicro, entry, error: errorText(err) });
   }
   return result;
+}
+
+/** Debit a billed cost over the reserve. When the cap cannot take it all, take what remains and log the rest. */
+function debitOverage(cap: SpendCap, purpose: string, reserveUsdMicro: number, usdMicro: number): void {
+  const excess = usdMicro - reserveUsdMicro;
+  try {
+    cap.debit(excess, `${purpose} (over reserve)`);
+    return;
+  } catch (err) {
+    let absorbed = 0;
+    if (err instanceof SpendCapExceeded && err.remainingUsdMicro > 0) {
+      try {
+        cap.debit(err.remainingUsdMicro, `${purpose} (over reserve, partial)`);
+        absorbed = err.remainingUsdMicro;
+      } catch {
+        // Logged below with nothing absorbed.
+      }
+    }
+    log("error", { event: "spend_over_reserve_uncapped", purpose, reserveUsdMicro, usdMicro, absorbedUsdMicro: absorbed, uncappedUsdMicro: excess - absorbed, error: errorText(err) });
+  }
 }
 
 /** A metered model's list price, in USD per million tokens. */
