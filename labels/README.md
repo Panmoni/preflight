@@ -92,9 +92,10 @@ pnpm labels:build v2 <snapshot>   # build the new version offline
 Then set `LABEL_SET_VERSION=v2` (or bump `CURRENT_LABEL_SET` in `src/labels/set.ts`) and
 deploy. The new hash is queued for HCS on startup.
 
-Through Dec 9, 2026, the `OFAC daily check` GitHub workflow compares the live OFAC
-and UK lists with the current version's snapshot every day. It fails when an EVM
-address is added or removed. A failure means: cut a new version.
+Through Dec 9, 2026, the `OFAC daily check` GitHub workflow
+(`.github/workflows/ofac-daily.yml`) runs `pnpm labels:check` every day at 08:00 COT. It
+compares the live OFAC and UK lists with the current version's snapshot and fails when an
+EVM address is added or removed. A failure means: cut a new version.
 
 ## What it can't do
 

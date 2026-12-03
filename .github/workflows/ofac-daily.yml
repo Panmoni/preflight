@@ -1,0 +1,35 @@
+# Daily check of the OFAC and UK sanctions lists against the current label set,
+# through Dec 9, 2026 (the event). A failed run means an EVM address was listed
+# or delisted: cut a new label-set version (see labels/README.md).
+
+name: OFAC daily check
+
+on:
+  schedule:
+    - cron: "0 13 * * *" # 08:00 COT
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Stop after Dec 9, 2026
+        id: window
+        run: |
+          if [ "$(date -u +%F)" \> "2026-12-09" ]; then echo "run=false" >> "$GITHUB_OUTPUT"; else echo "run=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        if: steps.window.outputs.run == 'true'
+      - uses: actions/setup-node@v4
+        if: steps.window.outputs.run == 'true'
+        with:
+          node-version: 24
+      - name: Install
+        if: steps.window.outputs.run == 'true'
+        run: corepack enable && corepack prepare pnpm@10.34.6 --activate && pnpm install --frozen-lockfile
+      - name: Compare live lists with the label set
+        if: steps.window.outputs.run == 'true'
+        run: pnpm labels:check
