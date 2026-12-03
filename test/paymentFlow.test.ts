@@ -312,6 +312,7 @@ describe("paid token check", () => {
       signer,
       tokenCheck: (i) => tokenCheck(i),
       addressCheck: noAddress,
+      agentCheck: (i) => agentCheckFor(i),
       spendCap: createSpendCap(db, baseConfig.spendCapUsdMicroPerHour),
       guardStatus: async () => view,
     });
