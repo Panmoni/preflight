@@ -4,12 +4,13 @@
 // Trades are paper trades: the agent logs the swap it would make and sends nothing else on chain.
 
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { createPreflight } from "preflight-agent/fetch";
 import { runTrades, type Trade } from "./agent.js";
 import { loadConfig, parseTrades } from "./config.js";
 
 const config = loadConfig(process.env);
-const planPath = process.argv[2] ?? new URL("../trades.json", import.meta.url).pathname;
+const planPath = process.argv[2] ?? fileURLToPath(new URL("../trades.json", import.meta.url));
 const trades = parseTrades(JSON.parse(await readFile(planPath, "utf8")));
 
 const preflight = createPreflight({
