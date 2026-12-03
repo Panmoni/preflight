@@ -3,7 +3,9 @@
 // Each instance serves one network, so the testnet and mainnet books come from two
 // instances and the page puts them side by side. Revenue from builder-controlled
 // accounts is shown apart and never counted. A paying agent is named only when it gave
-// permission (BOOKS_PUBLIC_PAYERS); every other payer is counted, never named.
+// permission (BOOKS_PUBLIC_PAYERS); every other payer is counted, never named. Runway
+// over the period is the policy history: each mode or price change and the runway it
+// was decided on.
 
 import type { HederaNetwork } from "./config.js";
 import type { Db } from "./db.js";
@@ -49,6 +51,14 @@ export interface BooksCheck {
   hashscanUrl: string | null;
 }
 
+export interface BooksPolicyEvent {
+  at: string;
+  mode: string;
+  reason: string;
+  balanceUsd: string | null;
+  runwayDays: number | "unlimited" | null;
+}
+
 export interface BooksView {
   network: HederaNetwork;
   /** First and last ledger row: the span these books cover. */
@@ -63,17 +73,20 @@ export interface BooksView {
     unnamed: { count: number; checks: number; revenueUsd: string };
   };
   recentChecks: BooksCheck[];
+  /** The latest mode and price changes, newest first: the runway over the period, as each was decided. */
+  policyHistory: BooksPolicyEvent[];
   /** HCS messages not yet posted. */
   hcsPending: { count: number; oldestAt: string | null; maxAttempts: number };
 }
 
 export const RECENT_CHECKS = 20;
+export const POLICY_HISTORY = 50;
 
 // A field of a stored check result, or null when it is missing or the wrong type.
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
 
-function parseResult(json: string | null): Record<string, unknown> {
+function parseObject(json: string | null): Record<string, unknown> {
   if (json === null) return {};
   try {
     const v: unknown = JSON.parse(json);
@@ -148,7 +161,7 @@ export function readBooks(db: Db, opts: BooksOptions): BooksView {
     usd_micro: number | null;
   }[];
   const recentChecks = checkRows.map((r): BooksCheck => {
-    const result = parseResult(r.result_json);
+    const result = parseObject(r.result_json);
     const token = (typeof result.token === "object" && result.token !== null ? result.token : {}) as Record<string, unknown>;
     return {
       at: r.updated_at,
@@ -161,6 +174,21 @@ export function readBooks(db: Db, opts: BooksOptions): BooksView {
       payer: builders.has(r.payer) ? "builder" : (opts.publicPayers.get(r.payer) ?? "outside agent"),
       txId: r.settle_tx,
       hashscanUrl: r.settle_tx === null ? null : hashscanUrl(opts.network, r.settle_tx),
+    };
+  });
+
+  const policyRows = db
+    .prepare("SELECT at, mode, reason, detail_json FROM policy_events ORDER BY id DESC LIMIT ?")
+    .all(POLICY_HISTORY) as { at: string; mode: string; reason: string; detail_json: string }[];
+  const policyHistory = policyRows.map((r): BooksPolicyEvent => {
+    const detail = parseObject(r.detail_json);
+    const runway = detail.runwayDays;
+    return {
+      at: r.at,
+      mode: r.mode,
+      reason: r.reason,
+      balanceUsd: str(detail.balanceUsd),
+      runwayDays: typeof runway === "number" || runway === "unlimited" ? runway : null,
     };
   });
 
@@ -179,6 +207,7 @@ export function readBooks(db: Db, opts: BooksOptions): BooksView {
       unnamed: { count: unnamed.count, checks: unnamed.checks, revenueUsd: formatUsd(unnamed.usd) },
     },
     recentChecks,
+    policyHistory,
     hcsPending: { count: outbox.n, oldestAt: outbox.oldest, maxAttempts: outbox.attempts },
   };
 }

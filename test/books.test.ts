@@ -55,6 +55,7 @@ describe("readBooks", () => {
       daily: [],
       payers: { outsideCount: 0, named: [], unnamed: { count: 0, checks: 0, revenueUsd: "0.000000" } },
       recentChecks: [],
+      policyHistory: [],
       hcsPending: { count: 0, oldestAt: null, maxAttempts: 0 },
     });
     expect(books.totals.netUsd).toBe("0.000000");
@@ -140,5 +141,20 @@ describe("readBooks", () => {
     add.run("2026-12-03T11:00:00.000Z", 1, null);
     add.run("2026-12-03T09:00:00.000Z", 1, "2026-12-03T09:00:01.000Z");
     expect(readBooks(db, opts).hcsPending).toEqual({ count: 2, oldestAt: "2026-12-03T10:00:00.000Z", maxAttempts: 3 });
+  });
+
+  it("lists the latest mode changes with the runway each was decided on, newest first", () => {
+    const db = openDb(":memory:");
+    const add = db.prepare(
+      "INSERT INTO policy_events (at, mode, previous_mode, mode_since, demand_pricing, prices_json, reason, detail_json) VALUES (?, ?, ?, ?, 0, '{}', ?, ?)",
+    );
+    add.run("2026-12-03T10:00:00.000Z", "healthy", null, "2026-12-03T10:00:00.000Z", "first reading", JSON.stringify({ balanceUsd: "50.000000", runwayDays: "unlimited" }));
+    add.run("2026-12-04T10:00:00.000Z", "lean", "healthy", "2026-12-04T10:00:00.000Z", "runway 9.5 days", JSON.stringify({ balanceUsd: "4.000000", runwayDays: 9.5 }));
+    add.run("2026-12-04T11:00:00.000Z", "lean", "lean", "2026-12-04T10:00:00.000Z", "prices changed", "not json");
+    expect(readBooks(db, opts).policyHistory).toEqual([
+      { at: "2026-12-04T11:00:00.000Z", mode: "lean", reason: "prices changed", balanceUsd: null, runwayDays: null },
+      { at: "2026-12-04T10:00:00.000Z", mode: "lean", reason: "runway 9.5 days", balanceUsd: "4.000000", runwayDays: 9.5 },
+      { at: "2026-12-03T10:00:00.000Z", mode: "healthy", reason: "first reading", balanceUsd: "50.000000", runwayDays: "unlimited" },
+    ]);
   });
 });
