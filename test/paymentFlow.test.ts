@@ -1,7 +1,7 @@
 // End-to-end payment flow through the real x402 middleware, against a fake facilitator.
 
 import request from "supertest";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FacilitatorClient } from "@x402/core/server";
 import type { PaymentPayload, PaymentRequirements, SettleResponse, VerifyResponse } from "@x402/core/types";
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from "@x402/core/http";
@@ -11,6 +11,7 @@ import { createPolicy, MODE_HOLD_MS, type Policy } from "../src/policy.js";
 import type { Config } from "../src/config.js";
 import { openDb, type Db } from "../src/db.js";
 import { recordLedgerRow } from "../src/ledger.js";
+import type { TxOutcome, TxReader } from "../src/mirrorNode.js";
 import type { TokenCheckInput, TokenCheckOutcome } from "../src/checks/token.js";
 import type { AddressCheckInput, AddressCheckOutcome } from "../src/checks/address.js";
 import { createSigner, verifySignedResult } from "../src/signing.js";
@@ -526,6 +527,172 @@ describe("paid token check", () => {
     expect(res.status).toBe(402);
     expect(checkRuns).toBe(0);
     expect(facilitator.settleCalls).toBe(0);
+  });
+});
+
+class FakeTxReader implements TxReader {
+  outcomes = new Map<string, TxOutcome>();
+  latest = 0;
+  reads: string[] = [];
+  latestReads = 0;
+
+  async readTransaction(txId: string): Promise<TxOutcome> {
+    this.reads.push(txId);
+    return this.outcomes.get(txId) ?? { kind: "absent", source: `mirror/${txId}` };
+  }
+
+  async latestConsensusSeconds(): Promise<number> {
+    this.latestReads++;
+    return this.latest;
+  }
+}
+
+describe("reconciling unsure settle outcomes", () => {
+  let db: Db;
+  let facilitator: FakeFacilitator;
+  let reader: FakeTxReader;
+  let checkRuns: number;
+  let errors: string[];
+  const origError = console.error;
+
+  const make = (txReader?: TxReader) =>
+    createApp({
+      config: baseConfig,
+      db,
+      facilitators: facilitator,
+      signer,
+      tokenCheck: async (input) => fakeOutcome(`c${++checkRuns}`, input),
+      addressCheck: noAddress,
+      spendCap: createSpendCap(db, baseConfig.spendCapUsdMicroPerHour),
+      txReader,
+    });
+
+  const row = () =>
+    db.prepare("SELECT payment_id, status, asset, amount_atomic, settle_tx FROM consumed_payments").get() as Record<string, string>;
+  const lastEvent = () =>
+    db.prepare("SELECT from_status, to_status, reason, detail_json FROM payment_events ORDER BY id DESC LIMIT 1").get() as Record<string, string>;
+  const paid = (p: Record<string, string>, amount = BigInt(p.amount_atomic!)): TxOutcome => ({
+    kind: "landed",
+    consensusTimestamp: "1700000003.000000001",
+    source: "mirror/tx",
+    transfers: [
+      { asset: p.asset!, account: "0.0.8001", amount: -amount },
+      { asset: p.asset!, account: PAY_TO, amount },
+      { asset: "0.0.0", account: FEE_PAYER, amount: -100n },
+    ],
+  });
+
+  /** A paid request whose settle reports failure: the row ends settle_failed with no transaction named. */
+  async function settleFailedPayment(): Promise<{ header: string; id: string }> {
+    const app = make();
+    facilitator.settleFails = true;
+    const header = await payFor(app);
+    expect((await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN)).status).toBe(402);
+    facilitator.settleFails = false;
+    const r = row();
+    expect(r).toMatchObject({ status: "settle_failed", settle_tx: null });
+    return { header, id: r.payment_id! };
+  }
+
+  beforeEach(() => {
+    db = openDb(":memory:");
+    facilitator = new FakeFacilitator();
+    reader = new FakeTxReader();
+    checkRuns = 0;
+    errors = [];
+    console.error = (l: string) => errors.push(l);
+  });
+  afterEach(() => {
+    console.error = origError;
+  });
+
+  it("settles a failed-settle payment whose transaction landed, books it, and serves its replay", async () => {
+    const { header, id } = await settleFailedPayment();
+    reader.outcomes.set(id, paid(row()));
+    const app = make(reader);
+    await vi.waitFor(() => expect(row().status).toBe("settled"));
+
+    expect(row().settle_tx).toBe(id);
+    expect(lastEvent()).toMatchObject({ from_status: "settle_failed", to_status: "settled", reason: "reconciled_settled" });
+    expect(JSON.parse(lastEvent().detail_json!)).toMatchObject({ transaction: id, consensusTimestamp: "1700000003.000000001" });
+    expect(db.prepare("SELECT kind, tx_id, amount_atomic FROM ledger").all()).toEqual([
+      { kind: "revenue_external", tx_id: id, amount_atomic: "5000" },
+    ]);
+
+    const replay = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN);
+    expect(replay.status).toBe(200);
+    expect(replay.body.checkId).toBe("c1");
+    expect(checkRuns).toBe(1);
+    expect(facilitator.settleCalls).toBe(1);
+  });
+
+  it("leaves a landed transaction alone when it did not pay the agreed amount to payTo", async () => {
+    const { id } = await settleFailedPayment();
+    reader.outcomes.set(id, paid(row(), 1n));
+    make(reader);
+    await vi.waitFor(() => expect(errors.some((l) => JSON.parse(l).event === "payment_reconcile_mismatch")).toBe(true));
+    expect(row().status).toBe("settle_failed");
+    expect(db.prepare("SELECT COUNT(*) AS n FROM ledger").get()).toEqual({ n: 0 });
+  });
+
+  it("releases a payment whose transaction failed at consensus, with the evidence", async () => {
+    const { id } = await settleFailedPayment();
+    reader.outcomes.set(id, { kind: "failed", result: "INSUFFICIENT_TOKEN_BALANCE", consensusTimestamp: "1700000003.0", source: "m" });
+    make(reader);
+    await vi.waitFor(() => expect(row().status).toBe("released"));
+    expect(lastEvent()).toMatchObject({ from_status: "settle_failed", to_status: "released", reason: "reconciled_failed" });
+    expect(JSON.parse(lastEvent().detail_json!)).toMatchObject({ transaction: id, result: "INSUFFICIENT_TOKEN_BALANCE" });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM ledger").get()).toEqual({ n: 0 });
+  });
+
+  it("waits on a missing transaction until the mirror node is past its expiry, then releases it", async () => {
+    const { id } = await settleFailedPayment();
+    const validStart = Number(/@(\d+)\./.exec(id)![1]);
+    reader.latest = validStart + 180;
+    make(reader);
+    await vi.waitFor(() => expect(reader.latestReads).toBe(1));
+    await new Promise((r) => setImmediate(r));
+    expect(row().status).toBe("settle_failed");
+
+    reader.latest = validStart + 181;
+    make(reader);
+    await vi.waitFor(() => expect(row().status).toBe("released"));
+    expect(JSON.parse(lastEvent().detail_json!)).toMatchObject({ result: "not_found_after_expiry", validUntil: validStart + 180 });
+  });
+
+  it("checks claimed and worked rows only once they pass the x402 timeout", async () => {
+    const insert = db.prepare(
+      `INSERT INTO consumed_payments (payment_id, payload_sha256, request_sha256, payer, route, network, asset, amount_atomic, status, result_json, created_at)
+       VALUES (?, 'p', 'r', '0.0.8001', '/v1/check/token', 'hedera:testnet', '0.0.429274', '5000', ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?))`,
+    );
+    insert.run("0.0.8001@1700000000.1", "worked", '{"checkId":"old"}', "-301 seconds");
+    insert.run("0.0.8001@1700000000.2", "claimed", null, "-301 seconds");
+    insert.run("0.0.8001@1700000000.3", "worked", '{"checkId":"young"}', "-10 seconds");
+    const p = { asset: "0.0.429274", amount_atomic: "5000" };
+    reader.outcomes.set("0.0.8001@1700000000.1", paid(p));
+    reader.latest = 1700000000 + 181;
+    make(reader);
+    const status = (id: string) => (db.prepare("SELECT status FROM consumed_payments WHERE payment_id = ?").get(id) as { status: string }).status;
+    await vi.waitFor(() => expect(status("0.0.8001@1700000000.2")).toBe("released"));
+    expect(status("0.0.8001@1700000000.1")).toBe("settled");
+    expect(status("0.0.8001@1700000000.3")).toBe("worked");
+    expect(reader.reads).toEqual(["0.0.8001@1700000000.1", "0.0.8001@1700000000.2"]);
+  });
+
+  it("logs one JSON line per row it changes", async () => {
+    const { id } = await settleFailedPayment();
+    reader.outcomes.set(id, paid(row()));
+    const lines: string[] = [];
+    const origLog = console.log;
+    console.log = (l: string) => lines.push(l);
+    try {
+      make(reader);
+      await vi.waitFor(() => expect(row().status).toBe("settled"));
+    } finally {
+      console.log = origLog;
+    }
+    const changes = lines.map((l) => JSON.parse(l)).filter((e) => e.event === "payment_transition" && e.paymentId === id);
+    expect(changes).toEqual([expect.objectContaining({ from: "settle_failed", to: "settled", reason: "reconciled_settled" })]);
   });
 });
 

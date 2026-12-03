@@ -11,6 +11,7 @@ import { usdToMicro, type Config, type HederaNetwork } from "./config.js";
 import type { Db } from "./db.js";
 import { outboxStatus } from "./hcs.js";
 import { formatUsd, readLedger, recordLedgerRow } from "./ledger.js";
+import type { TxReader } from "./mirrorNode.js";
 import { paymentIdOf, registerPaymentHooks, type SettledPayment } from "./payments.js";
 import { createPolicy, type Policy } from "./policy.js";
 import { createRateLimiter, ipRateLimit } from "./rateLimit.js";
@@ -32,6 +33,8 @@ export interface AppDeps {
   policy?: Policy;
   /** The process's one hourly spend cap, shared with every outbound spend path. */
   spendCap: SpendCap;
+  /** Reads settle transactions back from the chain. When set, unsure payments are reconciled at start and every minute. */
+  txReader?: TxReader;
 }
 
 type CheckOutcome = Awaited<ReturnType<TokenCheck>> | Awaited<ReturnType<AddressCheck>>;
@@ -46,6 +49,8 @@ interface CheckRoute {
 }
 
 const CHECK_ID = /^[A-Za-z0-9-]{1,64}$/;
+
+const RECONCILE_INTERVAL_MS = 60_000;
 
 /** Each tier's base price in micro-USD, before the policy's Lean and demand uplifts. */
 export function basePrices(config: Config): Record<Tier, number> {
@@ -98,9 +103,9 @@ export function createApp(deps: AppDeps): Express {
   // False while old payments are backfilled at boot, so they are not counted as new demand.
   let live = false;
   const recordRevenue = (p: SettledPayment) => {
-    // Demand is measured in outside buyers' settled checks: unpaid requests and the builder's
-    // own payers cannot push prices up.
-    if (live && !builders.has(p.payer)) policy.recordRequest();
+    // Demand is measured in outside buyers' settled checks: unpaid requests, the builder's
+    // own payers and old payments found by reconciliation cannot push prices up.
+    if (live && !p.reconciled && !builders.has(p.payer)) policy.recordRequest();
     recordLedgerRow(db, {
       kind: builders.has(p.payer) ? "revenue_builder" : "revenue_external",
       direction: "in",
@@ -120,6 +125,16 @@ export function createApp(deps: AppDeps): Express {
   // Settled payments whose revenue row failed earlier get another try at each start.
   payments.backfillRevenue();
   live = true;
+
+  const reader = deps.txReader;
+  if (reader) {
+    const reconcile = () =>
+      payments.reconcile(reader, config.payTo).catch((err: unknown) => {
+        console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "payment_reconcile_sweep_failed", error: String(err) }));
+      });
+    void reconcile();
+    setInterval(reconcile, RECONCILE_INTERVAL_MS).unref();
+  }
 
   const app = express();
   app.disable("x-powered-by");

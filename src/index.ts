@@ -12,7 +12,7 @@ import { createHcsWorker } from "./hcs.js";
 import { createHieroPublisher } from "./hcsHiero.js";
 import { accrueHosting } from "./hosting.js";
 import { anthropicWriter, capWriter, deepInfraWriter, type LlmUsage, type ReasonWriter, type WriteOutcome } from "./llm.js";
-import { createMirrorNode } from "./mirrorNode.js";
+import { createMirrorNode, createTxReader } from "./mirrorNode.js";
 import { createSigner } from "./signing.js";
 import { createSpendCap } from "./spendCap.js";
 
@@ -100,7 +100,8 @@ const hcsWorker = createHcsWorker(db, config.hcs ? createHieroPublisher(config.n
 });
 hcsWorker.start();
 
-const server = createApp({ config, db, facilitators, tokenCheck, addressCheck, signer, policy, spendCap }).listen(config.port, () => {
+const txReader = createTxReader(config.mirrorNodeUrl);
+const server = createApp({ config, db, facilitators, tokenCheck, addressCheck, signer, policy, spendCap, txReader }).listen(config.port, () => {
   console.log(`preflight listening on :${config.port} (${config.network}, pay to ${config.payTo}, signing key ${signer.publicKey})`);
 });
 
