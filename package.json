@@ -1,5 +1,6 @@
 {
-  "name": "preflight-agent",
+  "name": "preflight-server",
+  "private": true,
   "version": "0.1.0",
   "description": "The check agents run before they pay: x402-paid risk checks on Hedera.",
   "license": "MIT",
