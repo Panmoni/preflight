@@ -133,7 +133,8 @@ export function createApp(deps: AppDeps): Express {
             network: config.network,
             payTo: config.payTo,
             // Priced per tier from the validated body; a payment made for Quick does not match Standard.
-            price: (ctx) => priceOf(tierOf(ctx.adapter.getBody?.())),
+            // getBody is called unconditionally: an adapter without it must fail, never default to the Quick price.
+            price: (ctx) => priceOf(tierOf((ctx.adapter as { getBody(): unknown }).getBody())),
           },
           description: "Preflight token risk check (Quick: rules only; Standard: rules plus LLM-written reasons)",
           mimeType: "application/json",
@@ -174,11 +175,26 @@ export function createApp(deps: AppDeps): Express {
 }
 
 /** Final error handler: JSON only, never a stack trace. Body-parser errors keep their 4xx status. */
-const jsonErrors: ErrorRequestHandler = (err, _req, res, _next) => {
+const jsonErrors: ErrorRequestHandler = (err, req, res, _next) => {
   // Only body-parser's own errors (type "entity.*" / "charset.*") keep their 4xx; anything else is a 500.
   const fromBodyParser = typeof err?.type === "string" && /^(entity|charset|encoding)\./.test(err.type);
   const status = fromBodyParser && typeof err.status === "number" && err.status >= 400 && err.status < 500 ? err.status : 500;
-  if (status === 500) console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "request_failed", error: String(err) }));
+  if (status === 500) {
+    const body = req.body as { tokenId?: unknown; tier?: unknown } | undefined;
+    console.error(
+      JSON.stringify({
+        at: new Date().toISOString(),
+        level: "error",
+        event: "request_failed",
+        method: req.method,
+        path: req.path,
+        tokenId: typeof body?.tokenId === "string" ? body.tokenId : null,
+        tier: typeof body?.tier === "string" ? body.tier : null,
+        error: String(err),
+        stack: err instanceof Error ? err.stack : undefined,
+      }),
+    );
+  }
   if (res.headersSent) return;
   res.status(status).json({ error: status === 500 ? "internal_error" : "invalid_request" });
 };

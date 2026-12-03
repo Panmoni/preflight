@@ -26,13 +26,15 @@ export interface Signer {
   sign<T extends object>(payload: T): T & { signature: Signature };
 }
 
-/** Accepts DER hex ("302e0201...", as Hedera tools print it) or a raw 32-byte hex seed. */
+/**
+ * Accepts DER hex only ("302e0201...", as Hedera tools print an ED25519 key). A raw 32-byte
+ * hex key is refused: Hedera prints ECDSA keys in the same form, and one would be misread.
+ */
 export function parseEd25519PrivateKey(hex: string): KeyObject {
-  const clean = hex.trim().replace(/^0x/i, "").toLowerCase();
-  if (!/^[0-9a-f]+$/.test(clean)) throw new Error("SIGNING_PRIVATE_KEY must be hex");
-  const der = clean.length === 64 ? ED25519_PKCS8_PREFIX + clean : clean;
+  const der = hex.trim().replace(/^0x/i, "").toLowerCase();
+  if (!/^[0-9a-f]+$/.test(der)) throw new Error("SIGNING_PRIVATE_KEY must be hex");
   if (!der.startsWith(ED25519_PKCS8_PREFIX) || der.length !== ED25519_PKCS8_PREFIX.length + 64) {
-    throw new Error("SIGNING_PRIVATE_KEY must be an Ed25519 key: DER hex starting 302e0201... or a 32-byte hex seed");
+    throw new Error("SIGNING_PRIVATE_KEY must be an Ed25519 key in DER hex, starting 302e0201...");
   }
   return createPrivateKey({ key: Buffer.from(der, "hex"), format: "der", type: "pkcs8" });
 }

@@ -173,6 +173,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (facilitatorUrls.length === 0) throw new Error("FACILITATOR_URLS must name at least one facilitator");
   const priceQuickUsd = price(env, "PRICE_QUICK_USD", "0.005");
   const priceStandardUsd = price(env, "PRICE_STANDARD_USD", "0.02");
+  if (Number(priceStandardUsd) < Number(priceQuickUsd)) {
+    throw new Error("PRICE_STANDARD_USD must not be below PRICE_QUICK_USD");
+  }
+  const mirrorNodeUrl = env.MIRROR_NODE_URL || DEFAULT_MIRROR_URLS[network];
+  let mirror: URL;
+  try {
+    mirror = new URL(mirrorNodeUrl);
+  } catch {
+    throw new Error(`MIRROR_NODE_URL must be a URL, got "${mirrorNodeUrl}"`);
+  }
+  // Mirror URLs are echoed to buyers as evidence: https only, never credentials in them.
+  if (mirror.protocol !== "https:" || mirror.username || mirror.password) {
+    throw new Error("MIRROR_NODE_URL must be an https URL without credentials");
+  }
+  const llmTimeoutMs = int(env, "LLM_TIMEOUT_MS", 4000);
+  if (llmTimeoutMs < 500) throw new Error(`LLM_TIMEOUT_MS must be at least 500, got ${llmTimeoutMs}`);
   const databasePath = env.DATABASE_PATH ?? "./data/preflight.sqlite";
   if (databasePath === "") throw new Error("DATABASE_PATH is set but empty; unset it or give a file path");
   const builderAccountIds = (env.BUILDER_ACCOUNT_IDS ?? "")
@@ -201,13 +217,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     erc8004AgentId: agentId(optional(env, "ERC8004_AGENT_ID")),
     hcs14Uaid: uaid(optional(env, "HCS14_UAID")),
     signingPublicKey: publicKey(optional(env, "PREFLIGHT_SIGNING_PUBLIC_KEY")),
-    mirrorNodeUrl: env.MIRROR_NODE_URL || DEFAULT_MIRROR_URLS[network],
+    mirrorNodeUrl,
     signingPrivateKey: optional(env, "SIGNING_PRIVATE_KEY") ?? undefined,
     deepinfraApiKey: optional(env, "DEEPINFRA_API_KEY") ?? undefined,
     deepinfraModel: env.DEEPINFRA_MODEL || "deepseek-ai/DeepSeek-V4.1-Flash",
     anthropicApiKey: optional(env, "ANTHROPIC_API_KEY") ?? undefined,
     anthropicModel: env.ANTHROPIC_MODEL || "claude-haiku-5-5",
-    llmTimeoutMs: int(env, "LLM_TIMEOUT_MS", 6000),
+    llmTimeoutMs,
     labelSetVersion: env.LABEL_SET_VERSION || "none",
   };
 }

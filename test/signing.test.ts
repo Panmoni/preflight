@@ -23,10 +23,10 @@ describe("signing", () => {
     expect(verifySignedResult(signed, other.publicKey)).toBe(false);
   });
 
-  it("accepts DER hex, a raw 32-byte seed and a 0x prefix as the same key", () => {
+  it("accepts DER hex with or without 0x, and refuses a raw 32-byte key it could misread", () => {
     const a = createSigner(der, "hedera:testnet").publicKey;
-    expect(createSigner(seed, "hedera:testnet").publicKey).toBe(a);
-    expect(createSigner(`0x${seed.toUpperCase()}`, "hedera:testnet").publicKey).toBe(a);
+    expect(createSigner(`0x${der.toUpperCase()}`, "hedera:testnet").publicKey).toBe(a);
+    expect(() => parseEd25519PrivateKey(seed)).toThrow("must be an Ed25519 key in DER hex");
   });
 
   it("refuses a non-Ed25519 or malformed key", () => {

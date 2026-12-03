@@ -49,8 +49,11 @@ gets "no evidence of risk", never "safe".
 - **Signature.** Ed25519 over the canonical JSON of the result without `signature`, from a key
   that holds no funds. Check it with `verifySignedResult` in `src/signing.ts`.
 - **LLM down.** If both providers are down, a Standard request gets 503 with an offer of Quick
-  at the Quick price, and the payment is not settled. If a model answers but its JSON fails to
-  parse twice, the rules' reasons are served with `llm: "unavailable"`.
+  at the Quick price, and the payment is not settled. The same holds when no LLM key is set.
+- **LLM answers badly.** If a model answers but its reasons fail to parse twice (bad JSON, a
+  link, or the word "safe"), the rules' reasons are served with `llm: "unavailable"` at the
+  Standard price, since the model calls were made. A token ID that does not exist gets its
+  rules answer on either tier with no model call.
 - **Token counts.** Every LLM call logs an `llm_usage` line with its input and output tokens.
 
 Copy-paste for a buyer agent on Hedera testnet (`@x402/core`, `@x402/hedera`):
@@ -70,6 +73,8 @@ async function preflightToken(tokenId: string, tier: "quick" | "standard" = "qui
   const unpaid = await post();
   const terms = http.getPaymentRequiredResponse((h) => unpaid.headers.get(h), await unpaid.json().catch(() => undefined));
   const paid = await post(http.encodePaymentSignatureHeader(await http.createPaymentPayload(terms)));
+  // Fail closed: a 503 (LLM down, retry as Quick) or any error is not a pass.
+  if (!paid.ok) throw new Error(`Preflight check failed (${paid.status}): ${await paid.text()}`);
   return paid.json(); // { verdict, score, confidence, reasons, evidence, signature, ... }
 }
 

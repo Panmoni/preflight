@@ -70,3 +70,31 @@ describe("usdToMicro", () => {
     for (const bad of ["0.0000001", "-1", "1e3", "", "abc"]) expect(() => usdToMicro("K", bad)).toThrow(/K must/);
   });
 });
+
+describe("loadConfig", () => {
+  it("defaults to the plan's prices, the network's mirror node and a 4 s LLM timeout", () => {
+    expect(loadConfig(base)).toMatchObject({
+      priceQuickUsd: "0.005",
+      priceStandardUsd: "0.02",
+      mirrorNodeUrl: "https://testnet.mirrornode.hedera.com",
+      llmTimeoutMs: 4000,
+      deepinfraApiKey: undefined,
+      anthropicApiKey: undefined,
+      labelSetVersion: "none",
+    });
+  });
+
+  it("refuses a Standard price below Quick", () => {
+    expect(() => loadConfig({ ...base, PRICE_QUICK_USD: "0.02", PRICE_STANDARD_USD: "0.01" })).toThrow("must not be below");
+  });
+
+  it("refuses a mirror URL that is not https or carries credentials", () => {
+    expect(() => loadConfig({ ...base, MIRROR_NODE_URL: "http://mirror.example" })).toThrow("https URL without credentials");
+    expect(() => loadConfig({ ...base, MIRROR_NODE_URL: "https://u:p@mirror.example" })).toThrow("https URL without credentials");
+    expect(() => loadConfig({ ...base, MIRROR_NODE_URL: "not a url" })).toThrow("must be a URL");
+  });
+
+  it("refuses an LLM timeout under 500 ms", () => {
+    expect(() => loadConfig({ ...base, LLM_TIMEOUT_MS: "0" })).toThrow("at least 500");
+  });
+});
