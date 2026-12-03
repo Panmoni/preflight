@@ -4,7 +4,9 @@
 //   owner        cold key. Signs every configuration change; withdraws through the
 //                account's timelock (executeWithTimeLock, then approveTimeLockExecution
 //                once the period has passed; BasicAccount's minimum is one day).
-//   broadcaster  submits signed meta-transactions and pays their gas. Signs nothing.
+//   broadcaster  submits signed meta-transactions and pays their gas. Signs nothing. It can
+//                delay or drop what it is given, never forge it; scripts/guard.ts uses
+//                the agent key unless GUARD_BROADCASTER_PRIVATE_KEY names another.
 //   agent        the hot key. Holds one runtime role, AGENT, whose only grant is "sign a
 //                request-and-approve for AgentSpendGuard.pay(address)".
 //
@@ -17,7 +19,9 @@
 // no AGENT grant, so the account refuses it with NoPermission before anything runs.
 //
 // The owner also gets time-delay grants on the guard's setVendor/setDailyCap and on
-// native transfers, so the allowlist, the cap and withdrawals all wait out the timelock.
+// native transfers, so its routine withdrawals and limit changes wait out the timelock.
+// The timelock binds the agent, not the owner: the owner's key can still sign a config
+// batch that takes effect at once, so it belongs offline.
 //
 // Functions take viem clients, read no env and hold no keys. A WalletClient argument
 // must carry its account and chain.
@@ -69,12 +73,14 @@ import {
   txIdFromReceipt,
   type OfficialAddressesFile,
 } from "@bloxchain/sdk";
+// Imported, not required, so tsc copies it into dist/ next to the compiled module.
+import guardArtifact from "../../contracts/AgentSpendGuard.json" with { type: "json" };
 
 const require = createRequire(import.meta.url);
 const artifact = (name: string) =>
   require(`@bloxchain/contracts/artifacts/${name}.json`) as { abi: Abi; bytecode: Hex | { object: Hex }; linkReferences?: LinkReferences };
 type LinkReferences = Record<string, Record<string, { start: number; length: number }[]>>;
-const GUARD = require("../../contracts/AgentSpendGuard.json") as { abi: Abi; bytecode: Hex };
+const GUARD = guardArtifact as unknown as { abi: Abi; bytecode: Hex };
 export const GUARD_ABI = GUARD.abi;
 
 const AGENT_ROLE_NAME = "AGENT";
@@ -311,9 +317,9 @@ export async function configureAgentRole(args: {
 
 export interface AgentPayResult {
   hash: Hex;
-  /** False when the guard refused the payment; no money moved. */
+  /** False only when the guard refused the payment; no money moved. */
   ok: boolean;
-  /** The guard's error name when refused: VendorNotListed, DailyCapExceeded or PaymentFailed. */
+  /** The guard's error name when refused, e.g. VendorNotListed or DailyCapExceeded. */
   reason?: string;
   gasUsed: bigint;
 }
@@ -321,7 +327,8 @@ export interface AgentPayResult {
 /**
  * The agent signs guard.pay(vendor) with value = amountWei; the broadcaster submits it.
  * Throws if the account itself refuses (no permission, bad signature); returns ok=false
- * if the guard refused inside the account.
+ * if the guard refused inside the account. Never retry blindly after a send error: the
+ * first transaction may still mine. Read the account's records before signing again.
  */
 export async function agentPay(args: {
   publicClient: PublicClient;
@@ -349,12 +356,21 @@ export async function agentPay(args: {
   return { hash: sent.hash, ...innerResult(receipt, account), gasUsed: receipt.gasUsed };
 }
 
+const GUARD_ERRORS = new Set(GUARD.abi.flatMap((item) => (item.type === "error" ? [item.name] : [])));
+
+/**
+ * A guard error is a refusal. Any other failure (out of gas, an undecodable revert) means
+ * the setup is broken, so it throws rather than pass as a refusal.
+ */
 function innerResult(receipt: TransactionReceipt, account: Address): { ok: boolean; reason?: string } {
+  if (receipt.status !== "success") throw new Error(`transaction ${receipt.transactionHash} reverted`);
   const outcomes = readInnerOutcomes(receipt, { address: account, abi: GUARD.abi });
   if (outcomes.length === 0) throw new Error(`no Bloxchain record in ${receipt.transactionHash}`);
   const failed = outcomes.find((o) => o.status !== TxStatus.COMPLETED);
   if (!failed) return { ok: true };
-  return { ok: false, reason: failed.failure?.errorName ?? failed.statusName };
+  const reason = failed.failure?.errorName;
+  if (reason && GUARD_ERRORS.has(reason)) return { ok: false, reason };
+  throw new Error(`payment in ${receipt.transactionHash} failed outside the guard: ${reason ?? failed.statusName}`);
 }
 
 /**
