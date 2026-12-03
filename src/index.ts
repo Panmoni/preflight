@@ -93,7 +93,9 @@ setInterval(evaluatePolicy, 60_000).unref();
 // Ledger rows and receipt roots go to the public HCS topic through the outbox.
 // With no topic configured yet they queue, and post once one is.
 if (!config.hcs) log("warn", { event: "hcs_disabled", reason: "HCS_TOPIC_ID is not set" });
-const hcsWorker = createHcsWorker(db, config.hcs ? createHieroPublisher(config.network, config.hcs) : null);
+const hcsWorker = createHcsWorker(db, config.hcs ? createHieroPublisher(config.network, config.hcs) : null, {
+  notify: ntfyNotifier(alertConfig.ntfy),
+});
 hcsWorker.start();
 
 const server = createApp({ config, db, facilitators, tokenCheck, addressCheck, signer, policy, spendCap }).listen(config.port, () => {

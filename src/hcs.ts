@@ -3,12 +3,13 @@
 // Each cycle drains the outbox first, then seals any receipt batch that is due,
 // then drains again so a new root goes out at once. Rows post strictly in id order:
 // a failed post stops the drain, and the row waits out a backoff before it is tried
-// again. After 5 failed attempts the agent raises an alert. When that row finally
+// again. After 5 failed attempts the agent raises an alert (log and ntfy). When that row finally
 // posts, a gap notice goes to the topic naming the outage window.
 //
 // A post that reached the network but timed out locally is tried again, so a
 // message can appear twice on the topic. Readers dedupe by ledger id or batch root.
 
+import type { Notify } from "./balanceAlert.js";
 import type { Db } from "./db.js";
 import { sealReceiptBatches } from "./receipts.js";
 
@@ -41,8 +42,16 @@ interface OutboxRow {
   last_attempt_at: string | null;
 }
 
-/** Posts unposted rows in order until one fails or none are left. Returns how many posted. */
-export async function drainOutbox(db: Db, publisher: HcsPublisher, now: () => Date = () => new Date()): Promise<number> {
+/**
+ * Posts unposted rows in order until one fails or none are left. Returns how many posted.
+ * `notify` carries the alert after the fifth failed post (ntfy in production).
+ */
+export async function drainOutbox(
+  db: Db,
+  publisher: HcsPublisher,
+  now: () => Date = () => new Date(),
+  notify: Notify = async () => {},
+): Promise<number> {
   const head = db.prepare(
     "SELECT id, kind, message_json, attempts, first_failed_at, last_attempt_at FROM hcs_outbox WHERE hcs_posted = 0 ORDER BY id LIMIT 1",
   );
@@ -56,7 +65,7 @@ export async function drainOutbox(db: Db, publisher: HcsPublisher, now: () => Da
     try {
       result = await publisher.submit(row.message_json);
     } catch (err) {
-      recordFailure(db, row, now().toISOString(), String(err));
+      recordFailure(db, row, now().toISOString(), String(err), notify);
       return posted;
     }
     recordPosted(db, row, publisher.topicId, result, now().toISOString());
@@ -64,7 +73,7 @@ export async function drainOutbox(db: Db, publisher: HcsPublisher, now: () => Da
   }
 }
 
-function recordFailure(db: Db, row: OutboxRow, at: string, error: string): void {
+function recordFailure(db: Db, row: OutboxRow, at: string, error: string, notify: Notify): void {
   const attempts = row.attempts + 1;
   db.prepare(
     `UPDATE hcs_outbox SET attempts = ?, first_failed_at = COALESCE(first_failed_at, ?), last_attempt_at = ?, last_error = ?
@@ -72,15 +81,13 @@ function recordFailure(db: Db, row: OutboxRow, at: string, error: string): void 
   ).run(attempts, at, at, error, row.id);
   log("error", { event: "hcs_post_failed", outboxId: row.id, kind: row.kind, attempts, error });
   if (attempts === ALERT_AFTER_FAILURES) {
-    log("error", {
-      event: "alert",
-      alert: "hcs_post_failing",
-      outboxId: row.id,
-      attempts,
-      failingSince: row.first_failed_at ?? at,
-      unposted: unpostedCount(db),
-      error,
-    });
+    const failingSince = row.first_failed_at ?? at;
+    const unposted = unpostedCount(db);
+    log("error", { event: "alert", alert: "hcs_post_failing", outboxId: row.id, attempts, failingSince, unposted, error });
+    notify(
+      "Preflight: HCS posts failing",
+      `${attempts} failed posts to the HCS topic since ${failingSince}; ${unposted} messages waiting. Last error: ${error}`,
+    ).catch((err: unknown) => log("error", { event: "alert_send_failed", alert: "hcs_post_failing", error: String(err) }));
   }
 }
 
@@ -145,16 +152,21 @@ export interface HcsWorker {
 }
 
 /** With no publisher (no topic configured yet), batches still seal and rows queue until one exists. */
-export function createHcsWorker(db: Db, publisher: HcsPublisher | null, now: () => Date = () => new Date()): HcsWorker {
+export function createHcsWorker(
+  db: Db,
+  publisher: HcsPublisher | null,
+  opts: { notify?: Notify; now?: () => Date } = {},
+): HcsWorker {
+  const now = opts.now ?? (() => new Date());
   let inFlight: Promise<void> | null = null;
   let timer: NodeJS.Timeout | undefined;
 
   const cycle = async () => {
     try {
-      if (publisher) await drainOutbox(db, publisher, now);
+      if (publisher) await drainOutbox(db, publisher, now, opts.notify);
       const sealed = sealReceiptBatches(db, now());
       if (sealed > 0) log("info", { event: "receipt_batches_sealed", batches: sealed });
-      if (publisher && sealed > 0) await drainOutbox(db, publisher, now);
+      if (publisher && sealed > 0) await drainOutbox(db, publisher, now, opts.notify);
     } catch (err) {
       log("error", { event: "hcs_cycle_failed", error: String(err) });
     }

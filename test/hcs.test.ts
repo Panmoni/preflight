@@ -34,10 +34,11 @@ const rows = () =>
   }[];
 
 /** Fail `n` posts, stepping the clock past each backoff. */
+let notified: string[];
 async function failTimes(n: number) {
   pub.failing = true;
   for (let i = 0; i < n; i++) {
-    await drainOutbox(db, pub, now);
+    await drainOutbox(db, pub, now, async (title) => void notified.push(title));
     clock += retryDelayMs(i + 1);
   }
   pub.failing = false;
@@ -51,6 +52,7 @@ describe("HCS outbox", () => {
     pub = new FakePublisher();
     clock = T0;
     errors = [];
+    notified = [];
     vi.spyOn(console, "error").mockImplementation((line: string) => void errors.push(line));
     vi.spyOn(console, "log").mockImplementation(() => {});
   });
@@ -88,6 +90,7 @@ describe("HCS outbox", () => {
     const alerts = errors.filter((l) => JSON.parse(l).event === "alert");
     expect(alerts).toHaveLength(1);
     expect(JSON.parse(alerts[0]!)).toMatchObject({ alert: "hcs_post_failing", attempts: ALERT_AFTER_FAILURES, unposted: 2 });
+    expect(notified).toEqual(["Preflight: HCS posts failing"]);
     expect(outboxStatus(db)).toMatchObject({ unposted: 2, headAttempts: ALERT_AFTER_FAILURES + 1, headLastError: "Error: UNAVAILABLE" });
 
     expect(await drainOutbox(db, pub, now)).toBe(3);
@@ -132,7 +135,7 @@ describe("HCS worker cycle", () => {
     enqueue(1);
     settledReceipt(1);
     clock = T0 + BATCH_MAX_AGE_MS;
-    await createHcsWorker(db, pub, now).runCycle();
+    await createHcsWorker(db, pub, { now }).runCycle();
     expect(pub.sent).toHaveLength(2);
     expect(pub.sent[0]).toBe('{"n":0}');
     expect(JSON.parse(pub.sent[1]!)).toMatchObject({ type: "preflight.receipts", count: 1 });
@@ -140,14 +143,14 @@ describe("HCS worker cycle", () => {
   });
 
   it("posts nothing when nothing is pending", async () => {
-    await createHcsWorker(db, pub, now).runCycle();
+    await createHcsWorker(db, pub, { now }).runCycle();
     expect(pub.sent).toEqual([]);
   });
 
   it("seals batches and keeps them queued while no topic is configured", async () => {
     settledReceipt(1);
     clock = T0 + BATCH_MAX_AGE_MS;
-    await createHcsWorker(db, null, now).runCycle();
+    await createHcsWorker(db, null, { now }).runCycle();
     expect(readReceipt(db, "c1")!.status).toBe("sealed");
     expect(outboxStatus(db).unposted).toBe(1);
   });
@@ -163,7 +166,7 @@ describe("HCS worker cycle", () => {
         return { sequenceNumber: 1, transactionId: "t" };
       },
     };
-    const worker = createHcsWorker(db, slow, now);
+    const worker = createHcsWorker(db, slow, { now });
     const a = worker.runCycle();
     const b = worker.runCycle();
     expect(b).toBe(a);

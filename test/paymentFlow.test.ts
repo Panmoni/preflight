@@ -327,7 +327,7 @@ describe("paid token check", () => {
     const log = console.log;
     console.log = () => {};
     try {
-      await createHcsWorker(db, publisher, () => new Date(Date.now() + BATCH_MAX_AGE_MS)).runCycle();
+      await createHcsWorker(db, publisher, { now: () => new Date(Date.now() + BATCH_MAX_AGE_MS) }).runCycle();
     } finally {
       console.log = log;
     }
