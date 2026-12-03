@@ -7,6 +7,7 @@
 // Once the signed transfer has left, every outcome names its transaction ID, so the caller
 // can look it up on HashScan instead of paying again blind.
 
+import { createHash } from "node:crypto";
 import { x402Client } from "@x402/core/client";
 import { decodePaymentResponseHeader, decodePaymentSignatureHeader } from "@x402/core/http";
 import { wrapFetchWithPayment } from "@x402/fetch";
@@ -35,6 +36,13 @@ export const USDC: Record<HederaNetwork, string> = {
  * $0.005 (Quick) and $0.02 (Standard); Preflight's Lean mode and demand pricing raise them.
  */
 export const DEFAULT_MAX_PAYMENT_USD = 0.05;
+/**
+ * Most a Deep transaction check may cost, in USD, unless the caller sets its own cap. Base
+ * price $0.10; Lean (+25%) and demand pricing (+50% by default) take it to $0.1875.
+ */
+export const DEFAULT_MAX_DEEP_PAYMENT_USD = 0.2;
+/** Preflight refuses larger transactions: Hedera caps a transaction at 6 KiB. */
+const MAX_TX_BYTES = 6144;
 /** Covers the paid call: Preflight settles on chain before it answers. */
 const TIMEOUT_MS = 60_000;
 
@@ -46,6 +54,8 @@ export interface PreflightClientOptions {
   signer: ClientHederaSigner;
   /** Refuse any check priced above this, in USD. Default $0.05. */
   maxPaymentUsd?: number;
+  /** Refuse a Deep transaction check priced above this, in USD. Default $0.20. */
+  maxDeepPaymentUsd?: number;
   fetch?: typeof fetch;
 }
 
@@ -69,8 +79,8 @@ export interface Payment {
 /** A verdict as Preflight signed it, plus the payment that bought it. */
 export interface CheckResult {
   checkId: string;
-  check: "token" | "address" | "agent";
-  tier: Tier;
+  check: "token" | "address" | "agent" | "tx";
+  tier: Tier | "deep";
   network: HederaNetwork;
   verdict: "allow" | "warn" | "block";
   /** 0 is no evidence of risk, 100 the most risk. */
@@ -86,6 +96,8 @@ export interface CheckResult {
   account?: { id: string | null; evmAddress: string | null };
   /** The agent checked (agent check): an ERC-8004 entry or an HCS-14 UAID. */
   subject?: Record<string, unknown>;
+  /** The transaction checked (tx check), with the SHA-256 of the exact unsigned bytes Preflight read. */
+  transaction?: { bytesSha256: string; [field: string]: unknown };
   checkedAt: string;
   /** Ed25519 signature over the result without its `signature` and `payment` fields. */
   signature: Signature;
@@ -134,6 +146,12 @@ export interface PreflightClient {
   checkAddress(input: { address: string; tier?: Tier }): Promise<CheckResult>;
   /** Identity and track-record check on another agent: an ERC-8004 agent ID (Hedera testnet) or an HCS-14 UAID. */
   checkAgent(input: ({ agentId: number; uaid?: never } | { uaid: string; agentId?: never }) & { tier?: Tier }): Promise<CheckResult>;
+  /**
+   * Deep check on a frozen, unsigned Hedera transaction: its bytes, or them as hex or base64
+   * (the Agent Kit's RETURN_BYTES output). The result's transaction.bytesSha256 is checked
+   * against these bytes; a verdict on any other bytes throws hash_mismatch, so do not sign then.
+   */
+  checkTx(input: { transaction: Uint8Array | string }): Promise<CheckResult>;
 }
 
 export function resolveBaseUrl(baseUrl: string | undefined): string {
@@ -144,6 +162,24 @@ export function resolveBaseUrl(baseUrl: string | undefined): string {
     throw new Error(`Preflight URL must be https (http only for localhost): ${parsed.origin}`);
   }
   return parsed.origin;
+}
+
+/**
+ * Transaction bytes from raw bytes, hex (0x optional) or base64, read the way Preflight reads
+ * them: a string that is valid hex is hex. Null when they are neither, empty or too large.
+ */
+export function parseTxBytes(input: Uint8Array | string): Uint8Array | null {
+  let bytes: Uint8Array;
+  if (typeof input !== "string") {
+    bytes = input;
+  } else {
+    const s = input.trim();
+    const hex = /^0x/i.test(s) ? s.slice(2) : s;
+    if (/^[0-9a-fA-F]+$/.test(hex) && hex.length % 2 === 0) bytes = Buffer.from(hex, "hex");
+    else if (/^[A-Za-z0-9+/]+={0,2}$/.test(s) && s.length % 4 === 0) bytes = Buffer.from(s, "base64");
+    else return null;
+  }
+  return bytes.length > 0 && bytes.length <= MAX_TX_BYTES ? bytes : null;
 }
 
 /** Plain shard.realm.num. Longer parts would be read by the SDK as an EVM address or key alias. */
@@ -227,22 +263,42 @@ const isResult = (v: unknown): v is CheckResult => {
   );
 };
 
+interface Payer {
+  x402: x402Client;
+  option: "maxPaymentUsd" | "maxDeepPaymentUsd";
+  maxUsd: number;
+}
+
 export function createPreflightClient(options: PreflightClientOptions): PreflightClient {
   const baseUrl = resolveBaseUrl(options.baseUrl);
   const { network } = options;
-  const maxUsd = options.maxPaymentUsd ?? DEFAULT_MAX_PAYMENT_USD;
-  // USDC has 6 decimals: one atomic unit is one micro-USD. Rounded down, so the cap is never exceeded.
-  const maxAtomic = Math.floor(maxUsd * 1_000_000 + 1e-6);
-  if (!Number.isFinite(maxUsd) || !Number.isSafeInteger(maxAtomic) || maxAtomic < 1) {
-    throw new Error("maxPaymentUsd must be a finite amount of at least $0.000001");
-  }
+  const signer = guardFeePayer(options.signer);
 
-  const x402 = new x402Client().register(network, new ExactHederaScheme(guardFeePayer(options.signer)));
-  // Only USDC on this network, and never more than the cap per check.
-  x402.setSpendControls({ maxAmountPerPayment: false, allowedAssets: [{ network, asset: USDC[network], maxAmountPerPayment: String(maxAtomic) }] });
+  /** An x402 client that pays only USDC on this network, and never more than `maxUsd` per check. */
+  const payer = (option: "maxPaymentUsd" | "maxDeepPaymentUsd", maxUsd: number): Payer => {
+    // USDC has 6 decimals: one atomic unit is one micro-USD. Rounded down, so the cap is never exceeded.
+    const maxAtomic = Math.floor(maxUsd * 1_000_000 + 1e-6);
+    if (!Number.isFinite(maxUsd) || !Number.isSafeInteger(maxAtomic) || maxAtomic < 1) {
+      throw new Error(`${option} must be a finite amount of at least $0.000001`);
+    }
+    const x402 = new x402Client().register(network, new ExactHederaScheme(signer));
+    x402.setSpendControls({ maxAmountPerPayment: false, allowedAssets: [{ network, asset: USDC[network], maxAmountPerPayment: String(maxAtomic) }] });
+    return { x402, option, maxUsd };
+  };
+  const standard = payer("maxPaymentUsd", options.maxPaymentUsd ?? DEFAULT_MAX_PAYMENT_USD);
+  const deep = payer("maxDeepPaymentUsd", options.maxDeepPaymentUsd ?? DEFAULT_MAX_DEEP_PAYMENT_USD);
   const baseFetch = options.fetch ?? fetch;
 
-  async function post(path: string, body: Record<string, unknown>): Promise<CheckResult> {
+  /**
+   * One paid check. `mismatch` reads a result Preflight returned and names why it must not be
+   * trusted, or returns null; a named reason fails the check with that code, payment included.
+   */
+  async function post(
+    path: string,
+    body: Record<string, unknown>,
+    { x402, option, maxUsd }: Payer = standard,
+    mismatch?: (result: CheckResult) => { code: string; detail: string } | null,
+  ): Promise<CheckResult> {
     // The signed transfer, once it has been sent.
     let sent: { id: string; expiresAt: string } | undefined;
     const recordingFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -285,7 +341,7 @@ export function createPreflightClient(options: PreflightClientOptions): Prefligh
           : !sent && /spendControls/.test(e.message)
             ? "price_above_cap"
             : "request_failed";
-      const why = code === "price_above_cap" ? `Preflight's price is above maxPaymentUsd ($${maxUsd})` : detail;
+      const why = code === "price_above_cap" ? `Preflight's price is above ${option} ($${maxUsd})` : detail;
       throw fail(0, code, why, null, sentPayment(null), err);
     }
     let json: unknown = null;
@@ -303,6 +359,8 @@ export function createPreflightClient(options: PreflightClientOptions): Prefligh
       throw fail(res.status, code, message, json ?? text.slice(0, 2000), payment);
     }
     if (!isResult(json)) throw fail(res.status, "malformed_result", "Preflight's answer is not a signed check result", json ?? text.slice(0, 2000), payment);
+    const wrong = mismatch?.(json);
+    if (wrong) throw fail(res.status, wrong.code, wrong.detail, json, payment);
     return { ...json, payment: payment && { transaction: payment.transaction, settled: payment.settled } };
   }
 
@@ -310,6 +368,20 @@ export function createPreflightClient(options: PreflightClientOptions): Prefligh
     checkToken: ({ tokenId, tier = "quick" }) => post("/v1/check/token", { tokenId, tier }),
     checkAddress: ({ address, tier = "quick" }) => post("/v1/check/address", { address, tier }),
     checkAgent: ({ tier = "quick", ...id }) => post("/v1/check/agent", id.agentId !== undefined ? { agentId: id.agentId, tier } : { uaid: id.uaid, tier }),
+    checkTx: async ({ transaction }) => {
+      const bytes = parseTxBytes(transaction);
+      if (!bytes) throw new Error(`transaction must be the bytes of a frozen Hedera transaction, raw or as hex or base64, at most ${MAX_TX_BYTES} bytes`);
+      const sha = createHash("sha256").update(bytes).digest("hex");
+      // Sent as hex, so Preflight reads exactly the bytes hashed here.
+      return post("/v1/check/tx", { transaction: Buffer.from(bytes).toString("hex"), tier: "deep" }, deep, (r) =>
+        r.transaction?.bytesSha256 === sha
+          ? null
+          : {
+              code: "hash_mismatch",
+              detail: `Preflight's verdict covers bytes with SHA-256 ${String(r.transaction?.bytesSha256)}, not this transaction's ${sha}. Do not sign on this verdict`,
+            },
+      );
+    },
   };
 }
 

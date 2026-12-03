@@ -17,6 +17,8 @@ export interface PreflightOptions {
   baseUrl?: string;
   /** Refuse any check priced above this, in USD. Default $0.05. */
   maxPaymentUsd?: number;
+  /** Refuse a Deep transaction check priced above this, in USD. Default $0.20. */
+  maxDeepPaymentUsd?: number;
   fetch?: typeof fetch;
 }
 
@@ -38,6 +40,7 @@ export function createPreflight(options: PreflightOptions): PreflightClient {
     network,
     signer: createClientHederaSigner(options.accountId, key, { network }),
     maxPaymentUsd: options.maxPaymentUsd,
+    maxDeepPaymentUsd: options.maxDeepPaymentUsd,
     fetch: options.fetch,
   });
 }
