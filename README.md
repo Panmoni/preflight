@@ -636,6 +636,36 @@ primary name, and the resolver checks that the name resolves back to the same ad
 name, a failed lookup, or a reverse record that claims a name it doesn't own is neutral, never a
 flag by itself. No paid check calls it yet; the address check will.
 
+## New work and reused parts
+
+Preflight entered the "Building from Scratch" track. It uses no starter kit or template: the
+first commit is a README stub, and everything after it was written during the event. How it
+was written, and by whom, is in [AI_USAGE.md](AI_USAGE.md).
+
+**New in this repo:**
+
+- The service (`src/`): the paywall flow, the token, address, transaction and agent checks, the
+  ledger, the spend cap, the adaptive policy, HCS publishing and the public dashboard.
+- The Agent Kit plugin and fetch client (`packages/preflight-agent/`) and the demo customer
+  agent (`packages/demo-agent/`).
+- The treasury guard contract (`contracts/AgentSpendGuard.sol`).
+- The scripts (`scripts/`), the deploy config and the label set's curation (`labels/`).
+
+**Reused, as published libraries and data:**
+
+| Part | Used for |
+| --- | --- |
+| `@x402/core`, `@x402/express`, `@x402/hedera`, `@x402/fetch` | x402 payments: the paywall, settling on Hedera, and paying sellers |
+| `@hiero-ledger/sdk` | Hedera keys, transactions and HCS |
+| `@hashgraph/hedera-agent-kit` | The kit the plugin targets (a peer dependency) |
+| `@bloxchain/contracts`, `@bloxchain/sdk` | The governed treasury account behind the guard |
+| `viem` | EVM calls for ERC-8004 identity and the guard |
+| `@anthropic-ai/sdk` | The Claude Haiku fallback writer |
+| `express` | The HTTP server |
+| x402.org and Blocky402 facilitators | Verifying and settling payments |
+| Hedera mirror node | Token, account and transaction data |
+| OFAC SDN and UK sanctions lists | Address-check evidence (`labels/snapshots/`) |
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
