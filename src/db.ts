@@ -1,0 +1,81 @@
+// SQLite storage. One writer process, so node:sqlite's synchronous API is enough.
+// USD amounts are integer micro-USD (1 USD = 1_000_000) so sums and caps stay exact.
+
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS ledger (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at      TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  -- Four kinds, kept apart so builder-funded revenue never counts as outside revenue.
+  kind            TEXT    NOT NULL CHECK (kind IN ('revenue_external', 'revenue_builder', 'cost', 'internal_transfer')),
+  direction       TEXT    NOT NULL CHECK (direction IN ('in', 'out')),
+  counterparty    TEXT    NOT NULL,
+  amount_atomic   TEXT    NOT NULL,
+  asset           TEXT    NOT NULL,
+  usd_micro       INTEGER NOT NULL,
+  purpose         TEXT    NOT NULL,
+  tx_id           TEXT,
+  evidence_json   TEXT    NOT NULL DEFAULT '{}'
+);
+
+-- One row per x402 payment. The primary key is the payment's Hedera transaction ID,
+-- claimed before any work, so a replayed payment can never buy a second run.
+CREATE TABLE IF NOT EXISTS consumed_payments (
+  payment_id            TEXT PRIMARY KEY,
+  payer                 TEXT,
+  route                 TEXT NOT NULL,
+  network               TEXT NOT NULL,
+  asset                 TEXT NOT NULL,
+  amount_atomic         TEXT NOT NULL,
+  status                TEXT NOT NULL CHECK (status IN ('claimed', 'worked', 'settled', 'settle_failed')),
+  result_json           TEXT,
+  settle_response_json  TEXT,
+  settle_tx             TEXT,
+  created_at            TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_at            TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS consumed_payments_payer ON consumed_payments (payer);
+
+-- Messages waiting to go to HCS. A worker posts them and records the sequence number.
+CREATE TABLE IF NOT EXISTS hcs_outbox (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  topic_id         TEXT    NOT NULL,
+  message_json     TEXT    NOT NULL,
+  created_at       TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  attempts         INTEGER NOT NULL DEFAULT 0,
+  last_error       TEXT,
+  sent_at          TEXT,
+  sequence_number  INTEGER
+);
+CREATE INDEX IF NOT EXISTS hcs_outbox_unsent ON hcs_outbox (id) WHERE sent_at IS NULL;
+
+-- Hourly spend cap. The CHECK makes an over-cap debit fail inside its transaction.
+CREATE TABLE IF NOT EXISTS spend_cap (
+  window_start     TEXT    PRIMARY KEY,
+  cap_usd_micro    INTEGER NOT NULL CHECK (cap_usd_micro >= 0),
+  spent_usd_micro  INTEGER NOT NULL DEFAULT 0 CHECK (spent_usd_micro >= 0 AND spent_usd_micro <= cap_usd_micro)
+);
+
+CREATE TABLE IF NOT EXISTS verdict_cache (
+  cache_key          TEXT PRIMARY KEY,
+  check_type         TEXT NOT NULL,
+  subject            TEXT NOT NULL,
+  label_set_version  TEXT,
+  verdict_json       TEXT NOT NULL,
+  created_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  expires_at         TEXT NOT NULL
+);
+`;
+
+export type Db = DatabaseSync;
+
+export function openDb(path: string): Db {
+  if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
+  const db = new DatabaseSync(path);
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+  db.exec(SCHEMA);
+  return db;
+}
