@@ -316,7 +316,8 @@ function hcs(env: NodeJS.ProcessEnv, payTo: string): HcsConfig | null {
   if (!ACCOUNT_ID.test(operatorId)) throw new Error("HCS_OPERATOR_ID must be a Hedera account ID when HCS_TOPIC_ID is set");
   if (!hasKey) throw new Error("HCS_OPERATOR_KEY must be set when HCS_TOPIC_ID is set");
   // Key separation: HCS fees never come from the account that receives payments.
-  if (operatorId === payTo) throw new Error("HCS_OPERATOR_ID must be its own account, not PREFLIGHT_ACCOUNT_ID");
+  // Compared as numbers: 0.0.0123 and 0.0.123 are the same account.
+  if (Number(operatorId.slice(4)) === Number(payTo.slice(4))) throw new Error("HCS_OPERATOR_ID must be its own account, not PREFLIGHT_ACCOUNT_ID");
   return { topicId, operatorId };
 }
 
