@@ -80,7 +80,7 @@ cp env.example .env           # set PREFLIGHT_ACCOUNT_ID to the agent's testnet 
 pnpm start                    # reads .env if present
 ```
 
-`POST /v1/check/token` with `{"tokenId":"0.0.429274"}` returns HTTP 402 and x402 payment
+`POST /v1/check/token` with `{"tokenId":"0.0.429274"}` (or `/v1/check/address` with `{"address":"0.0.x"}`) returns HTTP 402 and x402 payment
 terms. Paid, it returns the check result. Payment settles in USDC on Hedera testnet through
 `x402.org/facilitator`, with Blocky402 testnet as backup.
 
@@ -151,6 +151,29 @@ gets "no evidence of risk", never "safe".
 - **Token counts.** Every LLM call logs an `llm_usage` line with its input and output tokens.
 
 The buyer snippet is at the top, under [Use it](#use-it).
+
+## Address check
+
+Ask it before you pay an account. `POST /v1/check/address` with `{"address": "0.0.x"}` or a
+`0x` EVM address, and an optional `tier`. Same tiers, prices, signature and failure handling
+as the token check.
+
+| Tier | What runs | Price |
+| --- | --- | --- |
+| Quick | Rules on mirror-node data: account age; key structure (no key yet, key list or threshold key); recent activity (none, or dormant 180+ days); smart contract or not; deleted; label-set hits; past Preflight verdicts on the account | $0.005 |
+| Standard | The same rules and score, with reasons written by the same models, which also sum up the pattern of the last 25 transactions | $0.02 |
+
+- **Label evidence decides first.** A tier 1–3 label-set hit blocks, tier 4 (owner-attested
+  clean) allows, tier 5 (exposure) warns. Until a label set is loaded the response says
+  `labelSetVersion: "none"`, confidence drops to medium, and a reason says no lists were checked.
+- **Past verdicts are reported, never scored**, so one verdict cannot feed the next.
+- **Unknown addresses.** An unknown `0.0.x` blocks: a payment to it would fail. An unknown EVM
+  address warns: a payment would create a new account with no history. Label hits still count
+  there, since a sanctioned ETH address usually has no Hedera account yet.
+- The response carries `account: {id, evmAddress}` in place of `token`; everything else matches.
+
+For a buyer agent, reuse `preflightToken` above with the URL `/v1/check/address` and the body
+`{ address, tier }`.
 
 ```sh
 pnpm test     # unit and payment-flow tests
