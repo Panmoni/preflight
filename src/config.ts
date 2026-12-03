@@ -19,6 +19,8 @@ export interface Config {
   /** Builder-controlled payer accounts: their payments are shown in the ledger, never counted as revenue. */
   builderAccountIds: string[];
   spendCapUsdMicroPerHour: number;
+  /** Most the agent pays for one x402 data purchase. */
+  maxPurchaseUsdMicro: number;
   /** Null until the VPS exists: no hosting rows are accrued. */
   hosting: HostingConfig | null;
   /** Public origin of the service, used for the absolute URLs in the agent card. No trailing slash. */
@@ -197,6 +199,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     .filter(Boolean);
   const badBuilder = builderAccountIds.find((a) => !ACCOUNT_ID.test(a));
   if (badBuilder !== undefined) throw new Error(`BUILDER_ACCOUNT_IDS must list Hedera account IDs, got "${badBuilder}"`);
+  const maxPurchaseUsdMicro = usdToMicro("MAX_PURCHASE_USD", env.MAX_PURCHASE_USD || "0.01");
+  if (maxPurchaseUsdMicro <= 0) throw new Error("MAX_PURCHASE_USD must be above zero");
 
   const port = int(env, "PORT", 8402);
   return {
@@ -212,6 +216,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     rateLimitPayerPerMin: int(env, "RATE_LIMIT_PAYER_PER_MIN", 30),
     builderAccountIds,
     spendCapUsdMicroPerHour: usdToMicro("SPEND_CAP_USD_PER_HOUR", env.SPEND_CAP_USD_PER_HOUR || "0.50"),
+    maxPurchaseUsdMicro,
     hosting: hosting(env),
     publicBaseUrl: publicBaseUrl(optional(env, "PUBLIC_BASE_URL"), port),
     erc8004AgentId: agentId(optional(env, "ERC8004_AGENT_ID")),

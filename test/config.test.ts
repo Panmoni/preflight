@@ -11,6 +11,13 @@ describe("ledger and spend-cap config", () => {
     expect(c.hosting).toBeNull();
   });
 
+  it("caps one data purchase at $0.01 by default and refuses a zero cap", () => {
+    expect(loadConfig(base).maxPurchaseUsdMicro).toBe(10_000);
+    expect(loadConfig({ ...base, MAX_PURCHASE_USD: "0.005" }).maxPurchaseUsdMicro).toBe(5_000);
+    expect(() => loadConfig({ ...base, MAX_PURCHASE_USD: "0" })).toThrow(/MAX_PURCHASE_USD/);
+    expect(() => loadConfig({ ...base, MAX_PURCHASE_USD: "1e-3" })).toThrow(/MAX_PURCHASE_USD/);
+  });
+
   it("parses builder accounts and refuses a malformed one", () => {
     expect(loadConfig({ ...base, BUILDER_ACCOUNT_IDS: "0.0.1, 0.0.2" }).builderAccountIds).toEqual(["0.0.1", "0.0.2"]);
     expect(() => loadConfig({ ...base, BUILDER_ACCOUNT_IDS: "0.0.1,alice" })).toThrow(/BUILDER_ACCOUNT_IDS/);
