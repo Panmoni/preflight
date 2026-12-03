@@ -1,13 +1,17 @@
-// Compares the live OFAC and UK lists with a version's snapshot. Any EVM-format
-// address added or removed changes the set, so it calls for a new version.
-// Listings under other symbols (XBT, TRX and so on) are reported but do not.
+// Compares the live OFAC and UK lists with a version's snapshot, entry by entry.
+// Any change to an entry that becomes a tier 1 row (an EVM-format address, or an
+// HBAR account) changes the set, so it calls for a new version: a new or removed
+// address, the same address on another entry, or a changed name, program or
+// regime. Listings under other symbols (XBT, TRX and so on) are counted only.
 
-import { isEvmAddress, type OfacParse, type UkParse } from "./sanctions.js";
+import { isLabelledOfacAddress, type OfacParse, type UkParse } from "./sanctions.js";
 
 export interface ListingDiff {
   /** True when the set's rows would change: cut a new version. */
   newVersionNeeded: boolean;
+  /** Changed entries as "uid|address|symbol|name|programs". */
   ofac: { added: string[]; removed: string[]; otherSymbolsAdded: number; otherSymbolsRemoved: number; publishDate: string };
+  /** Changed entries as "uniqueId|address|name|regime". */
   uk: { added: string[]; removed: string[]; dateGenerated: string };
 }
 
@@ -17,15 +21,16 @@ const diff = (before: Set<string>, after: Set<string>) => ({
 });
 
 export function diffListings(frozen: { ofac: OfacParse; uk: UkParse }, live: { ofac: OfacParse; uk: UkParse }): ListingDiff {
-  const evm = (p: OfacParse) => new Set(p.addresses.filter((a) => isEvmAddress(a.address)).map((a) => a.address.toLowerCase()));
-  const other = (p: OfacParse) => new Set(p.addresses.filter((a) => !isEvmAddress(a.address)).map((a) => `${a.symbol} ${a.address}`));
-  const ukSet = (p: UkParse) => new Set(p.addresses.map((a) => a.address));
-  const ofacEvm = diff(evm(frozen.ofac), evm(live.ofac));
+  const rowsOf = (p: OfacParse) =>
+    new Set(p.addresses.filter(isLabelledOfacAddress).map((a) => [a.uid, a.address.toLowerCase(), a.symbol, a.name, a.programs.join(";")].join("|")));
+  const other = (p: OfacParse) => new Set(p.addresses.filter((a) => !isLabelledOfacAddress(a)).map((a) => `${a.symbol} ${a.address}`));
+  const ukRows = (p: UkParse) => new Set(p.addresses.map((a) => [a.uniqueId, a.address, a.name, a.regime].join("|")));
+  const ofac = diff(rowsOf(frozen.ofac), rowsOf(live.ofac));
   const ofacOther = diff(other(frozen.ofac), other(live.ofac));
-  const uk = diff(ukSet(frozen.uk), ukSet(live.uk));
+  const uk = diff(ukRows(frozen.uk), ukRows(live.uk));
   return {
-    newVersionNeeded: ofacEvm.added.length + ofacEvm.removed.length + uk.added.length + uk.removed.length > 0,
-    ofac: { ...ofacEvm, otherSymbolsAdded: ofacOther.added.length, otherSymbolsRemoved: ofacOther.removed.length, publishDate: live.ofac.publishDate },
+    newVersionNeeded: ofac.added.length + ofac.removed.length + uk.added.length + uk.removed.length > 0,
+    ofac: { ...ofac, otherSymbolsAdded: ofacOther.added.length, otherSymbolsRemoved: ofacOther.removed.length, publishDate: live.ofac.publishDate },
     uk: { ...uk, dateGenerated: live.uk.dateGenerated },
   };
 }

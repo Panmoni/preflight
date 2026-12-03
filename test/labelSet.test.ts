@@ -167,6 +167,15 @@ describe("buildRows", () => {
     });
   });
 
+  it("adds an OFAC HBAR listing as a tier 1 row on the Hedera account", async () => {
+    const hbarOfac = OFAC.replace("<id><idType>Digital Currency Address - XBT</idType><idNumber>1BTC</idNumber></id>", "<id><idType>Digital Currency Address - HBAR</idType><idNumber>0.0.777</idNumber></id>");
+    const withAccount: MirrorGet = async (path) => (path === "/api/v1/accounts/0.0.777?transactions=false" ? { status: 200, body: { account: "0.0.777" } } : mirror(path));
+    const { rows } = await buildRows({ ofacXml: hbarOfac, ukXml: UK, curated, mirror: withAccount });
+    expect(rows).toContainEqual(
+      expect.objectContaining({ address: "hedera:mainnet:0.0.777", label: "sanctioned", tier: 1, source: "OFAC SDN entry 7, LAZARUS (HBAR)", onchainVerified: true }),
+    );
+  });
+
   it("adds a KYC revocation that is still in force", async () => {
     const withKyc: MirrorGet = async (path) =>
       path === txPath("TOKENREVOKEKYC")

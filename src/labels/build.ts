@@ -10,7 +10,7 @@
 // Tier 4: must-pass accounts and contracts from curated.json, each confirmed on
 //   the mirror node. Sources are listed in labels/README.md.
 
-import { isEvmAddress, parseOfacSdn, parseUkSanctions } from "./sanctions.js";
+import { isEvmAddress, isHbarAccount, parseOfacSdn, parseUkSanctions } from "./sanctions.js";
 import type { LabelRow } from "./set.js";
 
 export interface Curated {
@@ -105,6 +105,21 @@ export async function buildRows({ ofacXml, ukXml, curated, mirror }: BuildInputs
       sourceUrl: `${OFAC_ENTRY_URL}${e.uid}`,
       sourceDate: ofac.publishDate,
       onchainVerified: await evmOnHedera(e.address),
+    });
+  }
+
+  // Tier 1, OFAC native Hedera accounts listed under HBAR (none so far).
+  const hbar = ofac.addresses.filter(isHbarAccount);
+  for (const a of hbar) {
+    rows.push({
+      address: `hedera:mainnet:${a.address}`,
+      label: "sanctioned",
+      category: `ofac:${a.programs.join(";")}`,
+      tier: 1,
+      source: `OFAC SDN entry ${a.uid}, ${a.name} (HBAR)`,
+      sourceUrl: `${OFAC_ENTRY_URL}${a.uid}`,
+      sourceDate: ofac.publishDate,
+      onchainVerified: await exists(mirror, `/api/v1/accounts/${a.address}?transactions=false`),
     });
   }
 

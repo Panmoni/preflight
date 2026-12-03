@@ -81,6 +81,11 @@ describe("parseUkSanctions", () => {
     expect(r.addresses).toEqual([{ uniqueId: "CYB0001", name: "Byex & Co", regime: "Cyber", address: ETH.toLowerCase() }]);
   });
 
+  it("finds an address written with an upper-case 0X prefix", () => {
+    const xml = `<Designations><DateGenerated>02/12/2026</DateGenerated>${designation("X1", `wallet ${ETH.replace("0x", "0X")}`)}</Designations>`;
+    expect(parseUkSanctions(xml).addresses.map((a) => a.address)).toEqual([ETH.toLowerCase()]);
+  });
+
   it("does not take a 0x run longer than 40 hex digits as an address", () => {
     const xml = `<Designations><DateGenerated>02/12/2026</DateGenerated>${designation("X1", `tx 0x${"a".repeat(64)}`)}</Designations>`;
     expect(parseUkSanctions(xml).addresses).toEqual([]);

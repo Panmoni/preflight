@@ -4,12 +4,12 @@
 //
 // OFAC files each address under a currency symbol ("Digital Currency Address -
 // ETH"). EVM-format addresses (0x and 40 hex digits) apply to a Hedera account's
-// EVM alias, whatever the symbol. The UK list holds addresses in free text, so
+// EVM alias, whatever the symbol; an HBAR entry naming 0.0.N is a Hedera account. The UK list holds addresses in free text, so
 // they are pulled out by regex.
 
 import { allBlocks, assertWellFormedXml, firstText, XmlError } from "./xml.js";
 
-export const EVM_IN_TEXT = /(?<![0-9a-fA-Fx])0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/g;
+export const EVM_IN_TEXT = /(?<![0-9a-fA-FxX])0[xX][0-9a-fA-F]{40}(?![0-9a-fA-F])/g;
 const EVM_EXACT = /^0x[0-9a-fA-F]{40}$/;
 const DIGITAL_CURRENCY = /^Digital Currency Address - (\S+)$/;
 
@@ -75,6 +75,12 @@ export function parseOfacSdn(xml: string): OfacParse {
 }
 
 export const isEvmAddress = (a: string) => EVM_EXACT.test(a);
+
+/** A native Hedera account listed under the HBAR symbol, e.g. 0.0.123456. */
+export const isHbarAccount = (a: Pick<OfacAddress, "symbol" | "address">) => a.symbol === "HBAR" && /^0\.0\.(0|[1-9]\d*)$/.test(a.address);
+
+/** OFAC addresses that become label rows: EVM-format under any symbol, or a native HBAR account. */
+export const isLabelledOfacAddress = (a: Pick<OfacAddress, "symbol" | "address">) => isEvmAddress(a.address) || isHbarAccount(a);
 
 export interface UkAddress {
   uniqueId: string;
