@@ -17,12 +17,15 @@ The secrets manager supplies these when you run Kamal (for example
 | `PREFLIGHT_ACCOUNT_ID` | The agent's Hedera account (PAN-543) |
 | `NTFY_TOPIC` | ntfy topic for balance alerts (on public ntfy.sh the name is the secret); required, the service will not boot without it |
 | `NTFY_TOKEN` | ntfy access token, if the topic needs one (may be empty) |
+| `HCS_OPERATOR_KEY` | Key of `HCS_OPERATOR_ID`, which pays HCS fees; empty until the topic exists |
+| `HCS_SUBMIT_KEY` | The topic's submit key, if it has one (may be empty) |
 | `CLOUDFLARE_ORIGIN_CERT_PEM` | Cloudflare Origin CA certificate for the hostname, full PEM |
 | `CLOUDFLARE_ORIGIN_KEY_PEM` | Its private key, full PEM |
 
 These per-deploy values are public, and each is optional until it exists: `BUILDER_ACCOUNT_IDS`,
 `ERC8004_AGENT_ID`, `HCS14_UAID`, `PREFLIGHT_SIGNING_PUBLIC_KEY`, `HOSTING_USD_PER_MONTH`,
-`HOSTING_PROVIDER` and `HOSTING_INVOICE_LINE` (see `env.example`). `PUBLIC_BASE_URL` is set
+`HOSTING_PROVIDER`, `HOSTING_INVOICE_LINE`, `HCS_TOPIC_ID` and `HCS_OPERATOR_ID` (see
+`env.example`). `PUBLIC_BASE_URL` is set
 from `PREFLIGHT_HOSTNAME`.
 
 Set the Cloudflare zone's SSL mode to **Full (strict)**, so Cloudflare checks the origin

@@ -66,6 +66,8 @@ env:
     HOSTING_USD_PER_MONTH: <%= ENV.fetch("HOSTING_USD_PER_MONTH", "").to_json %>
     HOSTING_PROVIDER: <%= ENV.fetch("HOSTING_PROVIDER", "").to_json %>
     HOSTING_INVOICE_LINE: <%= ENV.fetch("HOSTING_INVOICE_LINE", "").to_json %>
+    HCS_TOPIC_ID: <%= ENV.fetch("HCS_TOPIC_ID", "").to_json %>
+    HCS_OPERATOR_ID: <%= ENV.fetch("HCS_OPERATOR_ID", "").to_json %>
     DAILY_FIXED_COST_USD: "0.50"
     MIN_HBAR: 5
     BALANCE_CHECK_INTERVAL_MIN: 15
@@ -81,6 +83,10 @@ env:
     # Standard-tier LLM keys. With neither set, Standard answers 503 and never settles.
     - DEEPINFRA_API_KEY
     - ANTHROPIC_API_KEY
+    # HCS keys for the public topic: the operator pays fees, the submit key signs when the
+    # topic has one. Leave both empty until HCS_TOPIC_ID is set; messages queue meanwhile.
+    - HCS_OPERATOR_KEY
+    - HCS_SUBMIT_KEY
 
 logging:
   driver: journald
