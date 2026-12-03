@@ -286,6 +286,36 @@ describe("paid token check", () => {
     expect((await request(app).get("/v1/ledger")).body.treasuryGuard).toEqual(view);
   });
 
+  it("serves the public books at GET /v1/books to any origin, naming only permitted payers", async () => {
+    const app = make({
+      builderAccountIds: ["0.0.8003"],
+      booksPublicPayers: new Map([["0.0.8001", "Team Alpha"]]),
+      booksPeerUrls: ["https://mainnet.preflight.example"],
+    });
+    for (const payer of ["0.0.8001", "0.0.8002", "0.0.8003"]) {
+      const res = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", await payFor(app, { payer })).send(TOKEN);
+      expect(res.status).toBe(200);
+    }
+    const res = await request(app).get("/v1/books");
+    expect(res.status).toBe(200);
+    expect(res.headers["access-control-allow-origin"]).toBe("*");
+    expect(res.headers["payment-required"]).toBeUndefined();
+    expect(res.body).toMatchObject({
+      instance: "main",
+      network: "hedera:testnet",
+      totals: { outsideRevenueUsd: "0.010000", builderRevenueUsd: "0.005000", netUsd: "0.010000" },
+      payers: { outsideCount: 2, named: [{ name: "Team Alpha", accountId: "0.0.8001", checks: 1 }], unnamed: { count: 1, checks: 1 } },
+      policy: { mode: "healthy" },
+      unbookedPayments: 0,
+      // Each ledger row queues one HCS message, and nothing has been posted.
+      hcs: { topicId: null, unposted: 3, pendingReceipts: 3 },
+      peers: ["https://mainnet.preflight.example"],
+    });
+    expect(res.body.recentChecks.map((c: { payer: string }) => c.payer).sort()).toEqual(["Team Alpha", "builder", "outside agent"]);
+    expect(res.body.recentChecks[0]).toMatchObject({ tier: "quick", tokenId: "0.0.456858", verdict: "allow", priceUsd: "0.005000" });
+    expect(JSON.stringify(res.body.payers) + JSON.stringify(res.body.recentChecks)).not.toMatch(/0\.0\.800[23]/);
+  });
+
   it("still records a settled payment when its revenue row cannot be written, and says so", async () => {
     const app = make();
     db.exec("CREATE TRIGGER fail_ledger BEFORE INSERT ON ledger BEGIN SELECT RAISE(ABORT, 'ledger down'); END");

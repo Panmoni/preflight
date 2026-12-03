@@ -9,6 +9,7 @@ import { ExactHederaScheme } from "@x402/hedera/exact/server";
 import { mirrorUsdcBalance } from "./balance.js";
 import { usdToMicro, type Config, type HederaNetwork } from "./config.js";
 import type { Db } from "./db.js";
+import { readBooks } from "./books.js";
 import { outboxStatus } from "./hcs.js";
 import { formatUsd, readLedger, recordLedgerRow } from "./ledger.js";
 import type { TxReader } from "./mirrorNode.js";
@@ -159,6 +160,9 @@ export function createApp(deps: AppDeps): Express {
 
   app.use(ipRateLimit(createRateLimiter(config.rateLimitIpPerMin)));
 
+  // The public HCS topic, and what has not reached it yet.
+  const hcsStatus = () => ({ topicId: config.hcs?.topicId ?? null, ...outboxStatus(db), pendingReceipts: pendingReceiptCount(db) });
+
   // The public books: every ledger row, the totals, this hour's spend cap and the
   // on-chain treasury guard (null until it is deployed).
   const guardStatus = deps.guardStatus ?? (config.treasuryGuard ? createGuardStatusReader(config.treasuryGuard) : null);
@@ -176,9 +180,22 @@ export function createApp(deps: AppDeps): Express {
         spentUsd: formatUsd(cap.spentUsdMicro),
         remainingUsd: formatUsd(cap.remainingUsdMicro),
       },
-      // The public HCS topic, and what has not reached it yet.
-      hcs: { topicId: config.hcs?.topicId ?? null, ...outboxStatus(db), pendingReceipts: pendingReceiptCount(db) },
+      hcs: hcsStatus(),
       treasuryGuard,
+    });
+  });
+
+  // The dashboard's data: this instance's books, runway and pending HCS posts. Open to any
+  // origin, so one network's dashboard can show the other network's books beside its own.
+  app.get("/v1/books", (_req, res) => {
+    res.set("Access-Control-Allow-Origin", "*");
+    res.json({
+      instance: config.policy.instance,
+      ...readBooks(db, { network: config.network, publicPayers: config.booksPublicPayers, builderAccountIds: config.builderAccountIds }),
+      policy: policy.state(),
+      unbookedPayments: payments.unbookedCount(),
+      hcs: hcsStatus(),
+      peers: config.booksPeerUrls,
     });
   });
 
