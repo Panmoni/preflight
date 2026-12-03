@@ -104,6 +104,7 @@ describe("agent card", () => {
     PREFLIGHT_SIGNING_PUBLIC_KEY: "02" + "ab".repeat(32),
     PRICE_QUICK_USD: "0.002",
     PRICE_STANDARD_USD: "0.008",
+    PRICE_DEEP_USD: "0.04",
     ENS_NAME: "preflight.eth",
   });
 
@@ -127,6 +128,11 @@ describe("agent card", () => {
       url: "https://preflight.example/v1/check/address",
       payment: { tiers: { quick: { amount: "0.002" }, standard: { amount: "0.008" } } },
     });
+    expect(card.endpoints[2]).toMatchObject({
+      url: "https://preflight.example/v1/check/tx",
+      payment: { price: { amount: "0.04" }, tiers: { deep: { amount: "0.04" } } },
+    });
+    expect(card.endpoints[2]?.payment.tiers).not.toHaveProperty("quick");
     expect(card.signingKey?.publicKey).toBe("02" + "ab".repeat(32));
     expect(card.services).toContainEqual({ name: "DID", endpoint: config.hcs14Uaid, version: "hcs-14" });
     expect(card.services).toContainEqual({ name: "ENS", endpoint: "preflight.eth", version: "v1" });

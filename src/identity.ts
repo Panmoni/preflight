@@ -65,7 +65,7 @@ export function buildAgentCard(config: Config) {
   // The ENS service entry follows the ERC-8004 registration-file example.
   if (identity.ens) services.push({ name: "ENS", endpoint: identity.ens, version: "v1" });
 
-  // Every check is priced the same per tier.
+  // The token and address checks are priced the same per tier; the transaction check sells Deep only.
   const payment = {
     protocol: "x402",
     scheme: "exact",
@@ -76,6 +76,11 @@ export function buildAgentCard(config: Config) {
       standard: { amount: config.priceStandardUsd, currency: "USD" },
     },
     payTo: config.payTo,
+  };
+  const deepPayment = {
+    ...payment,
+    price: { amount: config.priceDeepUsd, currency: "USD", settlesIn: "USDC" },
+    tiers: { deep: { amount: config.priceDeepUsd, currency: "USD" } },
   };
   return {
     type: ERC8004_REGISTRATION_TYPE,
@@ -114,6 +119,13 @@ export function buildAgentCard(config: Config) {
           tier: '"quick" (default, identity only) or "standard" (adds reputation feedback and settled payments)',
         },
         payment,
+      },
+      {
+        method: "POST",
+        url: config.publicBaseUrl + "/v1/check/tx",
+        description: "Deep transaction check: what an unsigned transaction will do, explained",
+        input: { transaction: "Hex or base64 bytes of a frozen, unsigned Hedera transaction (Agent Kit RETURN_BYTES output)", tier: '"deep" (default and only tier)' },
+        payment: deepPayment,
       },
     ],
     signingKey: config.signingPublicKey

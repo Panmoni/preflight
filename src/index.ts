@@ -9,6 +9,7 @@ import { createBalanceMonitor, loadBalanceAlertConfig, ntfyNotifier } from "./ba
 import { createAddressCheck, pastVerdictsFromDb } from "./checks/address.js";
 import { createAgentCheck } from "./checks/agent.js";
 import { createTokenCheck } from "./checks/token.js";
+import { createTxCheck } from "./checks/tx.js";
 import { loadConfig } from "./config.js";
 import { assertDbNetwork, openDb } from "./db.js";
 import { createHcsWorker } from "./hcs.js";
@@ -95,7 +96,7 @@ if (config.anthropicApiKey) {
   const writer = anthropicWriter({ apiKey: config.anthropicApiKey, model: config.anthropicModel, timeoutMs: config.llmTimeoutMs });
   writers.push(capWriter(writer, { db, cap: spendCap, price: config.anthropicPrice, network: config.network }));
 }
-if (writers.length === 0) log("warn", { event: "llm_unconfigured", message: "No LLM keys set; Standard checks will answer 503" });
+if (writers.length === 0) log("warn", { event: "llm_unconfigured", message: "No LLM keys set; Standard and Deep checks will answer 503" });
 
 const mirror = createMirrorNode(config.mirrorNodeUrl);
 const llmHooks = {
@@ -108,6 +109,7 @@ const llmHooks = {
 const tokenCheck = createTokenCheck({ network: config.network, mirror, writers, labelSetVersion: config.labelSetVersion, ...llmHooks });
 // No label set is loaded yet (PAN-551), so address results say "none" and note that no lists were checked.
 const addressCheck = createAddressCheck({ network: config.network, mirror, writers, labels: null, pastVerdicts: pastVerdictsFromDb(db, config.network), ...llmHooks });
+const txCheck = createTxCheck({ network: config.network, mirror, writers, ...llmHooks });
 
 // ERC-8004 lives on Hedera testnet only, so agent identities are read there whichever network Preflight serves.
 const agentRegistry = createAgentRegistry({
@@ -138,7 +140,7 @@ const hcsWorker = createHcsWorker(db, config.hcs ? createHieroPublisher(config.n
 hcsWorker.start();
 
 const txReader = createTxReader(config.mirrorNodeUrl);
-const server = createApp({ config, db, facilitators, tokenCheck, addressCheck, agentCheck, signer, policy, spendCap, txReader }).listen(config.port, () => {
+const server = createApp({ config, db, facilitators, tokenCheck, addressCheck, agentCheck, txCheck, signer, policy, spendCap, txReader }).listen(config.port, () => {
   console.log(`preflight listening on :${config.port} (${config.network}, pay to ${config.payTo}, signing key ${signer.publicKey})`);
 });
 
