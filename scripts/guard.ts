@@ -2,7 +2,8 @@
 //
 //   pnpm guard local    starts anvil, deploys Bloxchain and the guard, and runs the demo.
 //                       Needs Foundry's anvil and no keys or funds.
-//   pnpm guard deploy   creates the treasury on GUARD_RPC_URL's chain through Bloxchain's
+//   pnpm guard deploy   reads .env.guard (never the service's .env: the owner key must not
+//                       reach the VPS), creates the treasury on GUARD_RPC_URL's chain through Bloxchain's
 //                       official factory (Sepolia), deploys and wires the guard, funds the
 //                       treasury, runs the demo on-chain, and prints the four GUARD_* lines
 //                       for the service's env.
@@ -48,6 +49,7 @@ interface Setup {
   factory: Address;
   owner: WalletClient;
   agent: WalletClient;
+  broadcaster: WalletClient;
   recovery: Address;
   vendors: Address[];
   dailyCapWei: bigint;
@@ -61,40 +63,54 @@ function env(key: string): string {
   return v;
 }
 
-function addresses(raw: string): Address[] {
+function addresses(key: string): Address[] {
+  const raw = env(key);
   const list = raw.split(",").map((a) => a.trim()).filter(Boolean);
-  const bad = list.find((a) => !/^0x[0-9a-fA-F]{40}$/.test(a));
-  if (bad !== undefined || list.length === 0) throw new Error(`GUARD_VENDOR_ADDRESSES must list 0x addresses, got "${raw}"`);
+  const bad = list.find((a) => !/^0x[0-9a-fA-F]{40}$/.test(a) || /^0x0{40}$/.test(a));
+  if (bad !== undefined || list.length === 0) throw new Error(`${key} must list non-zero 0x addresses, got "${raw}"`);
   return list as Address[];
+}
+
+/** Bloxchain's BasicAccount accepts a timelock of 1 to 90 days; checked before any gas is spent. */
+function timeLockSeconds(): bigint {
+  const raw = process.env.GUARD_TIMELOCK_SECONDS || "86400";
+  if (!/^\d+$/.test(raw) || BigInt(raw) < 86_400n || BigInt(raw) > 7_776_000n) {
+    throw new Error(`GUARD_TIMELOCK_SECONDS must be 86400 to 7776000 (1 to 90 days), got "${raw}"`);
+  }
+  return BigInt(raw);
 }
 
 const log = (line: string) => console.log(line);
 
 async function run(s: Setup): Promise<{ account: Address; guard: Address }> {
-  const { pub, owner, agent } = s;
+  const { pub, owner, agent, broadcaster } = s;
   const agentAddr = agent.account!.address;
-  log(`owner ${owner.account!.address}, agent ${agentAddr} (also broadcaster), recovery ${s.recovery}`);
+  const broadcasterAddr = broadcaster.account!.address;
+  log(`owner ${owner.account!.address}, agent ${agentAddr}, broadcaster ${broadcasterAddr === agentAddr ? "the agent key" : broadcasterAddr}, recovery ${s.recovery}`);
 
   const account = await createTreasury({
     publicClient: pub,
     factory: s.factory,
     owner,
-    broadcaster: agentAddr,
+    broadcaster: broadcasterAddr,
     recovery: s.recovery,
     timeLockPeriodSec: s.timeLockSec,
   });
   log(`treasury (Bloxchain BasicAccount) ${account}`);
   const guard = await deployGuard({ publicClient: pub, deployer: owner, account, dailyCapWei: s.dailyCapWei, vendors: s.vendors });
   log(`guard (AgentSpendGuard) ${guard}, daily cap ${formatEther(s.dailyCapWei)}, vendors ${s.vendors.join(", ")}`);
-  await configureAgentRole({ publicClient: pub, account, guard, owner, broadcaster: agent, agent: agentAddr });
+  await configureAgentRole({ publicClient: pub, account, guard, owner, broadcaster, agent: agentAddr });
   log("agent role granted: sign AgentSpendGuard.pay, nothing else");
+  // Printed before the demo, so a failure below never loses where the money went.
+  log(`GUARD_ACCOUNT_ADDRESS=${account}`);
+  log(`GUARD_CONTRACT_ADDRESS=${guard}`);
   const funded = await owner.sendTransaction({ account: owner.account!, chain: s.chain, to: account, value: s.fundWei });
-  await pub.waitForTransactionReceipt({ hash: funded });
+  if ((await pub.waitForTransactionReceipt({ hash: funded })).status !== "success") throw new Error(`funding reverted in ${funded}`);
   log(`treasury funded with ${formatEther(s.fundWei)}`);
 
   const link = (hash: Hex) => (EXPLORERS[s.chain.id] ?? "tx ") + hash;
   const pay = async (label: string, vendor: Address, amountWei: bigint) => {
-    const r = await agentPay({ publicClient: pub, account, guard, vendor, amountWei, agent, broadcaster: agent });
+    const r = await agentPay({ publicClient: pub, account, guard, vendor, amountWei, agent, broadcaster });
     log(`${r.ok ? "PAID   " : "REFUSED"} ${label}: ${formatEther(amountWei)} to ${vendor}${r.reason ? ` (${r.reason})` : ""} ${link(r.hash)}`);
     return r;
   };
@@ -103,7 +119,9 @@ async function run(s: Setup): Promise<{ account: Address; guard: Address }> {
   const stranger = await pay("unlisted address", STRANGER, s.dailyCapWei / 4n);
   const status = await readGuardStatus({ publicClient: pub, account, guard });
   const overCap = await pay("listed vendor, past the day's cap", vendor, status.remainingWei + 1n);
-  if (!first.ok || stranger.ok || overCap.ok) throw new Error("the guard did not behave as the demo expects");
+  if (!first.ok || stranger.reason !== "VendorNotListed" || overCap.reason !== "DailyCapExceeded") {
+    throw new Error("the guard did not behave as the demo expects");
+  }
 
   const end = await readGuardStatus({ publicClient: pub, account, guard });
   log(`spent today ${formatEther(end.spentTodayWei)} of ${formatEther(end.dailyCapWei)}; treasury ${formatEther(end.treasuryBalanceWei)}; withdrawals wait ${end.timeLockPeriodSec}s`);
@@ -117,12 +135,14 @@ async function local(): Promise<void> {
   if (!anvilBin) throw new Error("anvil not found: install Foundry (https://getfoundry.sh)");
   const port = 8545 + Math.floor(Math.random() * 1000);
   const anvil: ChildProcess = spawn(anvilBin, ["--port", String(port), "--silent"], { stdio: "ignore" });
+  const anvilFailed = new Promise<never>((_, reject) => anvil.once("error", reject));
+  anvilFailed.catch(() => {});
   try {
     const transport = http(`http://127.0.0.1:${port}`);
     const pub = createPublicClient({ chain: foundry, transport }) as PublicClient;
     for (let i = 0; ; i++) {
       try {
-        await pub.getChainId();
+        await Promise.race([pub.getChainId(), anvilFailed]);
         break;
       } catch (err) {
         if (i > 50) throw err;
@@ -140,6 +160,7 @@ async function local(): Promise<void> {
       factory,
       owner,
       agent: wallet(1),
+      broadcaster: wallet(1),
       recovery: dev(2).address,
       vendors: ["0x00000000000000000000000000000000000ab001"],
       dailyCapWei: parseEther("1"),
@@ -160,20 +181,26 @@ async function deploy(): Promise<void> {
   const pub = createPublicClient({ chain: sepolia, transport }) as PublicClient;
   if ((await pub.getChainId()) !== chainId) throw new Error("GUARD_RPC_URL serves a different chain than GUARD_CHAIN_ID");
   const wallet = (key: string) => createWalletClient({ account: privateKeyToAccount(env(key) as Hex), chain: sepolia, transport });
-  const { account, guard } = await run({
+  const recovery = addresses("GUARD_RECOVERY_ADDRESS");
+  if (recovery.length !== 1) throw new Error("GUARD_RECOVERY_ADDRESS must be exactly one address");
+  const agent = wallet("GUARD_AGENT_PRIVATE_KEY");
+  // Validate everything before the first transaction spends gas.
+  const setup = {
     pub,
     chain: sepolia,
     factory,
     owner: wallet("GUARD_OWNER_PRIVATE_KEY"),
-    agent: wallet("GUARD_AGENT_PRIVATE_KEY"),
-    recovery: addresses(env("GUARD_RECOVERY_ADDRESS"))[0]!,
-    vendors: addresses(env("GUARD_VENDOR_ADDRESSES")),
+    agent,
+    broadcaster: process.env.GUARD_BROADCASTER_PRIVATE_KEY?.trim() ? wallet("GUARD_BROADCASTER_PRIVATE_KEY") : agent,
+    recovery: recovery[0]!,
+    vendors: addresses("GUARD_VENDOR_ADDRESSES"),
     dailyCapWei: parseEther(process.env.GUARD_DAILY_CAP_ETH || "0.001"),
     fundWei: parseEther(process.env.GUARD_FUND_ETH || "0.003"),
-    timeLockSec: BigInt(process.env.GUARD_TIMELOCK_SECONDS || "86400"),
-  });
-  log("\nAdd to the service's env:");
-  log(`GUARD_RPC_URL=${env("GUARD_RPC_URL")}`);
+    timeLockSec: timeLockSeconds(),
+  };
+  const { account, guard } = await run(setup);
+  log("\nAdd to the service's .env (GUARD_RPC_URL: the same URL as in .env.guard):");
+  log("GUARD_RPC_URL=<your Sepolia RPC URL>");
   log(`GUARD_CHAIN_ID=${chainId}`);
   log(`GUARD_ACCOUNT_ADDRESS=${account}`);
   log(`GUARD_CONTRACT_ADDRESS=${guard}`);
@@ -186,6 +213,7 @@ if (!main) {
   process.exit(2);
 }
 main().catch((err) => {
-  console.error(err instanceof Error ? err.message : err);
+  // shortMessage: viem's full message can carry the RPC URL, and with it a provider key.
+  console.error((err as { shortMessage?: string }).shortMessage ?? (err instanceof Error ? err.message : String(err)));
   process.exit(1);
 });
