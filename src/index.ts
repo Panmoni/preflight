@@ -15,7 +15,7 @@ import { loadConfig } from "./config.js";
 import { assertDbNetwork, openDb } from "./db.js";
 import { createHcsWorker } from "./hcs.js";
 import { accrueHcsFees } from "./hcsFees.js";
-import { createHieroPublisher } from "./hcsHiero.js";
+import { checkHcsKeysNotPayingKey, createHieroPublisher } from "./hcsHiero.js";
 import { accrueHosting } from "./hosting.js";
 import { anthropicWriter, capWriter, deepInfraWriter, type LlmUsage, type ReasonWriter, type WriteOutcome } from "./llm.js";
 import { createMirrorNode, createTxReader, DEFAULT_MIRROR_URLS } from "./mirrorNode.js";
@@ -28,6 +28,14 @@ const log = (level: "info" | "warn", fields: Record<string, unknown>) =>
   console.log(JSON.stringify({ at: new Date().toISOString(), level, ...fields }));
 
 const config = loadConfig();
+// The paying key holds the float and must never sit on the VPS as an HCS key (PAN-581).
+// A match throws and the service does not start; an unreadable mirror node skips the check.
+if (config.hcs) {
+  const keyCheck = await checkHcsKeysNotPayingKey(config.mirrorNodeUrl, config.payTo);
+  if (!keyCheck.checked) {
+    console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "hcs_paying_key_check_skipped", reason: keyCheck.reason }));
+  }
+}
 const db = openDb(config.databasePath);
 assertDbNetwork(db, config.network);
 if (!process.env.PUBLIC_BASE_URL?.trim()) {
