@@ -122,6 +122,8 @@ optional peers. A failed check throws `PreflightError` with Preflight's `status`
   anything is signed.
 - **A transaction verdict covers your bytes.** `check_tx` sends the bytes as hex, so Preflight
   reads exactly what was hashed, and refuses a verdict whose `transaction.bytesSha256` differs.
+  The check runs on Preflight's answer, so the payment for a refused verdict is already spent;
+  the error names it.
 - **You never pay the network fee.** Terms that put the paying account in the transaction ID's
   fee-payer slot, in any spelling, are refused, since anyone holding such a transfer could
   submit it. The paying account must be a plain ID like `0.0.1234`, not an EVM address or
