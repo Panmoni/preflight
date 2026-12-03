@@ -21,12 +21,14 @@ export interface BalanceAlertConfig {
   ntfy: NtfyTarget | null;
 }
 
+// USDC token IDs from Circle's "USDC Contract Addresses" page (developers.circle.com/stablecoins/usdc-contract-addresses).
 const NETWORKS = {
   "hedera:testnet": { mirror: "https://testnet.mirrornode.hedera.com", usdc: "0.0.429274" },
   "hedera:mainnet": { mirror: "https://mainnet.mirrornode.hedera.com", usdc: "0.0.456858" },
 } as const;
 
 const FAILURES_BEFORE_ALERT = 3;
+const MAX_INTERVAL_MIN = 1440;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Parses a USD decimal with at most 6 places into integer micro-USD. */
@@ -36,26 +38,44 @@ function usdMicro(key: string, raw: string): number {
   return Number(m[1]) * 1_000_000 + Number((m[2] ?? "").padEnd(6, "0"));
 }
 
+/** An https base URL without a trailing slash. Tokens and balances never travel in clear text. */
+function httpsBase(key: string, raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`${key} must be an https URL, got "${raw}"`);
+  }
+  if (url.protocol !== "https:") throw new Error(`${key} must be an https URL, got "${raw}"`);
+  return raw.replace(/\/+$/, "");
+}
+
 export function loadBalanceAlertConfig(env: NodeJS.ProcessEnv = process.env): BalanceAlertConfig {
-  const network = (env.HEDERA_NETWORK ?? "hedera:testnet") as keyof typeof NETWORKS;
-  const defaults = NETWORKS[network];
-  if (!defaults) throw new Error(`HEDERA_NETWORK must be hedera:testnet or hedera:mainnet, got "${network}"`);
+  const network = env.HEDERA_NETWORK ?? "hedera:testnet";
+  if (!Object.hasOwn(NETWORKS, network)) {
+    throw new Error(`HEDERA_NETWORK must be hedera:testnet or hedera:mainnet, got "${network}"`);
+  }
+  const defaults = NETWORKS[network as keyof typeof NETWORKS];
 
   const intervalRaw = env.BALANCE_CHECK_INTERVAL_MIN || "15";
-  const intervalMin = Number(intervalRaw);
-  if (!Number.isInteger(intervalMin) || intervalMin < 0) {
-    throw new Error(`BALANCE_CHECK_INTERVAL_MIN must be a non-negative integer, got "${intervalRaw}"`);
+  if (!/^\d+$/.test(intervalRaw) || Number(intervalRaw) > MAX_INTERVAL_MIN) {
+    throw new Error(`BALANCE_CHECK_INTERVAL_MIN must be a whole number from 0 to ${MAX_INTERVAL_MIN}, got "${intervalRaw}"`);
+  }
+
+  const dailyFixedCostUsdMicro = usdMicro("DAILY_FIXED_COST_USD", env.DAILY_FIXED_COST_USD || "0.50");
+  if (dailyFixedCostUsdMicro === 0) {
+    throw new Error("DAILY_FIXED_COST_USD must be above 0, or the alert can never fire on an empty ledger");
   }
 
   const topic = env.NTFY_TOPIC || "";
   return {
     accountId: env.PREFLIGHT_ACCOUNT_ID ?? "",
-    mirrorNodeUrl: (env.MIRROR_NODE_URL || defaults.mirror).replace(/\/+$/, ""),
+    mirrorNodeUrl: httpsBase("MIRROR_NODE_URL", env.MIRROR_NODE_URL || defaults.mirror),
     usdcTokenId: defaults.usdc,
-    dailyFixedCostUsdMicro: usdMicro("DAILY_FIXED_COST_USD", env.DAILY_FIXED_COST_USD || "0.50"),
-    intervalMs: intervalMin * 60_000,
+    dailyFixedCostUsdMicro,
+    intervalMs: Number(intervalRaw) * 60_000,
     ntfy: topic
-      ? { server: (env.NTFY_SERVER || "https://ntfy.sh").replace(/\/+$/, ""), topic, token: env.NTFY_TOKEN || null }
+      ? { server: httpsBase("NTFY_SERVER", env.NTFY_SERVER || "https://ntfy.sh"), topic, token: env.NTFY_TOKEN || null }
       : null,
   };
 }
@@ -81,29 +101,51 @@ async function getJson(fetchImpl: typeof fetch, url: string): Promise<unknown> {
   return res.json();
 }
 
-/** Total balance of the account in micro-USD: USDC at par plus HBAR at the current rate. */
-async function readBalanceUsdMicro(fetchImpl: typeof fetch, config: BalanceAlertConfig): Promise<number> {
-  const [account, rate] = (await Promise.all([
-    getJson(fetchImpl, `${config.mirrorNodeUrl}/api/v1/accounts/${config.accountId}?transactions=false`),
-    getJson(fetchImpl, `${config.mirrorNodeUrl}/api/v1/network/exchangerate`),
+const isAmount = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
+const isRatePart = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
+
+interface BalanceReading {
+  usdcAtomic: number;
+  tinybars: number;
+  centEquivalent: number;
+  hbarEquivalent: number;
+  totalUsdMicro: number;
+}
+
+/** Reads the account's USDC and HBAR and prices the total in micro-USD: USDC at par plus HBAR at the current rate. */
+async function readBalance(fetchImpl: typeof fetch, config: BalanceAlertConfig): Promise<BalanceReading> {
+  const base = config.mirrorNodeUrl;
+  const id = encodeURIComponent(config.accountId);
+  const [account, tokens, rate] = (await Promise.all([
+    getJson(fetchImpl, `${base}/api/v1/accounts/${id}?transactions=false`),
+    // Filtered server-side: the account endpoint's embedded token list is capped and could omit USDC.
+    getJson(fetchImpl, `${base}/api/v1/accounts/${id}/tokens?token.id=${config.usdcTokenId}`),
+    getJson(fetchImpl, `${base}/api/v1/network/exchangerate`),
   ])) as [
-    { balance?: { balance?: number; tokens?: { token_id: string; balance: number }[] } },
-    { current_rate?: { cent_equivalent?: number; hbar_equivalent?: number } },
+    { balance?: { balance?: unknown } },
+    { tokens?: unknown },
+    { current_rate?: { cent_equivalent?: unknown; hbar_equivalent?: unknown } },
   ];
   const tinybars = account.balance?.balance;
-  const cents = rate.current_rate?.cent_equivalent;
-  const hbars = rate.current_rate?.hbar_equivalent;
-  if (typeof tinybars !== "number" || typeof cents !== "number" || typeof hbars !== "number" || hbars <= 0) {
-    throw new Error("mirror node answer is missing the account balance or the exchange rate");
+  const centEquivalent = rate.current_rate?.cent_equivalent;
+  const hbarEquivalent = rate.current_rate?.hbar_equivalent;
+  if (!isAmount(tinybars) || !isRatePart(centEquivalent) || !isRatePart(hbarEquivalent)) {
+    throw new Error("mirror node answer is missing or has a malformed account balance or exchange rate");
   }
+  if (!Array.isArray(tokens.tokens)) throw new Error("mirror node token answer has no tokens list");
   // USDC has 6 decimals, so its atomic units are micro-USD at par. Absent means none held.
-  const usdc = account.balance?.tokens?.find((t) => t.token_id === config.usdcTokenId)?.balance ?? 0;
-  return usdc + hbarToUsdMicro(BigInt(tinybars), cents, hbars);
+  const usdcRow = (tokens.tokens as { token_id?: unknown; balance?: unknown }[]).find(
+    (t) => t.token_id === config.usdcTokenId,
+  );
+  const usdcAtomic = usdcRow === undefined ? 0 : usdcRow.balance;
+  if (!isAmount(usdcAtomic)) throw new Error("mirror node USDC balance is malformed");
+  const totalUsdMicro = usdcAtomic + hbarToUsdMicro(BigInt(tinybars), centEquivalent, hbarEquivalent);
+  return { usdcAtomic, tinybars, centEquivalent, hbarEquivalent, totalUsdMicro };
 }
 
 export type Notify = (title: string, message: string) => Promise<void>;
 
-/** Sends an alert to ntfy; with no topic configured it only logs. */
+/** Sends an alert to ntfy. With no topic configured it sends nothing; the monitor still logs every alert. */
 export function ntfyNotifier(target: NtfyTarget | null, fetchImpl: typeof fetch = fetch): Notify {
   return async (title, message) => {
     if (!target) return;
@@ -137,51 +179,76 @@ export interface BalanceMonitorDeps {
 
 /**
  * Alerts on the edges only: once when the balance drops below one day of costs, once when
- * it recovers, and once when the check itself has failed three times in a row.
+ * it recovers, and once when the check itself has failed three times in a row. An alert
+ * whose send fails is not marked as sent, so the next check sends it again.
  */
 export function createBalanceMonitor(deps: BalanceMonitorDeps) {
   const fetchImpl = deps.fetch ?? fetch;
   const now = deps.now ?? (() => new Date());
   let low = false;
   let failures = 0;
+  let failureAlerted = false;
+  let running = false;
   let timer: NodeJS.Timeout | undefined;
 
-  async function send(title: string, message: string) {
+  /** True when the alert reached ntfy (or there is no ntfy target). */
+  async function send(title: string, message: string): Promise<boolean> {
     try {
       await deps.notify(title, message);
+      return true;
     } catch (err) {
       log("error", "alert_send_failed", { title, error: String(err) });
+      return false;
     }
   }
 
-  async function checkOnce(): Promise<void> {
-    let balance: number;
+  async function check(): Promise<void> {
+    let reading: BalanceReading;
+    let dayOfCosts: number;
     try {
-      balance = await readBalanceUsdMicro(fetchImpl, deps.config);
+      reading = await readBalance(fetchImpl, deps.config);
+      dayOfCosts = dayOfCostsUsdMicro(deps.db, deps.config.dailyFixedCostUsdMicro, now());
     } catch (err) {
       failures += 1;
       log("error", "balance_check_failed", { failures, error: String(err) });
-      if (failures === FAILURES_BEFORE_ALERT) {
-        await send("Preflight balance check failing", `${failures} balance checks in a row failed: ${String(err)}`);
+      if (failures >= FAILURES_BEFORE_ALERT && !failureAlerted) {
+        failureAlerted = await send(
+          "Preflight balance check failing",
+          `${failures} balance checks in a row failed: ${String(err)}`,
+        );
       }
       return;
     }
     failures = 0;
+    failureAlerted = false;
 
-    const dayOfCosts = dayOfCostsUsdMicro(deps.db, deps.config.dailyFixedCostUsdMicro, now());
+    const balance = reading.totalUsdMicro;
     const isLow = balance < dayOfCosts;
-    const fields = { account: deps.config.accountId, balanceUsdMicro: balance, dayOfCostsUsdMicro: dayOfCosts };
+    const fields = { account: deps.config.accountId, ...reading, dayOfCostsUsdMicro: dayOfCosts };
+    log(isLow ? "error" : "info", isLow ? "balance_low" : "balance_checked", fields);
     if (isLow && !low) {
-      log("error", "balance_low", fields);
-      await send(
+      const sent = await send(
         "Preflight balance low",
         `Account ${deps.config.accountId} holds ${usd(balance)}, below one day of costs (${usd(dayOfCosts)}). Top it up.`,
       );
+      if (sent) low = true;
     } else if (!isLow && low) {
-      log("info", "balance_recovered", fields);
-      await send("Preflight balance recovered", `Account ${deps.config.accountId} holds ${usd(balance)} again.`);
+      const sent = await send("Preflight balance recovered", `Account ${deps.config.accountId} holds ${usd(balance)} again.`);
+      if (sent) low = false;
     }
-    low = isLow;
+  }
+
+  /** Runs one check. Never rejects, and skips if a check is already running. */
+  async function checkOnce(): Promise<void> {
+    if (running) return;
+    running = true;
+    try {
+      await check();
+    } catch (err) {
+      log("error", "balance_monitor_error", { error: String(err) });
+    } finally {
+      running = false;
+    }
   }
 
   return {

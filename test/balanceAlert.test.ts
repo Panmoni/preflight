@@ -35,10 +35,11 @@ function mirror(state: { tinybars: number; usdcAtomic: number; fail?: boolean })
     if (url.endsWith("/api/v1/network/exchangerate")) {
       return Response.json({ current_rate: { cent_equivalent: 10, hbar_equivalent: 1 } });
     }
-    if (url.includes("/api/v1/accounts/0.0.1234")) {
-      return Response.json({
-        balance: { balance: state.tinybars, tokens: [{ token_id: "0.0.429274", balance: state.usdcAtomic }] },
-      });
+    if (url.includes("/api/v1/accounts/0.0.1234/tokens?token.id=0.0.429274")) {
+      return Response.json({ tokens: [{ token_id: "0.0.429274", balance: state.usdcAtomic }] });
+    }
+    if (url.includes("/api/v1/accounts/0.0.1234?")) {
+      return Response.json({ balance: { balance: state.tinybars, tokens: [] } });
     }
     return new Response("not found", { status: 404 });
   }) as typeof fetch;
@@ -106,6 +107,7 @@ describe("balance monitor", () => {
       if (url.endsWith("/api/v1/network/exchangerate")) {
         return Response.json({ current_rate: { cent_equivalent: 10, hbar_equivalent: 1 } });
       }
+      if (url.includes("/tokens?")) return Response.json({ tokens: [] });
       return Response.json({ balance: { balance: 0, tokens: [] } });
     }) as typeof fetch;
     const monitor = createBalanceMonitor({
@@ -159,6 +161,85 @@ describe("balance monitor", () => {
     });
     await monitor.checkOnce();
     expect(sent).toEqual([]); // one failure is not yet an alert, and never a "balance low"
+  });
+});
+
+describe("balance monitor failure handling", () => {
+  function monitorWith(overrides: Partial<Parameters<typeof createBalanceMonitor>[0]> & { sent: string[] }) {
+    const { sent, ...rest } = overrides;
+    return createBalanceMonitor({
+      db: openDb(":memory:"),
+      config: baseConfig,
+      fetch: mirror({ tinybars: 0, usdcAtomic: 100_000 }),
+      notify: async (title) => void sent.push(title),
+      now: () => NOW,
+      ...rest,
+    });
+  }
+
+  it("never rejects when the ledger query throws, and counts it as a failed check", async () => {
+    const sent: string[] = [];
+    const db = openDb(":memory:");
+    db.close(); // every query now throws
+    const monitor = monitorWith({ db, sent });
+    await expect(monitor.checkOnce()).resolves.toBeUndefined();
+    await monitor.checkOnce();
+    await monitor.checkOnce();
+    expect(sent).toEqual(["Preflight balance check failing"]);
+  });
+
+  it("sends a low alert again on the next check when the first send failed", async () => {
+    const sent: string[] = [];
+    let failNext = true;
+    const monitor = monitorWith({
+      sent,
+      notify: async (title) => {
+        if (failNext) {
+          failNext = false;
+          throw new Error("ntfy down");
+        }
+        sent.push(title);
+      },
+    });
+    await monitor.checkOnce(); // $0.10 < $0.50, but the send fails
+    expect(sent).toEqual([]);
+    await monitor.checkOnce();
+    expect(sent).toEqual(["Preflight balance low"]);
+    await monitor.checkOnce();
+    expect(sent).toHaveLength(1);
+  });
+
+  it("skips a check while another is still running", async () => {
+    const sent: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const inner = mirror({ tinybars: 0, usdcAtomic: 100_000 });
+    let calls = 0;
+    const slow = (async (input: string | URL | Request, init?: RequestInit) => {
+      calls += 1;
+      await gate;
+      return inner(input, init);
+    }) as typeof fetch;
+    const monitor = monitorWith({ sent, fetch: slow });
+    const first = monitor.checkOnce();
+    await monitor.checkOnce(); // returns at once: a check is in flight
+    release();
+    await first;
+    expect(calls).toBe(3); // one check's three mirror calls only
+    expect(sent).toEqual(["Preflight balance low"]);
+  });
+
+  it("treats a malformed USDC balance as a failed check, not as zero", async () => {
+    const sent: string[] = [];
+    const bad = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith("/exchangerate")) return Response.json({ current_rate: { cent_equivalent: 10, hbar_equivalent: 1 } });
+      if (url.includes("/tokens?")) return Response.json({ tokens: [{ token_id: "0.0.429274", balance: "5000000" }] });
+      return Response.json({ balance: { balance: 0 } });
+    }) as typeof fetch;
+    const monitor = monitorWith({ sent, fetch: bad });
+    await monitor.checkOnce();
+    expect(sent).toEqual([]);
   });
 });
 
@@ -220,6 +301,26 @@ describe("loadBalanceAlertConfig", () => {
 
   it("turns the monitor off at interval 0", () => {
     expect(loadBalanceAlertConfig({ ...env, BALANCE_CHECK_INTERVAL_MIN: "0" }).intervalMs).toBe(0);
+  });
+
+  it("rejects an interval that is not a whole number of minutes up to a day", () => {
+    expect(() => loadBalanceAlertConfig({ ...env, BALANCE_CHECK_INTERVAL_MIN: "1e1" })).toThrow(/BALANCE_CHECK_INTERVAL_MIN/);
+    expect(() => loadBalanceAlertConfig({ ...env, BALANCE_CHECK_INTERVAL_MIN: "1441" })).toThrow(/BALANCE_CHECK_INTERVAL_MIN/);
+    expect(loadBalanceAlertConfig({ ...env, BALANCE_CHECK_INTERVAL_MIN: "1440" }).intervalMs).toBe(86_400_000);
+  });
+
+  it("requires https for the mirror node and ntfy", () => {
+    expect(() => loadBalanceAlertConfig({ ...env, MIRROR_NODE_URL: "http://mirror.test" })).toThrow(/MIRROR_NODE_URL/);
+    expect(() => loadBalanceAlertConfig({ ...env, NTFY_TOPIC: "t", NTFY_SERVER: "http://ntfy.test" })).toThrow(/NTFY_SERVER/);
+    expect(() => loadBalanceAlertConfig({ ...env, MIRROR_NODE_URL: "not a url" })).toThrow(/MIRROR_NODE_URL/);
+  });
+
+  it("rejects an unknown network, including inherited object keys", () => {
+    expect(() => loadBalanceAlertConfig({ ...env, HEDERA_NETWORK: "constructor" })).toThrow(/HEDERA_NETWORK/);
+  });
+
+  it("rejects a zero fixed daily cost", () => {
+    expect(() => loadBalanceAlertConfig({ ...env, DAILY_FIXED_COST_USD: "0" })).toThrow(/above 0/);
   });
 
   it("rejects a malformed fixed daily cost", () => {
