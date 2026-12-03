@@ -105,6 +105,7 @@ flowchart LR
   engine --> sign["Ed25519 signer<br/>holds no funds"]
   sign -->|"signed result"| buyer
   pay -->|"revenue row, same transaction"| db[("SQLite<br/>ledger · consumed payments<br/>spend cap · HCS outbox")]
+  llm -.->|"debit cap first, then cost row"| db
   host["Hosting accrual"] -->|"one cost row per day"| db
   spend["pnpm buy: x402 data"] -->|"debit cap first"| db
   spend -->|"USDC on Hedera"| seller["Data seller<br/>hbar402"]
@@ -241,8 +242,9 @@ Every HCS message carries `instance`, so the demo's changes are labelled as the 
 ## Economic model
 
 Preflight earns on every paid check and pays its own costs. Most checks need no model call, so
-most of the price is margin. The figures below are estimates from list prices. Each
-`llm_usage` log line gives a Standard check's real token counts to measure them against.
+most of the price is margin. The figures below are estimates from list prices
+(`DEEPINFRA_PRICE_USD_PER_MTOK`, `ANTHROPIC_PRICE_USD_PER_MTOK`). The ledger books every model
+call's billed tokens as a cost row, so `GET /v1/ledger` holds the measured figures.
 
 ### Revenue
 
