@@ -94,7 +94,7 @@ describe("mirror node account read", () => {
   const ACCT = `${BASE}/api/v1/accounts/0.0.7001?transactions=true&order=desc&limit=25`;
   const CONTRACT = `${BASE}/api/v1/contracts/0.0.7001`;
   const EVM = "0x" + "ab".repeat(20);
-  const account = { account: "0.0.7001", evm_address: EVM, created_timestamp: "1700000000.0", key: { _type: "ED25519", key: "cd" } };
+  const account = { account: "0.0.7001", evm_address: EVM, created_timestamp: "1700000000.0", deleted: false, key: { _type: "ED25519", key: "cd" } };
   const notFound = () => Response.json({ _status: { messages: [{ message: "Not found" }] } }, { status: 404 });
 
   it("reads the account, its recent transactions and whether it is a contract", async () => {
@@ -141,6 +141,31 @@ describe("mirror node account read", () => {
     await expect(createMirrorNode(BASE, other.impl).readAccount(`0x${"ef".repeat(20)}`)).rejects.toThrow("answered for 0.0.7001");
     const empty = fakeFetch({ [ACCT]: json({}) });
     await expect(createMirrorNode(BASE, empty.impl).readAccount("0.0.7001")).rejects.toThrow("answered for undefined");
+  });
+
+  it("refuses a cut-down body that lacks deleted or key, so it never scores as clean", async () => {
+    const noDeleted = fakeFetch({ [ACCT]: json({ account: "0.0.7001", key: null, transactions: [] }) });
+    await expect(createMirrorNode(BASE, noDeleted.impl).readAccount("0.0.7001")).rejects.toThrow("lacks deleted or key");
+    const noKey = fakeFetch({ [ACCT]: json({ account: "0.0.7001", deleted: false, transactions: [] }) });
+    await expect(createMirrorNode(BASE, noKey.impl).readAccount("0.0.7001")).rejects.toThrow("lacks deleted or key");
+  });
+
+  it("refuses an account ID that is not a plain shard.realm.num, or a non-string EVM address", async () => {
+    const lz = longZeroAddress("0.0.7001")!;
+    const odd = fakeFetch({ [`${BASE}/api/v1/accounts/${lz}`]: json({ ...account, account: "0.0.7001/../x" }) });
+    await expect(createMirrorNode(BASE, odd.impl).readAccount(lz)).rejects.toThrow("answered for");
+    const badEvm = fakeFetch({ [ACCT]: json({ ...account, evm_address: 42 }) });
+    await expect(createMirrorNode(BASE, badEvm.impl).readAccount("0.0.7001")).rejects.toThrow("answered for");
+  });
+
+  it("drops malformed transaction entries instead of failing the read", async () => {
+    const { impl } = fakeFetch({
+      [ACCT]: json({ ...account, transactions: [null, "x", { consensus_timestamp: "1700000100.0", transfers: "bad" }] }),
+      [CONTRACT]: notFound,
+    });
+    const r = await createMirrorNode(BASE, impl).readAccount("0.0.7001");
+    expect(r?.activity?.timestamps).toEqual(["1700000100.0"]);
+    expect(r?.recent).toEqual([{ at: "2023-11-14T22:15:00.000Z", type: null, result: null, hbarDelta: 0 }]);
   });
 
   it("returns null for an unknown account and throws on a foreign 404 or an outage", async () => {

@@ -57,7 +57,7 @@ export function summariseTransactions(transactions: MirrorTransaction[], account
   return transactions.flatMap((t) => {
     const ms = mirrorTimestampMs(t.consensus_timestamp);
     if (ms === null) return [];
-    const tinybars = (t.transfers ?? []).reduce((sum, x) => sum + (x.account === accountId && Number.isFinite(x.amount) ? x.amount! : 0), 0);
+    const tinybars = (Array.isArray(t.transfers) ? t.transfers : []).reduce((sum, x) => sum + (x.account === accountId && Number.isFinite(x.amount) ? x.amount! : 0), 0);
     return [{ at: new Date(ms).toISOString(), type: enumOrNull(t.name), result: enumOrNull(t.result), hbarDelta: tinybars / TINYBARS_PER_HBAR }];
   });
 }
@@ -72,7 +72,9 @@ export function longZeroAddress(id: string): string | null {
 
 /** Whether the body is the account that was asked for, by ID, EVM alias or long-zero address. */
 function isAccountAskedFor(account: MirrorAccount | null, address: string): boolean {
-  if (typeof account?.account !== "string") return false;
+  // The ID goes into URLs and signed evidence, so it must be a plain shard.realm.num.
+  if (typeof account?.account !== "string" || !/^\d{1,19}\.\d{1,19}\.\d{1,19}$/.test(account.account)) return false;
+  if (account.evm_address != null && typeof account.evm_address !== "string") return false;
   if (!address.startsWith("0x")) return account.account === address;
   const want = address.toLowerCase();
   return account.evm_address?.toLowerCase() === want || longZeroAddress(account.account) === want;
@@ -150,10 +152,20 @@ export function createMirrorNode(baseUrl: string, fetchImpl: typeof fetch = fetc
       };
       // Fail closed on a body that is not this account: a foreign or empty body would otherwise score as clean.
       if (!isAccountAskedFor(body, address)) throw new Error(`mirror node answered for ${String(body?.account)} when asked for ${address}`);
-      const { transactions, links, ...account } = body;
+      // A cut-down body would score as clean: no deleted flag reads as not deleted, no key as a key check passed.
+      if (typeof body.deleted !== "boolean" || !("key" in body)) {
+        throw new Error(`mirror node body for account ${address} lacks deleted or key; refusing to score it`);
+      }
+      const { transactions: rawTransactions, links, ...account } = body;
+      const transactions = Array.isArray(rawTransactions)
+        ? rawTransactions.filter((t): t is MirrorTransaction => t !== null && typeof t === "object")
+        : null;
+      if (transactions && rawTransactions && transactions.length !== rawTransactions.length) {
+        warn({ event: "mirror_activity_malformed", address, dropped: rawTransactions.length - transactions.length });
+      }
 
       let activity: ActivitySnapshot | null = null;
-      if (Array.isArray(transactions)) {
+      if (transactions) {
         activity = {
           timestamps: transactions.map((t) => t.consensus_timestamp).filter((t): t is string => typeof t === "string"),
           truncated: Boolean(links?.next),
@@ -179,7 +191,7 @@ export function createMirrorNode(baseUrl: string, fetchImpl: typeof fetch = fetc
         // The contract read is secondary: the rules run without it at lower confidence.
         warn({ event: "mirror_contract_failed", address, error: String(err) });
       }
-      const recent = Array.isArray(transactions) ? summariseTransactions(transactions, account.account) : [];
+      const recent = transactions ? summariseTransactions(transactions, account.account) : [];
       return { account, isContract, activity, recent, sources: isContract === null ? [accountUrl] : [accountUrl, contractUrl] };
     },
   };
