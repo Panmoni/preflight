@@ -90,16 +90,16 @@ function warn(fields: Record<string, unknown>): void {
   console.error(JSON.stringify({ at: new Date().toISOString(), level: "warn", ...fields }));
 }
 
-/**
- * The mirror-node form of a Hedera transaction ID: `0.0.123@1700000000.5` becomes
- * `0.0.123-1700000000-000000005`. Null for anything that is not an SDK-form ID.
- */
 /** `0.0.1@1700000000.5` and `0.0.1-1700000000-000000005` name the same transaction. */
 export function txKey(txId: string): string {
   const m = /^(\d+\.\d+\.\d+)[@-](\d+)[.-](\d+)$/.exec(txId.trim());
   return m ? `${m[1]}-${m[2]}-${m[3]!.padStart(9, "0")}` : txId.trim();
 }
 
+/**
+ * The mirror-node form of a Hedera transaction ID: `0.0.123@1700000000.5` becomes
+ * `0.0.123-1700000000-000000005`. Null for anything that is not an SDK-form ID.
+ */
 export function toMirrorTxId(txId: string): string | null {
   const m = /^(\d+\.\d+\.\d+)@(\d+)\.(\d{1,9})$/.exec(txId);
   return m ? `${m[1]}-${m[2]}-${m[3]!.padStart(9, "0")}` : null;
