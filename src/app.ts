@@ -21,6 +21,7 @@ import { AGENT_CARD_PATH, agentIdentity, buildAgentCard, identityHeaders } from 
 import type { Signer } from "./signing.js";
 import { TIERS, TOKEN_ID, type Tier, type TokenCheck } from "./checks/token.js";
 import { isAddress, type AddressCheck } from "./checks/address.js";
+import { createGuardStatusReader, type TreasuryGuardView } from "./guard/status.js";
 
 export interface AppDeps {
   config: Config;
@@ -35,6 +36,8 @@ export interface AppDeps {
   spendCap: SpendCap;
   /** Reads settle transactions back from the chain. When set, unsure payments are reconciled at start and every minute. */
   txReader?: TxReader;
+  /** Override the treasury guard's status read (tests). Defaults to a live read when configured. */
+  guardStatus?: () => Promise<TreasuryGuardView>;
 }
 
 type CheckOutcome = Awaited<ReturnType<TokenCheck>> | Awaited<ReturnType<AddressCheck>>;
@@ -155,8 +158,11 @@ export function createApp(deps: AppDeps): Express {
 
   app.use(ipRateLimit(createRateLimiter(config.rateLimitIpPerMin)));
 
-  // The public books: every ledger row, the totals, and this hour's spend cap.
-  app.get("/v1/ledger", (_req, res) => {
+  // The public books: every ledger row, the totals, this hour's spend cap and the
+  // on-chain treasury guard (null until it is deployed).
+  const guardStatus = deps.guardStatus ?? (config.treasuryGuard ? createGuardStatusReader(config.treasuryGuard) : null);
+  app.get("/v1/ledger", async (_req, res) => {
+    const treasuryGuard = guardStatus ? await guardStatus() : null;
     const cap = spendCap.status();
     res.json({
       network: config.network,
@@ -171,6 +177,7 @@ export function createApp(deps: AppDeps): Express {
       },
       // The public HCS topic, and what has not reached it yet.
       hcs: { topicId: config.hcs?.topicId ?? null, ...outboxStatus(db), pendingReceipts: pendingReceiptCount(db) },
+      treasuryGuard,
     });
   });
 

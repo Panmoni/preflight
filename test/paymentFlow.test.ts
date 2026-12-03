@@ -259,6 +259,29 @@ describe("paid token check", () => {
     expect(res.body.totals).toMatchObject({ outsideRevenueUsd: "0.005000", builderRevenueUsd: "0.005000", netUsd: "0.005000" });
     expect(res.body.rows[0].hashscanUrl).toMatch(/^https:\/\/hashscan\.io\/testnet\/transaction\/0\.0\.8001-/);
     expect(res.body.spendCap).toMatchObject({ capUsd: "0.500000", spentUsd: "0.000000", remainingUsd: "0.500000" });
+    expect(res.body.treasuryGuard).toBeNull();
+  });
+
+  it("shows the on-chain treasury guard in the ledger once it is configured", async () => {
+    const view = {
+      status: "unavailable" as const,
+      claim: "The agent can't drain its own treasury",
+      chainId: 11155111,
+      account: "0x00000000000000000000000000000000000000aa",
+      guard: "0x00000000000000000000000000000000000000bb",
+      checkedAt: "2026-12-03T00:00:00.000Z",
+    };
+    const app = createApp({
+      config: baseConfig,
+      db,
+      facilitators: facilitator,
+      signer,
+      tokenCheck: (i) => tokenCheck(i),
+      addressCheck: noAddress,
+      spendCap: createSpendCap(db, baseConfig.spendCapUsdMicroPerHour),
+      guardStatus: async () => view,
+    });
+    expect((await request(app).get("/v1/ledger")).body.treasuryGuard).toEqual(view);
   });
 
   it("still records a settled payment when its revenue row cannot be written, and says so", async () => {
