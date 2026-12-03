@@ -8,6 +8,7 @@ import type { PaymentPayload, PaymentRequirements, SettleResponse, VerifyRespons
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from "@x402/core/http";
 import { AccountId, Hbar, TransactionId, TransferTransaction } from "@x402/hedera";
 import { basePrices, createApp } from "../src/app.js";
+import { paymentIdOf } from "../src/payments.js";
 import { createPolicy, MODE_HOLD_MS, type Policy } from "../src/policy.js";
 import type { Config } from "../src/config.js";
 import { openDb, type Db } from "../src/db.js";
@@ -93,6 +94,8 @@ class FakeFacilitator implements FacilitatorClient {
   verifyCalls = 0;
   settleCalls = 0;
   settleFails = false;
+  /** A faulty facilitator's answer: success, naming this transaction instead of the payment's own. */
+  settleTx: string | null = null;
 
   async verify(payload: PaymentPayload): Promise<VerifyResponse> {
     this.verifyCalls++;
@@ -100,12 +103,12 @@ class FakeFacilitator implements FacilitatorClient {
     return payer === "none" ? { isValid: true } : { isValid: true, payer };
   }
 
-  async settle(_payload: PaymentPayload, req: PaymentRequirements): Promise<SettleResponse> {
+  async settle(payload: PaymentPayload, req: PaymentRequirements): Promise<SettleResponse> {
     this.settleCalls++;
     if (this.settleFails) {
       return { success: false, errorReason: "insufficient_funds", transaction: "", network: req.network };
     }
-    return { success: true, transaction: `0.0.8001@170000000${this.settleCalls}.0`, network: req.network, payer: "0.0.8001" };
+    return { success: true, transaction: this.settleTx ?? paymentIdOf(payload), network: req.network, payer: "0.0.8001" };
   }
 
   async getSupported() {
@@ -167,7 +170,8 @@ async function payFor(app: Parameters<typeof request>[0], opts: PayOptions = {})
   const accepted = required.accepts[0]!;
   const amount = opts.tinybars ?? 1;
   const tx = new TransferTransaction()
-    .setTransactionId(opts.txId ?? TransactionId.generate(AccountId.fromString(payer === "none" ? "0.0.8001" : payer)))
+    // The facilitator pays the fee, so its fee payer names the transaction, as on-chain.
+    .setTransactionId(opts.txId ?? TransactionId.generate(AccountId.fromString(FEE_PAYER)))
     .setNodeAccountIds([new AccountId(3)])
     .addHbarTransfer(payer === "none" ? "0.0.8001" : payer, Hbar.fromTinybars(-amount))
     .addHbarTransfer(PAY_TO, Hbar.fromTinybars(amount))
@@ -261,8 +265,8 @@ describe("paid token check", () => {
     expect(res.body.checkId).toBe("c1");
     expect(res.headers["payment-response"]).toBeDefined();
     expect(facilitator.settleCalls).toBe(1);
-    const row = db.prepare("SELECT status, settle_tx, payer FROM consumed_payments").get() as Record<string, unknown>;
-    expect(row).toMatchObject({ status: "settled", settle_tx: "0.0.8001@1700000001.0", payer: "0.0.8001" });
+    const row = db.prepare("SELECT payment_id, status, settle_tx, payer FROM consumed_payments").get() as Record<string, unknown>;
+    expect(row).toMatchObject({ status: "settled", settle_tx: row.payment_id, payer: "0.0.8001" });
   });
 
   it("writes one outside-revenue ledger row per settled payment, even on replay", async () => {
@@ -270,6 +274,7 @@ describe("paid token check", () => {
     const header = await payFor(app);
     await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN);
     await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN);
+    const { payment_id: id } = db.prepare("SELECT payment_id FROM consumed_payments").get() as { payment_id: string };
     const rows = db.prepare("SELECT kind, direction, counterparty, amount_atomic, usd_micro, tx_id FROM ledger").all();
     expect(rows).toEqual([
       {
@@ -278,7 +283,7 @@ describe("paid token check", () => {
         counterparty: "0.0.8001",
         amount_atomic: "5000",
         usd_micro: 5000,
-        tx_id: "0.0.8001@1700000001.0",
+        tx_id: id,
       },
     ]);
   });
@@ -299,7 +304,7 @@ describe("paid token check", () => {
     expect(res.body.network).toBe("hedera:testnet");
     expect(res.body.rowCount).toBe(2);
     expect(res.body.totals).toMatchObject({ outsideRevenueUsd: "0.005000", builderRevenueUsd: "0.005000", netUsd: "0.005000" });
-    expect(res.body.rows[0].hashscanUrl).toMatch(/^https:\/\/hashscan\.io\/testnet\/transaction\/0\.0\.8001-/);
+    expect(res.body.rows[0].hashscanUrl).toMatch(/^https:\/\/hashscan\.io\/testnet\/transaction\/0\.0\.7002-/);
     expect(res.body.spendCap).toMatchObject({ capUsd: "0.500000", spentUsd: "0.000000", remainingUsd: "0.500000" });
     expect(res.body.treasuryGuard).toBeNull();
   });
@@ -461,7 +466,7 @@ describe("paid token check", () => {
     const posted = (await request(app).get("/v1/receipts/c1")).body;
     expect(posted).toMatchObject({ status: "posted", checkHash: receipt.checkHash, batch: { topicId: "0.0.9001", sequenceNumber: 2 } });
     expect(rootFromProof(posted.checkHash, posted.batch.proof)).toBe(JSON.parse(sent[1]!).root);
-    expect(JSON.parse(sent[0]!)).toMatchObject({ type: "preflight.ledger", kind: "revenue_external", txId: "0.0.8001@1700000001.0" });
+    expect(JSON.parse(sent[0]!)).toMatchObject({ type: "preflight.ledger", kind: "revenue_external", txId: (db.prepare("SELECT payment_id FROM consumed_payments").get() as { payment_id: string }).payment_id });
   });
 
   it("publishes no receipt for a result withheld by a failed settlement", async () => {
@@ -547,7 +552,7 @@ describe("paid token check", () => {
 
   it("refuses a different transaction that reuses a settled transaction ID", async () => {
     const app = make();
-    const txId = TransactionId.generate(AccountId.fromString("0.0.8001"));
+    const txId = TransactionId.generate(AccountId.fromString(FEE_PAYER));
     await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", await payFor(app, { txId })).send(TOKEN);
     const forged = await payFor(app, { txId, tinybars: 2 });
     const res = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", forged).send(TOKEN);
