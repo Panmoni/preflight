@@ -436,6 +436,18 @@ describe("paid token check", () => {
     expect(facilitator.settleCalls).toBe(1);
   });
 
+  it("answers 503 without settling when the hour's spend cap refuses the LLM call, offering Quick", async () => {
+    tokenCheck = async (input) => (input.tier === "standard" ? { kind: "llm_down", cause: "spend_cap" } : fakeOutcome("c1", input));
+    const app = make();
+    const body = { ...TOKEN, tier: "standard" };
+    const res = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", await payFor(app, { body })).send(body);
+    expect(res.status).toBe(503);
+    expect(res.body).toMatchObject({ error: "llm_unavailable", offer: { tier: "quick", price: "$0.005" } });
+    expect(res.body.message).toMatch(/spend cap/);
+    expect(facilitator.settleCalls).toBe(0);
+    expect(db.prepare("SELECT status FROM consumed_payments").get()).toEqual({ status: "released" });
+  });
+
   it("refuses a Quick-priced payment sent with a Standard request", async () => {
     const app = make();
     const quickPayment = await payFor(app);

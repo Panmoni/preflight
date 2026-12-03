@@ -91,6 +91,11 @@ describe("token check", () => {
     expect((await check(reading, [down])({ tokenId: "0.0.5001", tier: "quick" })).kind).toBe("result");
   });
 
+  it("says when the spend cap, not an outage, stopped the Standard check", async () => {
+    const capped = writer({ status: "down", detail: "spend cap reached", cause: "spend_cap" });
+    expect(await check(reading, [capped])({ tokenId: "0.0.5001", tier: "standard" })).toEqual({ kind: "llm_down", cause: "spend_cap" });
+  });
+
   it("blocks an unknown token without asking an LLM", async () => {
     const w = writer({ status: "down", detail: "x" });
     const r = result(await check(null, [w])({ tokenId: "0.0.42", tier: "standard" }));

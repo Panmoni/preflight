@@ -5,6 +5,7 @@
 // LLM answers but its output will not parse, the rules' own reasons are served,
 // marked llm: unavailable. If every LLM provider is down, the check returns
 // llm_down and the route answers 503 without settling, offering Quick instead.
+// The same holds, with cause "spend_cap", when the hourly spend cap refused the call.
 
 import { randomUUID } from "node:crypto";
 import type { HederaNetwork } from "../config.js";
@@ -49,7 +50,7 @@ export interface TokenCheckResult {
   checkedAt: string;
 }
 
-export type TokenCheckOutcome = { kind: "result"; result: TokenCheckResult } | { kind: "llm_down" };
+export type TokenCheckOutcome = { kind: "result"; result: TokenCheckResult } | { kind: "llm_down"; cause?: "spend_cap" };
 
 export type TokenCheck = (input: TokenCheckInput) => Promise<TokenCheckOutcome>;
 
@@ -101,7 +102,7 @@ export function createTokenCheck(deps: TokenCheckDeps): TokenCheck {
         deps.onUsage,
         deps.onLlmFailure,
       );
-      if (written.status === "down") return { kind: "llm_down" };
+      if (written.status === "down") return { kind: "llm_down", ...(written.cause && { cause: written.cause }) };
       if (written.status === "ok") {
         // The model writes the reasons; a gap in what the rules could read is stated regardless.
         reasons = [...written.reasons, ...rules.reasons.filter((r) => r === HOLDERS_UNREAD_REASON)];

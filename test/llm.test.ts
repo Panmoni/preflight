@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
 import { readLedger } from "../src/ledger.js";
 import { createSpendCap } from "../src/spendCap.js";
@@ -45,6 +45,7 @@ function scripted(provider: string, outcomes: WriteOutcome[]): ReasonWriter & { 
 const ok: WriteOutcome = { status: "ok", reasons: ["Wipe key present."], usage };
 const bad: WriteOutcome = { status: "parse_error", detail: "x", usage };
 const down: WriteOutcome = { status: "down", detail: "ECONNREFUSED" };
+const capped: WriteOutcome = { status: "down", detail: "spend cap reached", cause: "spend_cap" };
 
 describe("parseReasons", () => {
   it("accepts a reasons array, with or without a code fence", () => {
@@ -128,6 +129,13 @@ describe("writeStandardReasons", () => {
     expect(failures).toEqual(["deepinfra:down"]);
   });
 
+  it("reports the spend cap, never unavailable, when a cap refusal ends the run without an answer", async () => {
+    expect(await writeStandardReasons([scripted("a", [capped]), scripted("b", [down])], REQ)).toEqual({ status: "down", cause: "spend_cap" });
+    // A parse failure was billed, but settling at the Standard price after a cap refusal would sell a check that never ran.
+    expect(await writeStandardReasons([scripted("a", [bad, capped]), scripted("b", [capped])], REQ)).toEqual({ status: "down", cause: "spend_cap" });
+    expect(await writeStandardReasons([scripted("a", [capped]), scripted("b", [ok])], REQ)).toMatchObject({ status: "ok", model: "b-model" });
+  });
+
   it("reports token usage for every answered call, parsed or not", async () => {
     const seen: string[] = [];
     await writeStandardReasons([scripted("deepinfra", [bad, ok])], REQ, (_u, outcome) => seen.push(outcome));
@@ -169,6 +177,15 @@ describe("deepInfraWriter", () => {
     expect((await writer(() => new Response("<html>gateway</html>", { status: 200 })).w.write(REQ)).status).toBe("down");
     expect((await writer(() => Response.json({ choices: [] })).w.write(REQ)).status).toBe("down");
     expect((await writer(() => Response.json(null)).w.write(REQ)).status).toBe("down");
+  });
+
+  it("keeps the billed usage on a 200 that carried no message", async () => {
+    const { w } = writer(() => Response.json({ id: "req-2", choices: [], usage: { prompt_tokens: 812, completion_tokens: 0 } }));
+    expect(await w.write(REQ)).toEqual({
+      status: "down",
+      detail: "no message content in response",
+      usage: { provider: "deepinfra", model: "deepseek-ai/DeepSeek-V4.1-Flash", inputTokens: 812, outputTokens: 0, requestId: "req-2" },
+    });
   });
 });
 
@@ -227,12 +244,57 @@ describe("capWriter", () => {
     expect(readLedger(db, "hedera:testnet").rows).toHaveLength(1);
   });
 
-  it("books nothing for a down call but keeps its debit", async () => {
+  it("books nothing for a down call with no usage but keeps its debit", async () => {
     const { db, cap } = setup(1_000_000);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     const out = await capWriter(scripted("deepinfra", [{ status: "down", detail: "HTTP 503" }]), { db, cap, price }).write(REQ);
     expect(out.status).toBe("down");
     expect(readLedger(db, "hedera:testnet").rows).toHaveLength(0);
     expect(cap.status().spentUsdMicro).toBe(reserve);
+    expect(errors).toHaveBeenCalledWith(expect.stringContaining('"event":"spend_unbooked"'));
+    errors.mockRestore();
+  });
+
+  it("books a down call that still reported usage", async () => {
+    const { db, cap } = setup(1_000_000);
+    await capWriter(scripted("deepinfra", [{ status: "down", detail: "no message content in response", usage }]), { db, cap, price }).write(REQ);
+    expect(readLedger(db, "hedera:testnet").rows).toMatchObject([{ amount: "32" }]);
+  });
+
+  it("books the reserve as an estimate when the reported token counts are zero or unusable", async () => {
+    for (const counts of [
+      { inputTokens: 0, outputTokens: 0 },
+      { inputTokens: -5, outputTokens: 20 },
+      { inputTokens: Number.NaN, outputTokens: 20 },
+    ]) {
+      const { db, cap } = setup(1_000_000);
+      await capWriter(scripted("deepinfra", [{ ...bad, usage: { ...usage, ...counts } }]), { db, cap, price }).write(REQ);
+      const rows = readLedger(db, "hedera:testnet").rows;
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ amount: String(reserve), evidence: { inputTokens: 0, estimated: true } });
+    }
+  });
+
+  it("books under one fixed purpose, so the public ledger never names the checked token", async () => {
+    const { db, cap } = setup(1_000_000);
+    await capWriter(scripted("deepinfra", [ok]), { db, cap, price }).write(REQ);
+    const [row] = readLedger(db, "hedera:testnet").rows;
+    expect(row?.purpose).toBe("Standard-tier reasons (m)");
+    expect(JSON.stringify(row)).not.toContain(REQ.tokenId);
+  });
+
+  it("logs and rethrows an error that is not a cap refusal", async () => {
+    const { db, cap } = setup(1_000_000);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const thrower: ReasonWriter = { provider: "deepinfra", model: "x", maxOutputTokens: 1000, write: async () => Promise.reject(new TypeError("boom")) };
+    await expect(capWriter(thrower, { db, cap, price }).write(REQ)).rejects.toThrow("boom");
+    const logged = errors.mock.calls.map((c) => JSON.parse(String(c[0])));
+    expect(logged.find((l) => l.event === "spend_failed")).toMatchObject({ level: "error", provider: "deepinfra", purpose: "Standard-tier reasons" });
+    errors.mockRestore();
+  });
+
+  it("reserves room for the JSON schema and the provider's framing", () => {
+    expect(maxInputTokens(REQ)).toBeGreaterThanOrEqual(Buffer.byteLength(userPrompt(REQ)) + 1024);
   });
 
   it("makes no call when the cap refuses, and the check reads every provider as down", async () => {
@@ -240,8 +302,8 @@ describe("capWriter", () => {
     const first = scripted("deepinfra", [ok]);
     const second = scripted("anthropic", [ok]);
     const r = await writeStandardReasons([capWriter(first, { db, cap, price }), capWriter(second, { db, cap, price })], REQ);
-    // All down means the route answers 503 without settling and offers Quick at the Quick price.
-    expect(r).toEqual({ status: "down" });
+    // A cap refusal answers 503 without settling and offers Quick at the Quick price.
+    expect(r).toEqual({ status: "down", cause: "spend_cap" });
     expect(first.calls).toBe(0);
     expect(second.calls).toBe(0);
     expect(cap.status().spentUsdMicro).toBe(0);

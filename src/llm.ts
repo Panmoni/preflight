@@ -9,12 +9,14 @@
 // Only when every provider is down does the caller refuse to settle.
 //
 // Each call is paid for, so each writer runs behind capWriter: a call the hourly
-// spend cap refuses counts as down, and is never made.
+// spend cap refuses counts as down, and is never made. A run that a cap refusal
+// leaves without an answer is down with cause "spend_cap", never unavailable, so
+// the check is not settled at the Standard price.
 
 import Anthropic from "@anthropic-ai/sdk";
 import type { Finding } from "./checks/tokenRules.js";
 import type { Db } from "./db.js";
-import { inferenceCostRow, inferenceCostUsdMicro, spendWithCap, type TokenPrice } from "./spend.js";
+import { errorText, inferenceCostRow, inferenceCostUsdMicro, spendWithCap, type TokenPrice } from "./spend.js";
 import { SpendCapExceeded, type SpendCap } from "./spendCap.js";
 
 export interface ReasonRequest {
@@ -40,7 +42,8 @@ export interface LlmUsage {
 export type WriteOutcome =
   | { status: "ok"; reasons: string[]; usage: LlmUsage }
   | { status: "parse_error"; detail: string; usage: LlmUsage | null }
-  | { status: "down"; detail: string };
+  /** usage: a call that was answered but carried no model output, still billed. */
+  | { status: "down"; detail: string; usage?: LlmUsage; cause?: "spend_cap" };
 
 export interface ReasonWriter {
   provider: string;
@@ -53,7 +56,7 @@ export interface ReasonWriter {
 export type StandardReasons =
   | { status: "ok"; reasons: string[]; model: string }
   | { status: "unavailable" }
-  | { status: "down" };
+  | { status: "down"; cause?: "spend_cap" };
 
 const MAX_REASONS = 6;
 const MAX_REASON_CHARS = 400;
@@ -86,11 +89,18 @@ export function userPrompt(req: ReasonRequest): string {
 
 /**
  * Most input tokens one call can bill. A token is at least one UTF-8 byte, so the
- * prompt's byte length bounds it; the margin covers the provider's chat framing.
+ * byte length of the prompts and schema bounds it. The margin covers the provider's
+ * chat framing and the structured-output instructions it injects for the JSON schema.
  */
 export function maxInputTokens(req: ReasonRequest): number {
-  return Buffer.byteLength(SYSTEM_PROMPT) + Buffer.byteLength(userPrompt(req)) + 64;
+  return Buffer.byteLength(SYSTEM_PROMPT) + Buffer.byteLength(userPrompt(req)) + Buffer.byteLength(JSON.stringify(REASONS_SCHEMA)) + 1024;
 }
+
+// One fixed purpose: the ledger is public, and naming the token would let anyone
+// link a payer's revenue row to the token they checked.
+const STANDARD_PURPOSE = "Standard-tier reasons";
+
+const isCount = (n: number) => Number.isSafeInteger(n) && n >= 0;
 
 /**
  * Wraps a writer so each call first debits its worst-case cost from the hourly
@@ -104,16 +114,37 @@ export function capWriter(writer: ReasonWriter, spend: { db: Db; cap: SpendCap; 
     model: writer.model,
     maxOutputTokens: writer.maxOutputTokens,
     async write(req) {
+      const reserveUsdMicro = inferenceCostUsdMicro(spend.price, maxInputTokens(req), writer.maxOutputTokens);
       try {
         return await spendWithCap(spend.db, spend.cap, {
-          reserveUsdMicro: inferenceCostUsdMicro(spend.price, maxInputTokens(req), writer.maxOutputTokens),
-          purpose: `Standard reasons for ${req.tokenId}`,
+          reserveUsdMicro,
+          purpose: STANDARD_PURPOSE,
           call: () => writer.write(req),
-          // A down call returned no model answer and reports no usage, so it books nothing.
-          costRow: (out) => (out.status !== "down" && out.usage ? inferenceCostRow(out.usage, spend.price, `Standard reasons for ${req.tokenId}`) : null),
+          // Any outcome that carries usage was billed, down included. No usage books nothing.
+          costRow: (out) => {
+            const usage = out.usage;
+            if (!usage) return null;
+            if (isCount(usage.inputTokens) && isCount(usage.outputTokens) && usage.inputTokens + usage.outputTokens > 0) {
+              return inferenceCostRow(usage, spend.price, STANDARD_PURPOSE);
+            }
+            // Counts that are zero or unusable cannot be priced, so the reserve is booked as an estimate.
+            const counts = { inputTokens: isCount(usage.inputTokens) ? usage.inputTokens : 0, outputTokens: isCount(usage.outputTokens) ? usage.outputTokens : 0 };
+            return inferenceCostRow({ ...usage, ...counts }, spend.price, STANDARD_PURPOSE, { estimatedUsdMicro: reserveUsdMicro });
+          },
         });
       } catch (err) {
-        if (err instanceof SpendCapExceeded) return { status: "down", detail: `spend cap reached: ${err.message}` };
+        if (err instanceof SpendCapExceeded) return { status: "down", detail: `spend cap reached: ${err.message}`, cause: "spend_cap" };
+        console.error(
+          JSON.stringify({
+            at: new Date().toISOString(),
+            level: "error",
+            event: "spend_failed",
+            provider: writer.provider,
+            purpose: STANDARD_PURPOSE,
+            code: (err as { code?: unknown } | null)?.code,
+            error: errorText(err),
+          }),
+        );
         throw err;
       }
     },
@@ -179,15 +210,16 @@ export function deepInfraWriter(opts: { apiKey: string; model: string; timeoutMs
         // No model answer reached us (a cut-off body, a gateway page): that is an outage, not a parse failure.
         return { status: "down", detail: `response body: ${String(err)}` };
       }
-      const content = body?.choices?.[0]?.message?.content;
-      if (typeof content !== "string" || content.trim() === "") return { status: "down", detail: "no message content in response" };
       const usage: LlmUsage = {
         provider,
         model: opts.model,
-        inputTokens: body.usage?.prompt_tokens ?? 0,
-        outputTokens: body.usage?.completion_tokens ?? 0,
-        requestId: body.id ?? res.headers.get("x-request-id"),
+        inputTokens: body?.usage?.prompt_tokens ?? 0,
+        outputTokens: body?.usage?.completion_tokens ?? 0,
+        requestId: body?.id ?? res.headers.get("x-request-id"),
       };
+      const content = body?.choices?.[0]?.message?.content;
+      // No answer, but a response that reports usage was billed and must be booked.
+      if (typeof content !== "string" || content.trim() === "") return { status: "down", detail: "no message content in response", ...(body?.usage && { usage }) };
       const reasons = parseReasons(content);
       return reasons ? { status: "ok", reasons, usage } : { status: "parse_error", detail: "reasons did not parse", usage };
     },
@@ -241,17 +273,23 @@ export async function writeStandardReasons(
   onFailure: (writer: ReasonWriter, outcome: Exclude<WriteOutcome, { status: "ok" }>) => void = () => {},
 ): Promise<StandardReasons> {
   let parseFailures = 0;
-  for (const writer of writers) {
+  let capRefused = false;
+  run: for (const writer of writers) {
     for (let attempt = 0; attempt < MAX_PARSE_FAILURES; attempt++) {
       // A writer that throws is treated as down, so the next provider still gets its turn.
       const out: WriteOutcome = await writer.write(req).catch((err: unknown) => ({ status: "down" as const, detail: `writer threw: ${String(err)}` }));
-      if (out.status !== "down" && out.usage) onUsage(out.usage, out.status);
+      if (out.usage) onUsage(out.usage, out.status);
       // A 401 or a bad model name also reads as down (no settle), so every failure is reported for the operator.
       if (out.status !== "ok") onFailure(writer, out);
       if (out.status === "ok") return { status: "ok", reasons: out.reasons, model: writer.model };
-      if (out.status === "down") break;
-      if (++parseFailures >= MAX_PARSE_FAILURES) return { status: "unavailable" };
+      if (out.status === "down") {
+        if (out.cause === "spend_cap") capRefused = true;
+        break;
+      }
+      if (++parseFailures >= MAX_PARSE_FAILURES) break run;
     }
   }
+  // Unavailable settles at the Standard price; a cap refusal means the check never ran in full, so it must not.
+  if (capRefused) return { status: "down", cause: "spend_cap" };
   return parseFailures > 0 ? { status: "unavailable" } : { status: "down" };
 }

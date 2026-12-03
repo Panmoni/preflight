@@ -224,7 +224,10 @@ export function createApp(deps: AppDeps): Express {
         // A 4xx/5xx makes the x402 middleware cancel instead of settle, so this payment is never taken.
         res.status(503).json({
           error: "llm_unavailable",
-          message: "Every LLM provider is down, so the Standard check could not run. This payment was not settled.",
+          message:
+            outcome.cause === "spend_cap"
+              ? "This hour's outbound spend cap is reached, so the Standard check could not run. This payment was not settled; Quick is offered instead."
+              : "Every LLM provider is down, so the Standard check could not run. This payment was not settled.",
           offer: { tier: "quick", price: priceOf("quick"), retry: `POST ${TOKEN_ROUTE} with tier "quick"` },
         });
         return;
