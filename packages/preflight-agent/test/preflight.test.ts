@@ -255,3 +255,60 @@ describe("money safety", () => {
     expect(preflightPlugin({ baseUrl: BASE }).version).toBe(pkg.version);
   });
 });
+
+describe("money safety, second round", () => {
+  it("refuses a payer named by EVM address before any request", () => {
+    expect(() => createPreflight({ accountId: "0x0000000000000000000000000000000000001389", privateKey: key, baseUrl: BASE })).toThrow(/plain account ID/);
+  });
+
+  it("refuses a fee payer with an over-long part, which the SDK would read as an alias", async () => {
+    const { fetchFn, requests } = fakePreflight([terms({ extra: { feePayer: `0.0.${"1".repeat(40)}` } })]);
+    const out = await tools({ fetch: fetchFn }).check_token!.execute(kitClient, {}, { tokenId: "0.0.456858" });
+    expect(out.raw.status).toBe("ERROR");
+    expect(requests).toHaveLength(1);
+  });
+
+  it("refuses to send a signed transfer that differs from the terms", async () => {
+    const operator = operatorSigner(kitClient);
+    const skewed = { accountId: PAYER, createPartiallySignedTransferTransaction: (r: PaymentRequirements) => operator.createPartiallySignedTransferTransaction({ ...r, amount: "4000" }) };
+    const { fetchFn, requests } = fakePreflight([terms()]);
+    const out = await tools({ fetch: fetchFn, signer: skewed }).check_token!.execute(kitClient, {}, { tokenId: "0.0.456858" });
+    expect(out.humanMessage).toContain("not the plain USDC transfer");
+    expect(requests).toHaveLength(1);
+  });
+
+  it("does not pay with the operator in return-bytes mode", async () => {
+    const { fetchFn, requests } = fakePreflight([terms()]);
+    const out = await tools({ fetch: fetchFn }).check_token!.execute(kitClient, { mode: "returnBytes" as never }, { tokenId: "0.0.456858" });
+    expect(out.humanMessage).toMatch(/returnBytes mode/);
+    expect(requests).toHaveLength(0);
+  });
+
+  it("names a price above the cap and says nothing was paid", async () => {
+    const { fetchFn, requests } = fakePreflight([terms({ amount: "60000" })]);
+    const out = await tools({ fetch: fetchFn }).check_token!.execute(kitClient, {}, { tokenId: "0.0.456858" });
+    expect(out.raw).toMatchObject({ error: "price_above_cap", paymentTx: null });
+    expect(out.humanMessage).toContain("No payment was sent.");
+    expect(requests).toHaveLength(1);
+  });
+
+  it("says when Preflight's receipt shows the payment did not settle", async () => {
+    const refused = () =>
+      new Response(JSON.stringify({ error: "insufficient_funds" }), {
+        status: 402,
+        headers: { "PAYMENT-RESPONSE": encodePaymentResponseHeader({ success: false, errorReason: "insufficient_funds", transaction: "", network: "hedera:testnet" }) },
+      });
+    const { fetchFn } = fakePreflight([terms()], refused);
+    const out = await tools({ fetch: fetchFn }).check_token!.execute(kitClient, {}, { tokenId: "0.0.456858" });
+    expect(out.raw).toMatchObject({ error: "insufficient_funds", payment: { settled: false } });
+    expect(out.humanMessage).toContain("did not settle");
+  });
+
+  it("gives the time until which a sent payment can still settle", async () => {
+    const { fetchFn } = fakePreflight([terms()], () => new Response("<html>bad gateway</html>", { status: 502 }));
+    const out = await tools({ fetch: fetchFn }).check_token!.execute(kitClient, {}, { tokenId: "0.0.456858" });
+    const payment = out.raw.payment as { expiresAt: string };
+    expect(Date.parse(payment.expiresAt)).toBeGreaterThan(Date.now() + 60_000);
+    expect(out.raw).toMatchObject({ error: "http_502", body: "<html>bad gateway</html>" });
+  });
+});

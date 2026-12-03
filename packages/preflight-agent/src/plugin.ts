@@ -43,13 +43,13 @@ type Envelope = { raw: Record<string, unknown>; humanMessage: string };
 
 function failure(err: unknown): Envelope {
   if (err instanceof PreflightError) {
-    // The message names the payment when one was sent, so the agent can check it before paying again.
+    // The message says whether a payment was sent and, if so, when it stops being able to settle.
     return {
-      raw: { status: "ERROR", error: err.code, httpStatus: err.status, paymentTx: err.paymentTx ?? null, body: err.body },
-      humanMessage: `Preflight check failed: ${err.message}`,
+      raw: { status: "ERROR", error: err.code, httpStatus: err.status, paymentTx: err.paymentTx ?? null, payment: err.payment ?? null, body: err.body },
+      humanMessage: `Preflight check failed (${err.code}): ${err.message}`,
     };
   }
-  // Thrown before any request went out (bad options, no operator, refused terms): nothing was paid.
+  // Thrown while setting up, before any request went out (no URL, no operator, a bad cap or payer ID).
   const message = err instanceof Error ? err.message : String(err);
   return { raw: { status: "ERROR", error: message, paymentTx: null }, humanMessage: `Preflight check failed before any payment: ${message}` };
 }
@@ -70,14 +70,19 @@ function outputParser(rawOutput: string): Envelope {
 }
 
 export function preflightPlugin(options: PreflightPluginOptions = {}): Plugin {
-  const clientFor = (client: Client): PreflightClient =>
-    createPreflightClient({
+  const clientFor = (client: Client, ctx: Context): PreflightClient => {
+    // In a return-bytes mode the agent must not sign, so the operator never pays; only an explicit signer can.
+    if (!options.signer && ctx.mode !== undefined && /returnbytes/i.test(ctx.mode)) {
+      throw new Error(`The kit runs in ${ctx.mode} mode, where the agent signs nothing; pass preflightPlugin({ signer }) to pay for checks`);
+    }
+    return createPreflightClient({
       baseUrl: options.baseUrl,
       network: networkOf(client),
       signer: options.signer ?? operatorSigner(client),
       maxPaymentUsd: options.maxPaymentUsd,
       fetch: options.fetch,
     });
+  };
 
   return {
     name: "preflight-agent",
@@ -93,11 +98,11 @@ export function preflightPlugin(options: PreflightPluginOptions = {}): Plugin {
           description:
             "Before you buy, accept or pay in a Hedera token, check it for risk: admin, freeze, wipe, supply and pause keys, custom fees, holder concentration, token age. Base price $0.005 (quick) or $0.02 (standard) in USDC, paid from your account; busy periods cost more. Returns allow, warn or block with reasons and evidence links.",
           parameters: tokenParams,
-          toolType: "other",
+          toolType: "transaction",
           outputParser,
-          execute: async (client: Client, _ctx: Context, params: z.infer<typeof tokenParams>) => {
+          execute: async (client: Client, ctx: Context, params: z.infer<typeof tokenParams>) => {
             try {
-              return success(params.tokenId, await clientFor(client).checkToken(params));
+              return success(params.tokenId, await clientFor(client, ctx).checkToken(params));
             } catch (err) {
               return failure(err);
             }
@@ -109,11 +114,11 @@ export function preflightPlugin(options: PreflightPluginOptions = {}): Plugin {
           description:
             "Before you pay or approve a Hedera account or EVM address, check it for risk: scam and sanction labels, account age, key structure, recent activity, deleted or contract accounts. Base price $0.005 (quick) or $0.02 (standard) in USDC, paid from your account; busy periods cost more. Returns allow, warn or block with reasons and evidence links.",
           parameters: addressParams,
-          toolType: "other",
+          toolType: "transaction",
           outputParser,
-          execute: async (client: Client, _ctx: Context, params: z.infer<typeof addressParams>) => {
+          execute: async (client: Client, ctx: Context, params: z.infer<typeof addressParams>) => {
             try {
-              return success(params.address, await clientFor(client).checkAddress(params));
+              return success(params.address, await clientFor(client, ctx).checkAddress(params));
             } catch (err) {
               return failure(err);
             }

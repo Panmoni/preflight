@@ -18,6 +18,7 @@ import {
   HEDERA_MAINNET_USDC,
   HEDERA_TESTNET_USDC,
   inspectHederaTransaction,
+  Transaction,
 } from "@x402/hedera";
 import { ExactHederaScheme } from "@x402/hedera/exact/client";
 
@@ -90,10 +91,20 @@ export interface CheckResult {
   [field: string]: unknown;
 }
 
+/** What is known about a payment that left before the check failed. */
+export interface SentPayment {
+  transaction: string;
+  /** Preflight's receipt, as for Payment.settled. */
+  settled: boolean | null;
+  /** After this the transaction can no longer settle. */
+  expiresAt: string;
+}
+
 /**
- * The check did not return a verdict. `paymentTx` is set when a signed payment had already
- * been sent: Preflight's x402 middleware settles only a successful answer, so an error answer
- * should leave it unsettled, but a timeout or a lost answer may not. Look it up before paying again.
+ * The check did not return a verdict. `payment` is set when a signed payment had already
+ * been sent. Preflight's x402 middleware settles only a successful answer, so an error answer
+ * should leave it unsettled, but a timeout or a lost answer may not: it can settle until
+ * `payment.expiresAt`. Check it on HashScan after that, before paying again.
  */
 export class PreflightError extends Error {
   constructor(
@@ -101,10 +112,16 @@ export class PreflightError extends Error {
     readonly code: string,
     message: string,
     readonly body: unknown,
-    readonly paymentTx?: string,
+    readonly payment?: SentPayment,
+    options?: { cause?: unknown },
   ) {
-    super(message);
+    super(message, options);
     this.name = "PreflightError";
+  }
+
+  /** The transaction ID of the payment sent, if one was. */
+  get paymentTx(): string | undefined {
+    return this.payment?.transaction;
   }
 }
 
@@ -120,38 +137,60 @@ export function resolveBaseUrl(baseUrl: string | undefined): string {
   if (!url) throw new Error("Preflight needs its URL: pass baseUrl or set PREFLIGHT_URL");
   const parsed = new URL(url);
   if (parsed.protocol !== "https:" && parsed.hostname !== "localhost" && parsed.hostname !== "127.0.0.1") {
-    throw new Error(`Preflight URL must be https (http only for localhost): ${url}`);
+    throw new Error(`Preflight URL must be https (http only for localhost): ${parsed.origin}`);
   }
   return parsed.origin;
 }
 
-const ACCOUNT_ID = /^\d+\.\d+\.\d+$/;
+/** Plain shard.realm.num. Longer parts would be read by the SDK as an EVM address or key alias. */
+const ACCOUNT_ID = /^\d{1,10}\.\d{1,19}\.\d{1,19}$/;
 const canonical = (id: string) => AccountId.fromString(id).toString();
 
 /**
  * Wraps a signer so it refuses terms that make the payer pay the network fee. A transfer
  * whose transaction ID names the payer needs no other signature, so anyone holding it could
  * submit it and charge the fee to the payer. The SDK reads "5005", "0.0.05005" and
- * "0.0.5005-abcde" all as 0.0.5005, so only plain shard.realm.num is accepted and both sides
- * are compared in canonical form. Only the plain transfer path is passed through.
+ * "0.0.5005-abcde" all as 0.0.5005, and an EVM address or alias as the account behind it, so
+ * both sides must be plain shard.realm.num and are compared in canonical form. The signed
+ * bytes are then read back, so a custom signer cannot slip anything else past the check.
+ * Only the plain transfer path is passed through.
  */
 export function guardFeePayer(signer: ClientHederaSigner): ClientHederaSigner {
+  if (!ACCOUNT_ID.test(signer.accountId)) throw new Error("The paying account must be a plain account ID like 0.0.1234, not an EVM address or alias");
   const payer = canonical(signer.accountId);
   return {
     accountId: signer.accountId,
     createPartiallySignedTransferTransaction: async (requirements) => {
       const feePayer = requirements.extra?.feePayer;
       if (typeof feePayer !== "string" || !ACCOUNT_ID.test(feePayer)) throw new Error("Preflight's terms name no valid fee payer");
-      if (canonical(feePayer) === payer) throw new Error(`Preflight's terms make the payer ${payer} pay the network fee`);
-      return signer.createPartiallySignedTransferTransaction(requirements);
+      const fee = canonical(feePayer);
+      if (fee === payer) throw new Error(`Preflight's terms make the payer ${payer} pay the network fee`);
+      const signed = await signer.createPartiallySignedTransferTransaction(requirements);
+      const tx = inspectHederaTransaction(extractTransactionFromPayload({ transaction: signed } as ExactHederaPayloadV2));
+      const assets = Object.keys(tx.tokenTransfers);
+      const debit = tx.tokenTransfers[requirements.asset]?.find((e) => canonical(e.accountId) === payer);
+      const plain =
+        canonical(tx.transactionIdAccountId) === fee &&
+        !tx.hasNonTransferOperations &&
+        tx.hbarTransfers.length === 0 &&
+        assets.length === 1 &&
+        assets[0] === requirements.asset &&
+        debit !== undefined &&
+        BigInt(debit.amount) === -BigInt(requirements.amount);
+      if (!plain) throw new Error("The signed payment is not the plain USDC transfer in Preflight's terms, so it was not sent");
+      return signed;
     },
   };
 }
 
-/** The Hedera transaction ID inside a PAYMENT-SIGNATURE header. */
-function signedTxId(header: string): string {
-  const payload = decodePaymentSignatureHeader(header);
-  return inspectHederaTransaction(extractTransactionFromPayload(payload.payload as unknown as ExactHederaPayloadV2)).transactionId;
+/** The transaction inside a PAYMENT-SIGNATURE header, and when it stops being valid. */
+function signedTx(header: string): { id: string; expiresAt: string } {
+  const payload = decodePaymentSignatureHeader(header) as unknown as { payload: ExactHederaPayloadV2 };
+  const bytes = extractTransactionFromPayload(payload.payload);
+  const id = inspectHederaTransaction(bytes).transactionId;
+  const tx = Transaction.fromBytes(Buffer.from(payload.payload.transaction, "base64"));
+  const start = tx.transactionId?.validStart?.seconds?.toNumber() ?? Math.floor(Date.now() / 1000);
+  return { id, expiresAt: new Date((start + tx.transactionValidDuration) * 1000).toISOString() };
 }
 
 /** `0.0.1@1700000000.5` and `0.0.1-1700000000-000000005` name the same transaction. */
@@ -164,8 +203,8 @@ function settledBy(header: string | null, tx: string): boolean | null {
   if (!header) return null;
   try {
     const receipt = decodePaymentResponseHeader(header);
-    if (!receipt.success) return false;
-    return txKey(receipt.transaction) === txKey(tx) ? true : null;
+    if (receipt.success === false) return false;
+    return receipt.success === true && typeof receipt.transaction === "string" && txKey(receipt.transaction) === txKey(tx) ? true : null;
   } catch {
     return null;
   }
@@ -173,15 +212,23 @@ function settledBy(header: string | null, tx: string): boolean | null {
 
 const isResult = (v: unknown): v is CheckResult => {
   const r = v as Partial<CheckResult> | null;
-  return typeof r === "object" && r !== null && typeof r.verdict === "string" && typeof r.score === "number" && Array.isArray(r.reasons);
+  return (
+    typeof r === "object" &&
+    r !== null &&
+    typeof r.verdict === "string" &&
+    typeof r.score === "number" &&
+    Array.isArray(r.reasons) &&
+    typeof r.signature?.value === "string" &&
+    typeof r.signature?.publicKey === "string"
+  );
 };
 
 export function createPreflightClient(options: PreflightClientOptions): PreflightClient {
   const baseUrl = resolveBaseUrl(options.baseUrl);
   const { network } = options;
   const maxUsd = options.maxPaymentUsd ?? DEFAULT_MAX_PAYMENT_USD;
-  // USDC has 6 decimals: one atomic unit is one micro-USD.
-  const maxAtomic = Math.round(maxUsd * 1_000_000);
+  // USDC has 6 decimals: one atomic unit is one micro-USD. Rounded down, so the cap is never exceeded.
+  const maxAtomic = Math.floor(maxUsd * 1_000_000 + 1e-6);
   if (!Number.isFinite(maxUsd) || !Number.isSafeInteger(maxAtomic) || maxAtomic < 1) {
     throw new Error("maxPaymentUsd must be a finite amount of at least $0.000001");
   }
@@ -192,18 +239,29 @@ export function createPreflightClient(options: PreflightClientOptions): Prefligh
   const baseFetch = options.fetch ?? fetch;
 
   async function post(path: string, body: Record<string, unknown>): Promise<CheckResult> {
-    // The ID of the signed transfer, once it has been sent.
-    let paymentTx: string | undefined;
+    // The signed transfer, once it has been sent.
+    let sent: { id: string; expiresAt: string } | undefined;
     const recordingFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const req = new Request(input, init);
       const header = req.headers.get("payment-signature");
-      if (header) paymentTx = signedTxId(header);
+      if (header) sent = signedTx(header);
       return baseFetch(req);
     }) as typeof fetch;
 
-    const paidAt = (detail: string) => (paymentTx ? `${detail} Payment ${paymentTx} was sent; look it up on HashScan before paying again.` : detail);
+    const sentPayment = (receipt: string | null): SentPayment | undefined =>
+      sent ? { transaction: sent.id, settled: settledBy(receipt, sent.id), expiresAt: sent.expiresAt } : undefined;
+    const fail = (status: number, code: string, detail: string, json: unknown, payment: SentPayment | undefined, cause?: unknown): PreflightError => {
+      const text = detail.replace(/[.\s]*$/, ".");
+      const tail = !payment
+        ? " No payment was sent."
+        : payment.settled === false
+          ? ` Preflight's receipt says payment ${payment.transaction} did not settle.`
+          : ` Payment ${payment.transaction} was sent and can still settle until ${payment.expiresAt}; check it on HashScan after that, before paying again.`;
+      return new PreflightError(status, code, text + tail, json, payment, { cause });
+    };
+
     let res: Response;
-    let json: unknown;
+    let text: string;
     try {
       res = await wrapFetchWithPayment(recordingFetch, x402)(`${baseUrl}${path}`, {
         method: "POST",
@@ -213,19 +271,35 @@ export function createPreflightClient(options: PreflightClientOptions): Prefligh
         redirect: "error",
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
-      json = await res.json().catch(() => null);
+      text = await res.text();
     } catch (err) {
-      throw new PreflightError(0, "request_failed", paidAt(err instanceof Error ? err.message : String(err)), null, paymentTx);
+      const e = err instanceof Error ? err : new Error(String(err));
+      const detail = e.cause instanceof Error ? `${e.message}: ${e.cause.message}` : e.message;
+      const code =
+        e.name === "TimeoutError" || e.name === "AbortError"
+          ? "timeout"
+          : !sent && /spendControls/.test(e.message)
+            ? "price_above_cap"
+            : "request_failed";
+      const why = code === "price_above_cap" ? `Preflight's price is above maxPaymentUsd ($${maxUsd})` : detail;
+      throw fail(0, code, why, null, sentPayment(null), err);
     }
-    const fields = json as { error?: unknown; message?: unknown } | null;
+    let json: unknown = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      // Not JSON: keep the text for the error below.
+    }
+    const payment = sentPayment(res.headers.get("payment-response"));
     if (!res.ok) {
-      const code = typeof fields?.error === "string" ? fields.error : `http_${res.status}`;
-      const message = typeof fields?.message === "string" ? fields.message : `Preflight answered HTTP ${res.status}`;
-      throw new PreflightError(res.status, code, paidAt(message), json, paymentTx);
+      const fields = json as { error?: unknown; message?: unknown } | null;
+      const code = typeof fields?.error === "string" && /^[a-z0-9_]{1,64}$/.test(fields.error) ? fields.error : `http_${res.status}`;
+      const message =
+        typeof fields?.message === "string" ? fields.message : typeof fields?.error === "string" ? fields.error : `Preflight answered HTTP ${res.status}`;
+      throw fail(res.status, code, message, json ?? text.slice(0, 2000), payment);
     }
-    if (!isResult(json)) throw new PreflightError(res.status, "malformed_result", paidAt("Preflight's answer is not a check result."), json, paymentTx);
-    const payment = paymentTx ? { transaction: paymentTx, settled: settledBy(res.headers.get("payment-response"), paymentTx) } : undefined;
-    return { ...json, payment };
+    if (!isResult(json)) throw fail(res.status, "malformed_result", "Preflight's answer is not a signed check result", json ?? text.slice(0, 2000), payment);
+    return { ...json, payment: payment && { transaction: payment.transaction, settled: payment.settled } };
   }
 
   return {
@@ -236,6 +310,7 @@ export function createPreflightClient(options: PreflightClientOptions): Prefligh
 
 /** One line a person or a model can read. */
 export function summarize(subject: string, r: CheckResult): string {
-  const paid = r.payment ? ` Paid in ${r.payment.transaction}${r.payment.settled === true ? "" : " (settlement not confirmed)"}.` : "";
+  const note = { true: "", false: " (Preflight's receipt says it did not settle)", null: " (settlement not confirmed)" }[String(r.payment?.settled) as "true" | "false" | "null"];
+  const paid = r.payment ? ` Paid in ${r.payment.transaction}${note}.` : "";
   return `Preflight ${r.check} check on ${subject}: ${r.verdict} (risk ${r.score}/100, ${r.confidence} confidence). ${r.reasons.join(" ")}${paid}`.trim();
 }
