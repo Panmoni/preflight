@@ -157,8 +157,8 @@ export function createPolicy(deps: PolicyDeps): Policy {
     `INSERT INTO policy_events (at, mode, previous_mode, mode_since, demand_pricing, prices_json, reason, detail_json)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   );
-  // The topic is empty until HCS_TOPIC_ID is set; the outbox worker posts the row once it is.
-  const insertOutbox = db.prepare("INSERT INTO hcs_outbox (topic_id, message_json) VALUES (?, ?)");
+  // The outbox worker posts the message to HCS_TOPIC_ID; until that is set, it waits.
+  const insertOutbox = db.prepare("INSERT INTO hcs_outbox (kind, message_json) VALUES ('policy_event', ?)");
 
   function state(): PolicyState {
     return {
@@ -263,7 +263,7 @@ export function createPolicy(deps: PolicyDeps): Policy {
       db.exec("BEGIN IMMEDIATE");
       try {
         insertEvent.run(at, mode, publishedMode, modeSince ?? at, demand ? 1 : 0, JSON.stringify(prices), reason, JSON.stringify(message));
-        insertOutbox.run(config.hcsTopicId ?? "", JSON.stringify(message));
+        insertOutbox.run(JSON.stringify(message));
         db.exec("COMMIT");
       } catch (err) {
         if (db.isTransaction) db.exec("ROLLBACK");

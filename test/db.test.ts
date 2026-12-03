@@ -57,22 +57,24 @@ describe("openDb", () => {
     expect(db.prepare("SELECT COUNT(*) AS n FROM hcs_outbox").get()).toEqual({ n: 1 });
   });
 
-  it("upgrades a version-2 database in place and queues its ledger rows for HCS", () => {
+  it("upgrades a version-3 database in place, keeping its policy messages and queueing its ledger rows", () => {
     const path = join(mkdtempSync(join(tmpdir(), "preflight-db-")), "p.sqlite");
     const v2 = new DatabaseSync(path);
     v2.exec(`CREATE TABLE ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, kind TEXT NOT NULL,
       direction TEXT NOT NULL, counterparty TEXT NOT NULL, amount_atomic TEXT NOT NULL, asset TEXT NOT NULL,
       usd_micro INTEGER NOT NULL, purpose TEXT NOT NULL, tx_id TEXT, evidence_json TEXT NOT NULL DEFAULT '{}', dedupe_key TEXT UNIQUE);
-      CREATE TABLE hcs_outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, topic_id TEXT NOT NULL, message_json TEXT NOT NULL);
+      CREATE TABLE hcs_outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, topic_id TEXT NOT NULL, message_json TEXT NOT NULL, sent_at TEXT);
+      INSERT INTO hcs_outbox (topic_id, message_json) VALUES ('', '{"type":"preflight.policy","mode":"lean"}');
       INSERT INTO ledger (created_at, kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose, dedupe_key)
         VALUES ('2026-12-03T18:00:00.000Z', 'cost', 'out', 'hetzner', '200000', 'USD', 200000, 'hosting', 'hosting:2026-12-03');
-      PRAGMA user_version = 2;`);
+      PRAGMA user_version = 3;`);
     v2.close();
     const db = openDb(path);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 3 });
-    const rows = db.prepare("SELECT kind, message_json, hcs_posted FROM hcs_outbox").all() as Record<string, unknown>[];
-    expect(rows).toHaveLength(1);
-    expect(JSON.parse(rows[0]!.message_json as string)).toMatchObject({ type: "preflight.ledger", key: "hosting:2026-12-03", id: 1 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+    const rows = db.prepare("SELECT kind, message_json, hcs_posted FROM hcs_outbox ORDER BY id").all() as Record<string, unknown>[];
+    expect(rows.map((r) => r.kind)).toEqual(["policy_event", "ledger_row"]);
+    expect(JSON.parse(rows[0]!.message_json as string)).toEqual({ type: "preflight.policy", mode: "lean" });
+    expect(JSON.parse(rows[1]!.message_json as string)).toMatchObject({ type: "preflight.ledger", key: "hosting:2026-12-03", id: 1 });
     db.close();
     expect(() => openDb(path).close()).not.toThrow();
   });

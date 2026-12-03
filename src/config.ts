@@ -50,10 +50,8 @@ export interface Config {
   ensName: string | null;
   /** Where counterparty ENS names are looked up. Null: the lookup is off. */
   ensLookup: { rpcUrl: string; network: EnsNetwork } | null;
-  /** HCS topic for the public books and policy changes. Null until it exists: messages wait in the outbox. */
-  hcsTopicId: string | null;
   policy: PolicyConfig;
-  /** Null until a topic exists: ledger rows and receipt roots queue in the outbox. */
+  /** Null until a topic exists: ledger rows, receipt roots and policy changes queue in the outbox. */
   hcs: HcsConfig | null;
 }
 
@@ -325,8 +323,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (badBuilder !== undefined) throw new Error(`BUILDER_ACCOUNT_IDS must list Hedera account IDs, got "${badBuilder}"`);
   const maxPurchaseUsdMicro = usdToMicro("MAX_PURCHASE_USD", env.MAX_PURCHASE_USD || "0.01");
   if (maxPurchaseUsdMicro <= 0) throw new Error("MAX_PURCHASE_USD must be above zero");
-  const hcsTopicId = env.HCS_TOPIC_ID?.trim() || null;
-  if (hcsTopicId !== null && !ACCOUNT_ID.test(hcsTopicId)) throw new Error(`HCS_TOPIC_ID must be a topic ID like 0.0.1234567, got "${hcsTopicId}"`);
 
   const port = int(env, "PORT", 8402);
   return {
@@ -360,7 +356,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     labelSetVersion: env.LABEL_SET_VERSION || "none",
     ensName: ensName(optional(env, "ENS_NAME")),
     ensLookup: ensLookup(env),
-    hcsTopicId,
     policy: policy(env, payTo),
     hcs: hcs(env, payTo),
   };

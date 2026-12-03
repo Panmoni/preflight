@@ -96,7 +96,7 @@ if (!config.hcs) log("warn", { event: "hcs_disabled", reason: "HCS_TOPIC_ID is n
 const hcsWorker = createHcsWorker(db, config.hcs ? createHieroPublisher(config.network, config.hcs) : null, {
   notify: ntfyNotifier(alertConfig.ntfy),
   // Each post spends HBAR, so it debits the hourly spend cap first.
-  spendCap: createSpendCap(db, config.spendCapUsdMicroPerHour),
+  spendCap,
 });
 hcsWorker.start();
 

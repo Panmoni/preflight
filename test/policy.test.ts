@@ -4,7 +4,7 @@ import { openDb, type Db } from "../src/db.js";
 import { recordLedgerRow } from "../src/ledger.js";
 import { createPolicy, MODE_HOLD_MS, modeAllows, netBurnUsdMicro, priceUsdMicro, SURGE_MIN_MS, BALANCE_STALE_MS } from "../src/policy.js";
 
-const config = loadConfig({ PREFLIGHT_ACCOUNT_ID: "0.0.7001", HCS_TOPIC_ID: "0.0.4242" });
+const config = loadConfig({ PREFLIGHT_ACCOUNT_ID: "0.0.7001" });
 const QUICK = "quick";
 const STANDARD = "standard";
 const basePrices = { quick: 1_000, standard: 20_000 };
@@ -35,8 +35,8 @@ const events = (db: Db) =>
     reason: string;
   }[];
 const outbox = (db: Db) =>
-  (db.prepare("SELECT topic_id, message_json FROM hcs_outbox ORDER BY id").all() as { topic_id: string; message_json: string }[]).map(
-    (r) => ({ topic: r.topic_id, ...(JSON.parse(r.message_json) as Record<string, unknown>) }),
+  (db.prepare("SELECT kind, message_json FROM hcs_outbox WHERE kind = 'policy_event' ORDER BY id").all() as { kind: string; message_json: string }[]).map(
+    (r) => ({ kind: r.kind, ...(JSON.parse(r.message_json) as Record<string, unknown>) }),
   );
 
 describe("pricing and tiers", () => {
@@ -90,7 +90,7 @@ describe("createPolicy", () => {
     expect(events(db)).toHaveLength(1);
     const [msg] = outbox(db);
     expect(msg).toMatchObject({
-      topic: "0.0.4242",
+      kind: "policy_event",
       type: "preflight.policy",
       instance: "main",
       mode: "healthy",

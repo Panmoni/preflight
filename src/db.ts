@@ -76,7 +76,7 @@ CREATE INDEX IF NOT EXISTS payment_events_payment ON payment_events (payment_id)
 -- counts failed posts of a row; the topic and sequence number are set when it posts.
 CREATE TABLE IF NOT EXISTS hcs_outbox (
   id               INTEGER PRIMARY KEY AUTOINCREMENT,
-  kind             TEXT    NOT NULL CHECK (kind IN ('ledger_row', 'receipt_root', 'gap_notice')),
+  kind             TEXT    NOT NULL CHECK (kind IN ('ledger_row', 'receipt_root', 'policy_event', 'gap_notice')),
   message_json     TEXT    NOT NULL,
   created_at       TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   hcs_posted       INTEGER NOT NULL DEFAULT 0 CHECK (hcs_posted IN (0, 1)),
@@ -159,7 +159,7 @@ CREATE TABLE IF NOT EXISTS verdict_cache (
 export type Db = DatabaseSync;
 
 /** Bump on any schema change. There are no migrations yet, so a mismatch refuses to boot. */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 export function openDb(path: string): Db {
   if (path === "") throw new Error("Database path is empty; give a file path or :memory:");
@@ -169,12 +169,14 @@ export function openDb(path: string): Db {
     db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
     const version = (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
     const hasTables = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").get() !== undefined;
-    if (hasTables && version === 2) {
-      // Version 3 only adds tables. Its unused version-2 outbox is replaced, and every
-      // existing ledger row is queued for the topic in id order, in one transaction.
-      db.exec(`BEGIN IMMEDIATE; DROP TABLE hcs_outbox; ${SCHEMA}
+    if (hasTables && (version === 2 || version === 3)) {
+      // Version 4 only adds tables and rebuilds the outbox, which nothing posted before it.
+      // Its waiting policy messages move across, then every ledger row is queued for the
+      // topic in id order, all in one transaction.
+      db.exec(`BEGIN IMMEDIATE; ALTER TABLE hcs_outbox RENAME TO hcs_outbox_old; ${SCHEMA}
+        INSERT INTO hcs_outbox (kind, message_json) SELECT 'policy_event', message_json FROM hcs_outbox_old ORDER BY id;
         INSERT INTO hcs_outbox (kind, message_json) SELECT 'ledger_row', ${ledgerMessage("l")} FROM ledger l ORDER BY l.id;
-        PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
+        DROP TABLE hcs_outbox_old; PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
       return db;
     }
     if (hasTables && version !== SCHEMA_VERSION) {

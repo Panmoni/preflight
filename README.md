@@ -259,8 +259,9 @@ sequence number on the topic you name, from a mirror node. It trusts nothing the
 says about the topic. Given the saved check response, it also proves
 the receipt covers that exact verdict.
 
-Schema version 3 added the HCS outbox and receipt batches. A version-2 database upgrades in
-place at boot and queues its existing ledger rows for the topic. An older one refuses to open:
+Schema version 4 rebuilt the HCS outbox and added receipt batches. A version-2 or 3 database
+upgrades in place at boot, keeps its waiting policy messages and queues its ledger rows for the
+topic. An older one refuses to open:
 delete `./data/preflight.sqlite` and restart.
 
 ## The adaptive policy
