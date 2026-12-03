@@ -16,6 +16,8 @@ export interface DataProduct {
   network: HederaNetwork;
   /** The check whose verdict uses this data. */
   feeds: CheckName;
+  /** The seller's payee account. Terms naming any other account are refused before the spend cap is debited. */
+  payTo: string;
   /** URL for one subject: a token ID for the token check, an account ID for the address check. */
   url(subject: string): string;
 }
@@ -30,6 +32,8 @@ function subjectUrl(base: string, param: string): (subject: string) => string {
 }
 
 const HBAR402 = "https://hbar402.vercel.app/api/v1";
+/** hbar402's payee in its live 402 terms, Dec 2-3, 2026. */
+const HBAR402_PAY_TO = "0.0.9841120";
 
 /** hbar402, testnet: supply, treasury, freeze/KYC posture and top holders of an HTS token. */
 export const HBAR402_TOKEN_SNAPSHOT: DataProduct = {
@@ -37,6 +41,7 @@ export const HBAR402_TOKEN_SNAPSHOT: DataProduct = {
   seller: "hbar402",
   network: "hedera:testnet",
   feeds: "token",
+  payTo: HBAR402_PAY_TO,
   url: subjectUrl(`${HBAR402}/token-snapshot`, "tokenId"),
 };
 
@@ -46,6 +51,7 @@ export const HBAR402_WHALE_WATCH: DataProduct = {
   seller: "hbar402",
   network: "hedera:testnet",
   feeds: "address",
+  payTo: HBAR402_PAY_TO,
   url: subjectUrl(`${HBAR402}/whale-watch`, "accountId"),
 };
 
