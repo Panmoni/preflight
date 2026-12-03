@@ -165,12 +165,26 @@ describe("address rules", () => {
 
   describe("not found", () => {
     it("blocks an unknown account ID", () => {
-      expect(notFoundResult("0.0.99", "hedera:testnet")).toMatchObject({ verdict: "block", score: 100, confidence: "high" });
+      expect(notFoundResult("0.0.99", "hedera:testnet", [])).toMatchObject({ verdict: "block", score: 100, confidence: "high" });
     });
     it("warns on an unknown EVM address, which a payment would turn into a new account", () => {
-      const r = notFoundResult("0x" + "ef".repeat(20), "hedera:testnet");
+      const r = notFoundResult("0x" + "ef".repeat(20), "hedera:testnet", []);
       expect(r).toMatchObject({ verdict: "warn", score: 50, confidence: "medium" });
       expect(r.reasons[0]).toContain("create a new account");
+    });
+    it("blocks an unknown EVM address with a tier 1 label, the usual case for a sanctioned ETH address", () => {
+      const r = notFoundResult("0x" + "ef".repeat(20), "hedera:testnet", [hit(1, "sanctioned")]);
+      expect(r).toMatchObject({ verdict: "block", score: 100 });
+      expect(r.findings.map((f) => f.code)).toEqual(["label_tier1", "not_found"]);
+    });
+    it("blocks an unknown EVM address with tier 5 exposure, and ignores tier 4", () => {
+      expect(notFoundResult("0x" + "ef".repeat(20), "hedera:testnet", [hit(5)])).toMatchObject({ verdict: "block", score: 75 });
+      expect(notFoundResult("0x" + "ef".repeat(20), "hedera:testnet", [hit(4, "must-pass")])).toMatchObject({ verdict: "warn", score: 50 });
+    });
+    it("says when no label set was checked", () => {
+      const r = notFoundResult("0.0.99", "hedera:testnet", null);
+      expect(r.confidence).toBe("medium");
+      expect(r.reasons).toContain(NO_LABEL_SET_REASON);
     });
   });
 });

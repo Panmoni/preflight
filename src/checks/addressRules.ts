@@ -162,19 +162,29 @@ export function labelFindings(hits: LabelHit[] | null): Finding[] {
   });
 }
 
-/** The result for an account the mirror node does not know. */
-export function notFoundResult(address: string, network: string): RulesResult {
+/**
+ * The result for an account the mirror node does not know. Label hits still count:
+ * a sanctioned EVM address usually has no Hedera account until someone pays it.
+ */
+export function notFoundResult(address: string, network: string, labels: LabelHit[] | null): RulesResult {
   // A payment to an unknown EVM address creates a new account for whoever holds its key; to an unknown 0.0.N it fails.
   const evm = address.startsWith("0x");
   const reason = evm
     ? `No account on ${network} uses EVM address ${address}. A payment would create a new account with no history for whoever holds its key.`
     : `No account with ID ${address} exists on ${network}. A payment to it would fail.`;
+  const missing: Finding = { code: "not_found", severity: evm ? "high" : "critical", points: evm ? 50 : 100, reason };
+  // Tier 4 does not clear an address with no account behind it, so only tier 1-3 and 5 hits are added.
+  const findings = [...labelFindings(labels).filter((x) => x.code !== "label_tier4"), missing];
+  const score = Math.min(100, findings.reduce((sum, x) => sum + x.points, 0));
+  const critical = findings.some((x) => x.severity === "critical");
+  const reasons = findings.map((x) => x.reason);
+  if (labels === null) reasons.push(NO_LABEL_SET_REASON);
   return {
-    verdict: evm ? "warn" : "block",
-    score: evm ? 50 : 100,
-    confidence: evm ? "medium" : "high",
-    findings: [{ code: "not_found", severity: evm ? "high" : "critical", points: evm ? 50 : 100, reason }],
-    reasons: [reason],
+    verdict: critical || score >= BLOCK_AT ? "block" : "warn",
+    score,
+    confidence: evm || labels === null ? "medium" : "high",
+    findings,
+    reasons,
   };
 }
 
