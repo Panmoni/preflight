@@ -38,7 +38,7 @@ What sets it apart from other x402 "preflight" packages (`preflight-x402`, `@pay
 
 Prices are base prices. Preflight raises them in Lean mode (Standard +25%) and under heavy
 demand; `GET /v1/policy` shows the current ones. The default cap of $0.05 a check covers both
-at default settings. `check_agent` will follow once Preflight's agent check ships.
+at default settings.
 
 ## Install
 

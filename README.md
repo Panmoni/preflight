@@ -229,8 +229,14 @@ Same prices, signature and paywall as the other checks. No model runs on this ch
   settled payments. None in the last 100 transactions is noted.
 - **HCS-14 on Standard.** The broker's own rating and interaction count are reported, never
   scored, and the result says on-chain reputation is read for ERC-8004 identities only.
-- **A registry that cannot be read** answers 500, so the payment is not settled. On Standard, a
-  failed reputation or payment read is reported in the result instead, at medium confidence.
+- **A registry that cannot be read** answers 500, so the payment is not settled. That includes
+  Standard's reputation read, so Standard is never charged for a Quick answer. A failed read of
+  the wallet's payments is reported in the result instead, at medium confidence. Only the
+  broker's own "UAID not found" answer counts as an unregistered UAID; any other 404 is a failed read.
+- **Registrant text is kept out of the verdict.** Agent and listing names appear only in
+  `subject.name`, with control and format characters removed, never in `reasons`. The
+  registration URI is shown only as a short https or ipfs URI, and the UAID shown is the
+  broker's canonical one.
 - **The registration file is fetched carefully.** Its URI is the registrant's choice. Preflight
   fetches https on port 443 only (an `ipfs://` URI goes through a public gateway, and a `data:`
   URI is decoded locally), refuses hosts that resolve to private or reserved addresses, refuses
