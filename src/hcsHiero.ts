@@ -50,6 +50,10 @@ function publicKeysOfSecret(key: PrivateKey): string[] {
   );
 }
 
+function accountNumber(id: unknown): number {
+  return typeof id === "string" && /^0\.0\.\d+$/.test(id) ? Number(id.slice(4)) : Number.NaN;
+}
+
 export type PayingKeyCheck = { checked: true } | { checked: false; reason: string };
 
 /**
@@ -57,8 +61,9 @@ export type PayingKeyCheck = { checked: true } | { checked: false; reason: strin
  * PREFLIGHT_PRIVATE_KEY, so it reads the paying account's key from the mirror node and looks
  * for each HCS key's public key in it, as Ed25519 and as ECDSA: a seed reused under the other
  * curve is still the paying secret, and a key list arrives protobuf-encoded with each member's
- * raw bytes inside. Throws on a match. Returns checked: false, with the reason, when the mirror
- * node cannot answer for the account; the caller logs that loudly and starts.
+ * raw bytes inside. Throws on a match, and on any definite mirror answer that leaves the check
+ * undone (a 4xx, another account, no key). Returns checked: false, with the reason, only when
+ * the mirror node is down (a network error, a 5xx or a 429); the caller logs that loudly and starts.
  */
 export async function checkHcsKeysNotPayingKey(
   mirrorUrl: string,
@@ -69,16 +74,24 @@ export async function checkHcsKeysNotPayingKey(
 ): Promise<PayingKeyCheck> {
   const { operatorKey, submitKey } = readHcsKeys(env);
   const url = `${mirrorUrl.replace(/\/+$/, "")}/api/v1/accounts/${payTo}`;
-  let body: { account?: unknown; key?: { key?: unknown } | null };
+  let status: number;
+  let body: { account?: unknown; key?: { key?: unknown } | null } | null = null;
   try {
     const res = await fetchImpl(url, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
-    if (!res.ok) return { checked: false, reason: `mirror node returned ${res.status} for ${payTo}` };
-    body = (await res.json()) as typeof body;
+    status = res.status;
+    if (res.ok) body = (await res.json()) as typeof body;
   } catch (err) {
     return { checked: false, reason: `mirror node could not be read for ${payTo}: ${err instanceof Error ? err.message : String(err)}` };
   }
-  if (body?.account !== payTo || typeof body.key?.key !== "string") {
-    return { checked: false, reason: `mirror node returned no key for ${payTo}` };
+  // Only an outage skips. Any other answer is definite about this account, so it stops the boot.
+  if (status >= 500 || status === 429) return { checked: false, reason: `mirror node returned ${status} for ${payTo}` };
+  if (!body) throw new Error(`mirror node returned ${status} for PREFLIGHT_ACCOUNT_ID ${payTo}; check MIRROR_NODE_URL and PREFLIGHT_ACCOUNT_ID`);
+  // Compared as numbers: the mirror node answers 0.0.0123 as 0.0.123.
+  if (accountNumber(body.account) !== accountNumber(payTo)) {
+    throw new Error(`mirror node answered for ${String(body.account)} when asked for PREFLIGHT_ACCOUNT_ID ${payTo}`);
+  }
+  if (typeof body.key?.key !== "string") {
+    throw new Error(`mirror node shows no key for PREFLIGHT_ACCOUNT_ID ${payTo}, so the HCS keys cannot be checked against it`);
   }
   const accountKey = body.key.key.toLowerCase();
   for (const [name, key] of [["HCS_OPERATOR_KEY", operatorKey], ["HCS_SUBMIT_KEY", submitKey]] as const) {

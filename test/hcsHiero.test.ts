@@ -98,15 +98,34 @@ describe("checkHcsKeysNotPayingKey", () => {
     await expect(checkHcsKeysNotPayingKey(mirror, payTo, env, accountKey("ED25519", ed.publicKey.toStringRaw()))).resolves.toEqual({ checked: true });
   });
 
-  it("skips the check, with a reason, when the mirror node cannot answer for the account", async () => {
+  it("skips the check, with a reason, only when the mirror node is down", async () => {
     const down = (async () => {
       throw new Error("ECONNREFUSED");
     }) as typeof fetch;
-    for (const fetchImpl of [down, answer({ _status: "boom" }, 503), answer({ account: "0.0.9", key: { _type: "ED25519", key: ed.publicKey.toStringRaw() } }), answer({ account: payTo, key: null })]) {
+    for (const fetchImpl of [down, answer({ _status: "boom" }, 503), answer({ _status: "slow down" }, 429)]) {
       const result = await checkHcsKeysNotPayingKey(mirror, payTo, other, fetchImpl);
       expect(result.checked).toBe(false);
       expect(result.checked === false && result.reason).toBeTruthy();
     }
+  });
+
+  it("refuses to start on a definite answer that leaves the check undone", async () => {
+    for (const [fetchImpl, pattern] of [
+      [answer({ _status: { messages: [{ message: "Not found" }] } }, 404), /returned 404 for PREFLIGHT_ACCOUNT_ID/],
+      [answer({ _status: "bad" }, 400), /returned 400 for PREFLIGHT_ACCOUNT_ID/],
+      [answer({ account: "0.0.9", key: { _type: "ED25519", key: ed.publicKey.toStringRaw() } }), /answered for 0\.0\.9 when asked for/],
+      // A hollow account has no key on the mirror node yet.
+      [answer({ account: payTo, key: null }), /shows no key for PREFLIGHT_ACCOUNT_ID/],
+    ] as const) {
+      await expect(checkHcsKeysNotPayingKey(mirror, payTo, other, fetchImpl)).rejects.toThrow(pattern);
+    }
+  });
+
+  it("matches the mirror node's account to a PREFLIGHT_ACCOUNT_ID with leading zeros", async () => {
+    const padded = "0.0.05005";
+    const fetchImpl = (async () =>
+      new Response(JSON.stringify({ account: payTo, key: { _type: "ECDSA_SECP256K1", key: ecdsa.publicKey.toStringRaw() } }))) as typeof fetch;
+    await expect(checkHcsKeysNotPayingKey(mirror, padded, { HCS_OPERATOR_KEY: ecdsa.toStringDer() }, fetchImpl)).rejects.toThrow(/HCS_OPERATOR_KEY is the paying key of 0\.0\.05005/);
   });
 
   it("refuses a malformed HCS key before reading the mirror node", async () => {
