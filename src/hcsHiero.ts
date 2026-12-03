@@ -32,15 +32,72 @@ function assertNotSigningKey(name: string, key: PrivateKey, signingPublicKey: st
   }
 }
 
+function readHcsKeys(env: NodeJS.ProcessEnv): { operatorKey: PrivateKey; submitKey: PrivateKey | null } {
+  const submitRaw = env.HCS_SUBMIT_KEY?.trim() ?? "";
+  return {
+    operatorKey: parsePrivateKey("HCS_OPERATOR_KEY", env.HCS_OPERATOR_KEY ?? ""),
+    submitKey: submitRaw === "" ? null : parsePrivateKey("HCS_SUBMIT_KEY", submitRaw),
+  };
+}
+
+/** Hex public keys the key's 32 secret bytes give as Ed25519 and as ECDSA (compressed), the mirror node's forms. */
+function publicKeysOfSecret(key: PrivateKey): string[] {
+  const secret = key.toBytesRaw();
+  const keys = [PrivateKey.fromBytesED25519(secret)];
+  try {
+    keys.push(PrivateKey.fromBytesECDSA(secret));
+  } catch {
+    // Not a valid secp256k1 scalar, so no ECDSA key can share this secret.
+  }
+  return keys.map((k) => Buffer.from(k.publicKey.toBytesRaw()).toString("hex"));
+}
+
+export type PayingKeyCheck = { checked: true } | { checked: false; reason: string };
+
+/**
+ * Refuses an HCS key that is the paying key (PAN-581). The service never holds
+ * PREFLIGHT_PRIVATE_KEY, so it reads the paying account's key from the mirror node and looks
+ * for each HCS key's public key in it, as Ed25519 and as ECDSA: a seed reused under the other
+ * curve is still the paying secret, and a key list arrives protobuf-encoded with each member's
+ * raw bytes inside. Throws on a match. Returns checked: false, with the reason, when the mirror
+ * node cannot answer for the account; the caller logs that loudly and starts.
+ */
+export async function checkHcsKeysNotPayingKey(
+  mirrorUrl: string,
+  payTo: string,
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = 4000,
+): Promise<PayingKeyCheck> {
+  const { operatorKey, submitKey } = readHcsKeys(env);
+  const url = `${mirrorUrl.replace(/\/+$/, "")}/api/v1/accounts/${payTo}`;
+  let body: { account?: unknown; key?: { key?: unknown } | null };
+  try {
+    const res = await fetchImpl(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) return { checked: false, reason: `mirror node returned ${res.status} for ${payTo}` };
+    body = (await res.json()) as typeof body;
+  } catch (err) {
+    return { checked: false, reason: `mirror node could not be read for ${payTo}: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  if (body?.account !== payTo || typeof body.key?.key !== "string") {
+    return { checked: false, reason: `mirror node returned no key for ${payTo}` };
+  }
+  const accountKey = body.key.key.toLowerCase();
+  for (const [name, key] of [["HCS_OPERATOR_KEY", operatorKey], ["HCS_SUBMIT_KEY", submitKey]] as const) {
+    if (key && publicKeysOfSecret(key).some((pub) => accountKey.includes(pub))) {
+      throw new Error(`${name} is the paying key of ${payTo}; give HCS its own key`);
+    }
+  }
+  return { checked: true };
+}
+
 export function createHieroPublisher(
   network: HederaNetwork,
   hcs: HcsConfig,
   signingPublicKey: string,
   env: NodeJS.ProcessEnv = process.env,
 ): HcsPublisher {
-  const operatorKey = parsePrivateKey("HCS_OPERATOR_KEY", env.HCS_OPERATOR_KEY ?? "");
-  const submitRaw = env.HCS_SUBMIT_KEY?.trim() ?? "";
-  const submitKey = submitRaw === "" ? null : parsePrivateKey("HCS_SUBMIT_KEY", submitRaw);
+  const { operatorKey, submitKey } = readHcsKeys(env);
   assertNotSigningKey("HCS_OPERATOR_KEY", operatorKey, signingPublicKey);
   if (submitKey) assertNotSigningKey("HCS_SUBMIT_KEY", submitKey, signingPublicKey);
   const client = (network === "hedera:mainnet" ? Client.forMainnet() : Client.forTestnet())

@@ -1,6 +1,6 @@
 import { PrivateKey } from "@hiero-ledger/sdk";
 import { describe, expect, it } from "vitest";
-import { createHieroPublisher, parsePrivateKey } from "../src/hcsHiero.js";
+import { checkHcsKeysNotPayingKey, createHieroPublisher, parsePrivateKey } from "../src/hcsHiero.js";
 import { createSigner } from "../src/signing.js";
 
 const ecdsa = PrivateKey.generateECDSA();
@@ -55,5 +55,62 @@ describe("Hiero HCS publisher", () => {
     }
     // An unrelated Ed25519 operator key is fine.
     expect(() => createHieroPublisher("hedera:testnet", hcs, signer.publicKey, { HCS_OPERATOR_KEY: PrivateKey.generateED25519().toStringDer() })).not.toThrow();
+  });
+});
+
+describe("checkHcsKeysNotPayingKey", () => {
+  const payTo = "0.0.5005";
+  const mirror = "https://mirror.test/";
+  const answer = (body: unknown, status = 200) =>
+    (async (url: string | URL | Request) => {
+      expect(String(url)).toBe(`https://mirror.test/api/v1/accounts/${payTo}`);
+      return new Response(JSON.stringify(body), { status });
+    }) as typeof fetch;
+  const accountKey = (type: string, key: string) => answer({ account: payTo, key: { _type: type, key } });
+  const ed = PrivateKey.generateED25519();
+  const other = { HCS_OPERATOR_KEY: PrivateKey.generateECDSA().toStringDer() };
+
+  it("refuses an operator or submit key whose public key is the paying account's key, without echoing it", async () => {
+    const cases: Array<[NodeJS.ProcessEnv, typeof fetch, string]> = [
+      [{ HCS_OPERATOR_KEY: ecdsa.toStringDer() }, accountKey("ECDSA_SECP256K1", ecdsa.publicKey.toStringRaw()), "HCS_OPERATOR_KEY"],
+      [{ ...other, HCS_SUBMIT_KEY: ed.toStringDer() }, accountKey("ED25519", ed.publicKey.toStringRaw()), "HCS_SUBMIT_KEY"],
+      // The paying key is Ed25519; the same seed given as raw hex parses as ECDSA, and is still refused.
+      [{ HCS_OPERATOR_KEY: ed.toStringRaw() }, accountKey("ED25519", ed.publicKey.toStringRaw()), "HCS_OPERATOR_KEY"],
+      // A key list or threshold key arrives protobuf-encoded, with each member's raw bytes inside.
+      [{ HCS_OPERATOR_KEY: ecdsa.toStringRaw() }, accountKey("ProtobufEncoded", `32250a233a21${ecdsa.publicKey.toStringRaw().toUpperCase()}`), "HCS_OPERATOR_KEY"],
+    ];
+    for (const [env, fetchImpl, name] of cases) {
+      let message = "";
+      try {
+        await checkHcsKeysNotPayingKey(mirror, payTo, env, fetchImpl);
+      } catch (err) {
+        message = String(err);
+      }
+      expect(message).toContain(`${name} is the paying key of ${payTo}`);
+      for (const value of Object.values(env)) expect(message.toLowerCase()).not.toContain(String(value).toLowerCase());
+    }
+  });
+
+  it("passes HCS keys the paying account does not hold", async () => {
+    const env = { ...other, HCS_SUBMIT_KEY: PrivateKey.generateED25519().toStringDer() };
+    await expect(checkHcsKeysNotPayingKey(mirror, payTo, env, accountKey("ED25519", ed.publicKey.toStringRaw()))).resolves.toEqual({ checked: true });
+  });
+
+  it("skips the check, with a reason, when the mirror node cannot answer for the account", async () => {
+    const down = (async () => {
+      throw new Error("ECONNREFUSED");
+    }) as typeof fetch;
+    for (const fetchImpl of [down, answer({ _status: "boom" }, 503), answer({ account: "0.0.9", key: { _type: "ED25519", key: ed.publicKey.toStringRaw() } }), answer({ account: payTo, key: null })]) {
+      const result = await checkHcsKeysNotPayingKey(mirror, payTo, other, fetchImpl);
+      expect(result.checked).toBe(false);
+      expect(result.checked === false && result.reason).toBeTruthy();
+    }
+  });
+
+  it("refuses a malformed HCS key before reading the mirror node", async () => {
+    const never = (async () => {
+      throw new Error("must not be called");
+    }) as typeof fetch;
+    await expect(checkHcsKeysNotPayingKey(mirror, payTo, { HCS_OPERATOR_KEY: "nope" }, never)).rejects.toThrow(/HCS_OPERATOR_KEY is not/);
   });
 });
