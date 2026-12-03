@@ -15,6 +15,7 @@
 // the check is not settled at the Standard price.
 
 import Anthropic from "@anthropic-ai/sdk";
+import type { RecentTransaction } from "./checks/addressRules.js";
 import type { Finding } from "./checks/tokenRules.js";
 import type { Db } from "./db.js";
 import { errorText, inferenceCostRow, inferenceCostUsdMicro, spendWithCap, type TokenPrice } from "./spend.js";
@@ -34,15 +35,6 @@ export interface TokenReasonRequest extends ScoredRequest {
   symbol: string | null;
   /** Issuer-written text: untrusted, passed to the model as data only. */
   memo: string | null;
-}
-
-/** One recent transaction, as the model sees it. */
-export interface RecentTransaction {
-  at: string;
-  type: string | null;
-  result: string | null;
-  /** The account's net HBAR change in this transaction. */
-  hbarDelta: number;
 }
 
 export interface AddressReasonRequest extends ScoredRequest {

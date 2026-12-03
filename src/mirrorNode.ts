@@ -1,7 +1,7 @@
 // Hedera mirror-node reads for the token and address checks. Free, public REST; no key.
 
-import type { ActivitySnapshot, MirrorAccount } from "./checks/addressRules.js";
-import { HOLDER_THRESHOLD, type HolderSnapshot, type MirrorToken } from "./checks/tokenRules.js";
+import type { ActivitySnapshot, MirrorAccount, RecentTransaction } from "./checks/addressRules.js";
+import { HOLDER_THRESHOLD, mirrorTimestampMs, type HolderSnapshot, type MirrorToken } from "./checks/tokenRules.js";
 import type { HederaNetwork } from "./config.js";
 
 export const DEFAULT_MIRROR_URLS: Record<HederaNetwork, string> = {
@@ -28,6 +28,8 @@ export interface AccountReading {
   isContract: boolean | null;
   /** Null when the account body carried no transaction list. */
   activity: ActivitySnapshot | null;
+  /** The same transactions, summarised for the Standard-tier model. */
+  recent: RecentTransaction[];
   /** Mirror-node URLs read, for the evidence list. */
   sources: string[];
 }
@@ -37,6 +39,27 @@ export interface MirrorNode {
   readToken(tokenId: string): Promise<TokenReading | null>;
   /** Takes a 0.0.N ID or a 0x EVM address. Null when no account has it. Throws when the mirror node fails. */
   readAccount(address: string): Promise<AccountReading | null>;
+}
+
+interface MirrorTransaction {
+  consensus_timestamp?: string;
+  name?: string;
+  result?: string;
+  transfers?: Array<{ account?: string; amount?: number }>;
+}
+
+const TINYBARS_PER_HBAR = 100_000_000;
+/** Mirror-node enum values only (CRYPTOTRANSFER, SUCCESS); anything else reaches the model as null. */
+const enumOrNull = (v: unknown) => (typeof v === "string" && /^[A-Z_]{1,40}$/.test(v) ? v : null);
+
+/** What the model sees of each transaction: when, what kind, how it ended and the account's HBAR change. */
+export function summariseTransactions(transactions: MirrorTransaction[], accountId: string): RecentTransaction[] {
+  return transactions.flatMap((t) => {
+    const ms = mirrorTimestampMs(t.consensus_timestamp);
+    if (ms === null) return [];
+    const tinybars = (t.transfers ?? []).reduce((sum, x) => sum + (x.account === accountId && Number.isFinite(x.amount) ? x.amount! : 0), 0);
+    return [{ at: new Date(ms).toISOString(), type: enumOrNull(t.name), result: enumOrNull(t.result), hbarDelta: tinybars / TINYBARS_PER_HBAR }];
+  });
 }
 
 /** The long-zero EVM address of a shard.realm.num ID. */
@@ -122,7 +145,7 @@ export function createMirrorNode(baseUrl: string, fetchImpl: typeof fetch = fetc
       }
       if (!res.ok) throw new Error(`mirror node returned ${res.status} for account ${address}`);
       const body = (await res.json()) as MirrorAccount & {
-        transactions?: Array<{ consensus_timestamp?: string }>;
+        transactions?: MirrorTransaction[];
         links?: { next?: string | null };
       };
       // Fail closed on a body that is not this account: a foreign or empty body would otherwise score as clean.
@@ -156,7 +179,8 @@ export function createMirrorNode(baseUrl: string, fetchImpl: typeof fetch = fetc
         // The contract read is secondary: the rules run without it at lower confidence.
         warn({ event: "mirror_contract_failed", address, error: String(err) });
       }
-      return { account, isContract, activity, sources: isContract === null ? [accountUrl] : [accountUrl, contractUrl] };
+      const recent = Array.isArray(transactions) ? summariseTransactions(transactions, account.account) : [];
+      return { account, isContract, activity, recent, sources: isContract === null ? [accountUrl] : [accountUrl, contractUrl] };
     },
   };
 }

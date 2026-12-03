@@ -28,6 +28,15 @@ export interface ActivitySnapshot {
   truncated: boolean;
 }
 
+/** One recent transaction, as the Standard-tier model sees it. */
+export interface RecentTransaction {
+  at: string;
+  type: string | null;
+  result: string | null;
+  /** The account's net HBAR change in this transaction. */
+  hbarDelta: number;
+}
+
 export type EvidenceTier = 1 | 2 | 3 | 4 | 5;
 
 /** One label-set entry that matched the account or its EVM alias. PAN-551 supplies the set. */
