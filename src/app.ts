@@ -159,6 +159,12 @@ export function createApp(deps: AppDeps): Express {
     res.json({ ok: true });
   });
 
+  // Before the rate limit, so a peer's dashboard can read a 429 or an error from /v1/books too.
+  app.use("/v1/books", (_req, res, next) => {
+    res.set("Access-Control-Allow-Origin", "*");
+    next();
+  });
+
   app.use(ipRateLimit(createRateLimiter(config.rateLimitIpPerMin)));
 
   // The public HCS topic, and what has not reached it yet.
@@ -189,7 +195,6 @@ export function createApp(deps: AppDeps): Express {
   // The dashboard's data: this instance's books, runway and pending HCS posts. Open to any
   // origin, so one network's dashboard can show the other network's books beside its own.
   app.get("/v1/books", (_req, res) => {
-    res.set("Access-Control-Allow-Origin", "*");
     res.json({
       instance: config.policy.instance,
       ...readBooks(db, { network: config.network, publicPayers: config.booksPublicPayers, builderAccountIds: config.builderAccountIds }),

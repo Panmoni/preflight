@@ -319,6 +319,14 @@ describe("paid token check", () => {
     expect(JSON.stringify(res.body.payers) + JSON.stringify(res.body.recentChecks)).not.toMatch(/0\.0\.800[23]/);
   });
 
+  it("lets another origin read a refused /v1/books response", async () => {
+    const app = make({ rateLimitIpPerMin: 1 });
+    expect((await request(app).get("/v1/books")).status).toBe(200);
+    const refused = await request(app).get("/v1/books");
+    expect(refused.status).toBe(429);
+    expect(refused.headers["access-control-allow-origin"]).toBe("*");
+  });
+
   it("serves the dashboard page at GET /books, running only its own pinned script", async () => {
     const res = await request(make({ booksPeerUrls: ["https://mainnet.preflight.example"] })).get("/books");
     expect(res.status).toBe(200);
