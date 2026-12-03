@@ -203,6 +203,41 @@ pnpm smoke    # one paid testnet call against the running service; prints the Ha
 The smoke script pays from `SMOKE_PAYER_ACCOUNT_ID`, a funded testnet buyer account that
 holds testnet USDC, separate from the agent's account.
 
+## Agent check
+
+Ask it before you pay another agent. Is it who it says it is, and does it deliver?
+`POST /v1/check/agent` takes exactly one of these, plus an optional `tier`:
+
+- `{"agentId": 12}`: an agent ID in the ERC-8004 IdentityRegistry on Hedera testnet
+  (`0x8004A818…BD9e`). ERC-8004 has no Hedera mainnet deployment, so these reads go to testnet
+  whichever network Preflight serves.
+- `{"uaid": "uaid:aid:…"}`: an HCS-14 UAID, resolved through the HOL Registry Broker.
+
+Same prices, signature and paywall as the other checks. No model runs on this check.
+
+| Tier | What runs | Price |
+| --- | --- | --- |
+| Quick | The identity resolves: ERC-8004 `ownerOf`, `tokenURI` and agent wallet, plus whether the registration file is an ERC-8004 file that names this agent ID back; or the UAID's listing and status in the broker | $0.005 |
+| Standard | Adds, for ERC-8004: reputation feedback (`getSummary` over the agent's clients in the ReputationRegistry) and the USDC payments its wallet received in its last 100 transactions | $0.02 |
+
+- **An identity that does not resolve blocks.** A file that names another agent, or an agent
+  its own file marks inactive, warns. A file with no back-reference is noted, not warned on.
+- **Reputation.** An average under 50 warns; 50 to 80 is noted; no feedback at all is noted.
+  The ERC-8004 registry needs a client list to summarise, so Preflight reads the agent's
+  clients first and summarises over at most 100 of them. The result says how many it covered.
+- **Paid jobs.** Incoming USDC transfers to the agent wallet are the on-chain record of
+  settled payments. None in the last 100 transactions is noted.
+- **HCS-14 on Standard.** The broker's own rating and interaction count are reported, never
+  scored, and the result says on-chain reputation is read for ERC-8004 identities only.
+- **A registry that cannot be read** answers 500, so the payment is not settled. On Standard, a
+  failed reputation or payment read is reported in the result instead, at medium confidence.
+- **The registration file is fetched carefully.** Its URI is the registrant's choice. Preflight
+  fetches https on port 443 only (an `ipfs://` URI goes through a public gateway, and a `data:`
+  URI is decoded locally), refuses hosts that resolve to private or reserved addresses, refuses
+  redirects, and stops at 64 KB and 5 seconds.
+- The response carries `subject` (the agent checked) in place of `token` or `account`, and on
+  Standard the raw `reputation` and `payments` reads. `agent` still names Preflight itself.
+
 ## The books
 
 `GET /v1/ledger` is free. It returns the latest 5,000 ledger rows, totals by kind over every
