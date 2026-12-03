@@ -11,7 +11,9 @@
 //   handler        records its result against the claim (claimed -> worked).
 //   before settle  a replay reuses the stored settle response, so it never settles
 //                  twice; a claim with no recorded result never settles.
-//   after settle   worked -> settled, storing the settle response. The revenue
+//   after settle   worked -> settled, storing the settle response, only when the
+//                  settle names the payment's own transaction; any other answer
+//                  -> settle_failed, for reconcile to check on-chain. The revenue
 //                  ledger row is written in the same transaction, under a savepoint:
 //                  if it fails, the settled record still commits, with a
 //                  ledger_write_failed event and an error log.
@@ -349,6 +351,25 @@ export function registerPaymentHooks(
       // A replay's skipped settle still reaches this hook; the row is already settled.
       if (row?.status === "settled" && row.settle_tx === ctx.result.transaction) return;
       const settleTx = ctx.result.transaction;
+      // The facilitator submits the payer's signed transaction unchanged, so a true settle names
+      // the payment ID. Any other answer is no proof the money moved: book no revenue, and leave
+      // the payment unsure for the reconcile sweep to read its own transaction from the chain.
+      if (settleTx !== id) {
+        log("error", { event: "settle_tx_mismatch", paymentId: id, transaction: settleTx });
+        transition(
+          id,
+          ["worked"],
+          "settle_failed",
+          "settle_tx_mismatch",
+          {
+            settle_error: `facilitator reported transaction ${settleTx}, not the payment's own`,
+            settle_tx: settleTx || null,
+            settle_response_json: JSON.stringify(ctx.result),
+          },
+          { expected: id, facilitatorReported: settleTx },
+        );
+        return;
+      }
       transition(
         id,
         ["worked"],

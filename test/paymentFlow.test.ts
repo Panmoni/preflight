@@ -860,6 +860,27 @@ describe("reconciling unsure settle outcomes", () => {
     expect(row().status).toBe("settle_failed");
   });
 
+  it("books no revenue when a successful settle names another transaction, and reconciles the payment's own", async () => {
+    const app = make();
+    // A faulty facilitator reports success with another real transaction from the same payer.
+    facilitator.settleTx = "0.0.8001@1600000000.1";
+    const res = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", await payFor(app)).send(TOKEN);
+    expect(res.status).toBe(200);
+    const r = row();
+    expect(r).toMatchObject({ status: "settle_failed", settle_tx: "0.0.8001@1600000000.1" });
+    expect(lastEvent()).toMatchObject({ from_status: "worked", to_status: "settle_failed", reason: "settle_tx_mismatch" });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM ledger").get()).toEqual({ n: 0 });
+    expect(errors.some((l) => JSON.parse(l).event === "settle_tx_mismatch")).toBe(true);
+
+    // The sweep reads the payment's own transaction, and books it only once it shows the transfer.
+    reader.outcomes.set(r.payment_id!, paid(r));
+    make(reader);
+    await vi.waitFor(() => expect(row().status).toBe("settled"));
+    expect(reader.reads).toEqual([r.payment_id]);
+    expect(JSON.parse(lastEvent().detail_json!)).toMatchObject({ transaction: r.payment_id, facilitatorReported: "0.0.8001@1600000000.1" });
+    expect(db.prepare("SELECT tx_id FROM ledger").all()).toEqual([{ tx_id: r.payment_id }]);
+  });
+
   it("looks up the payment's own transaction, never one the facilitator named", async () => {
     const { id } = await settleFailedPayment();
     // Another real transaction from the same payer to payTo, reported by a faulty facilitator.
