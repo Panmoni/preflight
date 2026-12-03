@@ -29,6 +29,8 @@ try {
   process.exit(2);
 }
 
-for (const row of found) console.log(JSON.stringify(row));
-console.log(found.length === 0 ? `OK: every payment revenue row in ${path} names its own transaction.` : `FOUND ${found.length} revenue row(s) naming another transaction.`);
-process.exit(found.length === 0 ? 0 : 1);
+// The count and networks show when the path names an empty or unexpected database.
+const scanned = `${found.examined} payment revenue row(s) in ${path} (networks: ${found.networks.join(", ") || "none"})`;
+for (const row of found.misbooked) console.log(JSON.stringify(row));
+console.log(found.misbooked.length === 0 ? `OK: ${scanned}; each names its own transaction.` : `FOUND ${found.misbooked.length} of ${scanned} naming another transaction.`);
+process.exit(found.misbooked.length === 0 ? 0 : 1);

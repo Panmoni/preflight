@@ -1039,10 +1039,14 @@ describe("finding revenue booked on another transaction", () => {
     insert.run("revenue_external", null, "payment:0.0.8001@1700000000.8");
     // Not a payment row.
     insert.run("revenue_external", "0.0.9999@1600000000.2", "hosting:2026-12-03");
-    expect(findMisbookedRevenue(db)).toEqual([
-      { ledgerId: 3, network: "hedera:testnet", paymentId: "0.0.8001@1700000000.7", txId: "0.0.9999@1600000000.1" },
-      { ledgerId: 4, network: "hedera:testnet", paymentId: "0.0.8001@1700000000.8", txId: null },
-    ]);
+    expect(findMisbookedRevenue(db)).toEqual({
+      examined: 4,
+      networks: ["hedera:testnet"],
+      misbooked: [
+        { ledgerId: 3, network: "hedera:testnet", paymentId: "0.0.8001@1700000000.7", txId: "0.0.9999@1600000000.1" },
+        { ledgerId: 4, network: "hedera:testnet", paymentId: "0.0.8001@1700000000.8", txId: null },
+      ],
+    });
   });
 });
 
