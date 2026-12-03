@@ -7,7 +7,46 @@ counterparty, it asks Preflight for a risk verdict and pays a fraction of a cent
 
 Built for ETHGlobal Agentic Markets (Dec 3–6, 2026), From Scratch track.
 
-Status: hacking started Dec 3 12:00 COT. Code lands in small commits from here on.
+## Use it
+
+Copy-paste for a buyer agent on Hedera testnet (`@x402/core`, `@x402/hedera`):
+
+```ts
+import { x402Client, x402HTTPClient } from "@x402/core/client";
+import { createClientHederaSigner, PrivateKey } from "@x402/hedera";
+import { ExactHederaScheme } from "@x402/hedera/exact/client";
+
+const signer = createClientHederaSigner(process.env.PAYER_ACCOUNT_ID!, PrivateKey.fromStringDer(process.env.PAYER_KEY!), { network: "testnet" });
+const http = new x402HTTPClient(new x402Client().register("hedera:testnet", new ExactHederaScheme(signer)));
+
+async function preflightToken(tokenId: string, tier: "quick" | "standard" = "quick") {
+  const url = `${process.env.PREFLIGHT_URL}/v1/check/token`;
+  const body = JSON.stringify({ tokenId, tier });
+  const post = (h: Record<string, string> = {}) => fetch(url, { method: "POST", headers: { "content-type": "application/json", ...h }, body });
+  const unpaid = await post();
+  const terms = http.getPaymentRequiredResponse((h) => unpaid.headers.get(h), await unpaid.json().catch(() => undefined));
+  const paid = await post(http.encodePaymentSignatureHeader(await http.createPaymentPayload(terms)));
+  // Fail closed: a 503 (LLM down, retry as Quick) or any error is not a pass.
+  if (!paid.ok) throw new Error(`Preflight check failed (${paid.status}): ${await paid.text()}`);
+  return paid.json(); // { verdict, score, confidence, reasons, evidence, signature, ... }
+}
+
+const check = await preflightToken("0.0.429274");
+if (check.verdict === "block") throw new Error(`Preflight blocked it: ${check.reasons.join(" ")}`);
+```
+
+## How it differs
+
+Two npm packages already use the name. Preflight does a different job from each:
+
+| Package | What it does | What Preflight adds |
+| --- | --- | --- |
+| `preflight-x402` | A CLEAR / HOLD / ABORT gate for x402 payments | Hedera-native checks: HTS admin, freeze, wipe and supply keys, custom fees, holder concentration |
+| `@paystage/preflight` | Drainer checks | Verdicts that cite their evidence, with HashScan and mirror-node links, signed by a key that holds no funds |
+
+Preflight is also an agent with its own books. It earns from every check and pays for its own
+inputs, and every revenue and cost row is public (see [The books](#the-books)). Its npm package
+is `preflight-agent`.
 
 - Pre-event plan: [`docs/planning/`](docs/planning/)
 - AI usage: documented per file in `AI_USAGE.md` (added during the build)
@@ -57,31 +96,7 @@ gets "no evidence of risk", never "safe".
   rules answer on either tier with no model call.
 - **Token counts.** Every LLM call logs an `llm_usage` line with its input and output tokens.
 
-Copy-paste for a buyer agent on Hedera testnet (`@x402/core`, `@x402/hedera`):
-
-```ts
-import { x402Client, x402HTTPClient } from "@x402/core/client";
-import { createClientHederaSigner, PrivateKey } from "@x402/hedera";
-import { ExactHederaScheme } from "@x402/hedera/exact/client";
-
-const signer = createClientHederaSigner(process.env.PAYER_ACCOUNT_ID!, PrivateKey.fromStringDer(process.env.PAYER_KEY!), { network: "testnet" });
-const http = new x402HTTPClient(new x402Client().register("hedera:testnet", new ExactHederaScheme(signer)));
-
-async function preflightToken(tokenId: string, tier: "quick" | "standard" = "quick") {
-  const url = `${process.env.PREFLIGHT_URL}/v1/check/token`;
-  const body = JSON.stringify({ tokenId, tier });
-  const post = (h: Record<string, string> = {}) => fetch(url, { method: "POST", headers: { "content-type": "application/json", ...h }, body });
-  const unpaid = await post();
-  const terms = http.getPaymentRequiredResponse((h) => unpaid.headers.get(h), await unpaid.json().catch(() => undefined));
-  const paid = await post(http.encodePaymentSignatureHeader(await http.createPaymentPayload(terms)));
-  // Fail closed: a 503 (LLM down, retry as Quick) or any error is not a pass.
-  if (!paid.ok) throw new Error(`Preflight check failed (${paid.status}): ${await paid.text()}`);
-  return paid.json(); // { verdict, score, confidence, reasons, evidence, signature, ... }
-}
-
-const check = await preflightToken("0.0.429274");
-if (check.verdict === "block") throw new Error(`Preflight blocked it: ${check.reasons.join(" ")}`);
-```
+The buyer snippet is at the top, under [Use it](#use-it).
 
 ```sh
 pnpm test     # unit and payment-flow tests
