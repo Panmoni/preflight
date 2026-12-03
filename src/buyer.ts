@@ -41,6 +41,7 @@ import { ExactHederaScheme } from "@x402/hedera/exact/client";
 import type { HederaNetwork } from "./config.js";
 import type { Db } from "./db.js";
 import { hashscanUrl, type LedgerEntry, recordLedgerRow } from "./ledger.js";
+import { txKey } from "./mirrorNode.js";
 import type { DataProduct } from "./sellers.js";
 import type { SpendCap } from "./spendCap.js";
 
@@ -114,12 +115,6 @@ export function createAgentPaymentClient(network: HederaNetwork, payer: string, 
   const client = new x402Client().register(network, new ExactHederaScheme(signer));
   client.setSpendControls({ maxAmountPerPayment: false, allowedAssets: [{ network, asset: USDC[network], maxAmountPerPayment: String(maxPurchaseUsdMicro) }] });
   return new x402HTTPClient(client);
-}
-
-/** `0.0.1@1700000000.5` and `0.0.1-1700000000-000000005` name the same transaction. */
-function txKey(txId: string): string {
-  const m = /^(\d+\.\d+\.\d+)[@-](\d+)[.-](\d+)$/.exec(txId.trim());
-  return m ? `${m[1]}-${m[2]}-${m[3]!.padStart(9, "0")}` : txId.trim();
 }
 
 /**
