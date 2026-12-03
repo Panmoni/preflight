@@ -1,4 +1,4 @@
-// The Express app: per-IP rate limit, the free ledger and policy routes, input
+// The Express app: per-IP rate limit, the free ledger, policy and receipt routes, input
 // validation, the policy gate, then the x402 paywall in front of the paid check routes.
 
 import express, { type ErrorRequestHandler, type Express, type RequestHandler } from "express";
@@ -9,10 +9,12 @@ import { ExactHederaScheme } from "@x402/hedera/exact/server";
 import { mirrorUsdcBalance } from "./balance.js";
 import { usdToMicro, type Config, type HederaNetwork } from "./config.js";
 import type { Db } from "./db.js";
+import { outboxStatus } from "./hcs.js";
 import { formatUsd, readLedger, recordLedgerRow } from "./ledger.js";
 import { paymentIdOf, registerPaymentHooks, type SettledPayment } from "./payments.js";
 import { createPolicy, type Policy } from "./policy.js";
 import { createRateLimiter, ipRateLimit } from "./rateLimit.js";
+import { checkHash, pendingReceiptCount, readReceipt, recordReceipt } from "./receipts.js";
 import type { SpendCap } from "./spendCap.js";
 import { AGENT_CARD_PATH, agentIdentity, buildAgentCard, identityHeaders } from "./identity.js";
 import type { Signer } from "./signing.js";
@@ -42,6 +44,8 @@ interface CheckRoute {
   description: string;
   run(body: Record<string, unknown>, tier: Tier): Promise<CheckOutcome>;
 }
+
+const CHECK_ID = /^[A-Za-z0-9-]{1,64}$/;
 
 /** Each tier's base price in micro-USD, before the policy's Lean and demand uplifts. */
 export function basePrices(config: Config): Record<Tier, number> {
@@ -149,6 +153,8 @@ export function createApp(deps: AppDeps): Express {
         spentUsd: formatUsd(cap.spentUsdMicro),
         remainingUsd: formatUsd(cap.remainingUsdMicro),
       },
+      // The public HCS topic, and what has not reached it yet.
+      hcs: { topicId: config.hcs?.topicId ?? null, ...outboxStatus(db), pendingReceipts: pendingReceiptCount(db) },
     });
   });
 
@@ -162,6 +168,16 @@ export function createApp(deps: AppDeps): Express {
   // The agent's mode, runway, demand and current prices.
   app.get("/v1/policy", (_req, res) => {
     res.json(policy.state());
+  });
+
+  // A check's receipt: its Merkle proof, and the HCS sequence number once its batch posts.
+  app.get("/v1/receipts/:checkId", (req, res) => {
+    const receipt = CHECK_ID.test(req.params.checkId) ? readReceipt(db, req.params.checkId) : null;
+    if (!receipt) {
+      res.status(404).json({ error: "not_found", message: "No published receipt for that checkId" });
+      return;
+    }
+    res.json({ network: config.network, ...receipt });
   });
 
   app.use(express.json({ limit: "16kb" }));
@@ -266,7 +282,12 @@ export function createApp(deps: AppDeps): Express {
           return;
         }
         // The identity is inside the signed payload, so a relay cannot swap whose verdict it is.
-        const signed = signer.sign({ ...outcome.result, agent: identity });
+        const verdict = { ...outcome.result, agent: identity };
+        // The receipt commits to the verdict and is itself signed. It is recorded before
+        // the result, so no stored result lacks one.
+        const hash = checkHash(verdict);
+        const signed = signer.sign({ ...verdict, receipt: { checkHash: hash, url: `/v1/receipts/${verdict.checkId}` } });
+        recordReceipt(db, { checkId: verdict.checkId, paymentId, checkHash: hash });
         payments.recordResult(paymentId, signed);
         res.json(signed);
       } catch (err) {

@@ -101,11 +101,12 @@ CREATE TABLE IF NOT EXISTS receipt_batches (
   created_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
--- One row per check result served. It joins a batch only once its payment settles,
--- so an unpaid result is never published.
+-- The receipt for each paid check result. It joins a batch only once its payment
+-- settles, so an unpaid result is never published. One per payment: a released
+-- payment that is retried replaces its unbatched receipt.
 CREATE TABLE IF NOT EXISTS receipts (
   check_id    TEXT    PRIMARY KEY,
-  payment_id  TEXT    NOT NULL,
+  payment_id  TEXT    NOT NULL UNIQUE,
   check_hash  TEXT    NOT NULL CHECK (length(check_hash) = 64),
   created_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   batch_id    INTEGER REFERENCES receipt_batches (id),

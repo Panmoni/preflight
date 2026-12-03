@@ -14,6 +14,9 @@ import { recordLedgerRow } from "../src/ledger.js";
 import type { TokenCheckInput, TokenCheckOutcome } from "../src/checks/token.js";
 import type { AddressCheckInput, AddressCheckOutcome } from "../src/checks/address.js";
 import { createSigner, verifySignedResult } from "../src/signing.js";
+import { createHcsWorker } from "../src/hcs.js";
+import { rootFromProof } from "../src/merkle.js";
+import { BATCH_MAX_AGE_MS, checkHash } from "../src/receipts.js";
 import { createSpendCap } from "../src/spendCap.js";
 
 const PAY_TO = "0.0.7001";
@@ -301,6 +304,45 @@ describe("paid token check", () => {
     expect(replay.body).toEqual(first.body);
     expect(checkRuns).toBe(1);
     expect(facilitator.settleCalls).toBe(1);
+  });
+
+  it("returns a receipt with each result, and its proof and HCS sequence number once the batch posts", async () => {
+    const app = make({ hcs: { topicId: "0.0.9001", operatorId: "0.0.7002" } });
+    const res = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", await payFor(app)).send(TOKEN);
+    const receipt = res.body.receipt;
+    // The receipt hashes the verdict without receipt and signature, and sits inside the signature.
+    expect(receipt).toEqual({ checkHash: checkHash(res.body), url: "/v1/receipts/c1" });
+    expect(verifySignedResult(res.body, signer.publicKey)).toBe(true);
+
+    expect((await request(app).get("/v1/receipts/c1")).body).toMatchObject({ network: "hedera:testnet", status: "pending", batch: null });
+    const ledger = (await request(app).get("/v1/ledger")).body;
+    // The revenue row is queued for the topic; the receipt waits for its batch.
+    expect(ledger.hcs).toMatchObject({ topicId: "0.0.9001", unposted: 1, pendingReceipts: 1 });
+
+    const sent: string[] = [];
+    const publisher = {
+      topicId: "0.0.9001",
+      submit: async (m: string) => ({ sequenceNumber: sent.push(m), transactionId: "0.0.7002@1700000000.1" }),
+    };
+    const log = console.log;
+    console.log = () => {};
+    try {
+      await createHcsWorker(db, publisher, () => new Date(Date.now() + BATCH_MAX_AGE_MS)).runCycle();
+    } finally {
+      console.log = log;
+    }
+    const posted = (await request(app).get("/v1/receipts/c1")).body;
+    expect(posted).toMatchObject({ status: "posted", checkHash: receipt.checkHash, batch: { topicId: "0.0.9001", sequenceNumber: 2 } });
+    expect(rootFromProof(posted.checkHash, posted.batch.proof)).toBe(JSON.parse(sent[1]!).root);
+    expect(JSON.parse(sent[0]!)).toMatchObject({ type: "preflight.ledger", kind: "revenue_external", txId: "0.0.8001@1700000001.0" });
+  });
+
+  it("publishes no receipt for a result withheld by a failed settlement", async () => {
+    const app = make();
+    facilitator.settleFails = true;
+    await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", await payFor(app)).send(TOKEN);
+    expect((await request(app).get("/v1/receipts/c1")).status).toBe(404);
+    expect((await request(app).get("/v1/receipts/not%20an%20id")).status).toBe(404);
   });
 
   it("withholds the result when settlement fails, and refuses a replay of that payment", async () => {

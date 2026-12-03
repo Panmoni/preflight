@@ -93,6 +93,17 @@ describe("receipts", () => {
     expect(readReceipt(db, "nope")).toBeNull();
   });
 
+  it("keeps one receipt per payment: a retry replaces an unbatched one, never a batched one", () => {
+    served(1, T0);
+    recordReceipt(db, { checkId: "retry", paymentId: "pay1", checkHash: checkHash({ checkId: "retry" }) });
+    expect(readReceipt(db, "c1")).toBeNull();
+    expect(readReceipt(db, "retry")!.status).toBe("pending");
+    sealReceiptBatches(db, new Date(Date.now() + BATCH_MAX_AGE_MS));
+    expect(() => recordReceipt(db, { checkId: "late", paymentId: "pay1", checkHash: checkHash({ checkId: "late" }) })).toThrow(
+      /already has a published receipt/,
+    );
+  });
+
   it("builds the batch root from the receipts in order", () => {
     const hashes = [1, 2].map((n) => {
       served(n, T0 + n);

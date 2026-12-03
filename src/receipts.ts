@@ -2,7 +2,7 @@
 // batched into a Merkle tree whose root goes to the public HCS topic.
 //
 // checkHash = sha256 of the result as canonical JSON (keys sorted at every level,
-// no whitespace), without the `receipt` field the response adds. A buyer recomputes
+// no whitespace), without its `receipt` and `signature` fields. A buyer recomputes
 // it from the response it got, walks the proof to the root, and finds that root in
 // the topic message at the receipt's sequence number.
 //
@@ -16,14 +16,26 @@ import { canonicalHash } from "./canonical.js";
 export const BATCH_MAX_LEAVES = 50;
 export const BATCH_MAX_AGE_MS = 10 * 60_000;
 
-/** The hash a receipt commits to: the check result without its `receipt` field. */
+/** The hash a receipt commits to: the check result without its `receipt` and `signature` fields. */
 export function checkHash(result: object): string {
-  const { receipt: _receipt, ...rest } = result as Record<string, unknown>;
+  const { receipt: _receipt, signature: _signature, ...rest } = result as Record<string, unknown>;
   return canonicalHash(rest);
 }
 
+/**
+ * Records the receipt for a payment's result. A payment that was released and is
+ * now retried replaces its earlier, unbatched receipt; a batched one never changes.
+ */
 export function recordReceipt(db: Db, r: { checkId: string; paymentId: string; checkHash: string }): void {
-  db.prepare("INSERT INTO receipts (check_id, payment_id, check_hash) VALUES (?, ?, ?)").run(r.checkId, r.paymentId, r.checkHash);
+  const { changes } = db
+    .prepare(
+      `INSERT INTO receipts (check_id, payment_id, check_hash) VALUES (?, ?, ?)
+       ON CONFLICT (payment_id) DO UPDATE SET check_id = excluded.check_id, check_hash = excluded.check_hash,
+         created_at = excluded.created_at
+       WHERE receipts.batch_id IS NULL`,
+    )
+    .run(r.checkId, r.paymentId, r.checkHash);
+  if (changes !== 1) throw new Error(`payment ${r.paymentId} already has a published receipt`);
 }
 
 function inTransaction<T>(db: Db, fn: () => T): T {
