@@ -43,7 +43,7 @@ export function createDefaultPolicy(config: Config, db: Db): Policy {
     db,
     config,
     basePrices: basePrices(config),
-    fetchBalanceUsdMicro: mirrorUsdcBalance(config.network, config.payTo),
+    fetchBalanceUsdMicro: mirrorUsdcBalance(config.network, config.mirrorNodeUrl, config.payTo),
   });
 }
 

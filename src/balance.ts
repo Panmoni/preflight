@@ -2,17 +2,18 @@
 // USDC has 6 decimals, so one atomic unit is one micro-USD. HBAR kept for network
 // fees is not counted; runway is about the float that pays for work.
 
-import { getDefaultAsset, mirrorNodeUrlForNetwork } from "@x402/hedera";
+import { getDefaultAsset } from "@x402/hedera";
 import type { HederaNetwork } from "./config.js";
 
 export function mirrorUsdcBalance(
   network: HederaNetwork,
+  mirrorNodeUrl: string,
   accountId: string,
   fetchFn: typeof fetch = fetch,
 ): () => Promise<number> {
   const usdc = getDefaultAsset(network);
   if (usdc.decimals !== 6) throw new Error(`expected USDC with 6 decimals on ${network}, got ${usdc.decimals}`);
-  const url = `${mirrorNodeUrlForNetwork(network)}/api/v1/accounts/${encodeURIComponent(accountId)}/tokens?token.id=${encodeURIComponent(usdc.asset)}`;
+  const url = `${mirrorNodeUrl.replace(/\/+$/, "")}/api/v1/accounts/${encodeURIComponent(accountId)}/tokens?token.id=${encodeURIComponent(usdc.asset)}`;
   return async () => {
     const res = await fetchFn(url, { signal: AbortSignal.timeout(5_000) });
     if (!res.ok) throw new Error(`mirror node returned ${res.status} for ${accountId}'s USDC balance`);
