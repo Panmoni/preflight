@@ -34,7 +34,14 @@ describe("Hiero HCS publisher", () => {
 
   it("refuses an operator or submit key that is the response-signing key, without echoing it", () => {
     const reused = signingKey.toStringDer();
-    for (const env of [{ HCS_OPERATOR_KEY: reused }, { HCS_OPERATOR_KEY: ecdsa.toStringDer(), HCS_SUBMIT_KEY: reused }]) {
+    // The same seed as raw hex parses as ECDSA, with a different public key; it is still refused.
+    const rawSeed = signingKey.toStringRaw();
+    for (const env of [
+      { HCS_OPERATOR_KEY: reused },
+      { HCS_OPERATOR_KEY: ecdsa.toStringDer(), HCS_SUBMIT_KEY: reused },
+      { HCS_OPERATOR_KEY: rawSeed },
+      { HCS_OPERATOR_KEY: ecdsa.toStringDer(), HCS_SUBMIT_KEY: `0x${rawSeed.toUpperCase()}` },
+    ]) {
       const name = env.HCS_SUBMIT_KEY ? "HCS_SUBMIT_KEY" : "HCS_OPERATOR_KEY";
       let message = "";
       try {
@@ -44,6 +51,7 @@ describe("Hiero HCS publisher", () => {
       }
       expect(message).toContain(`${name} is the response-signing key`);
       expect(message).not.toContain(reused);
+      expect(message.toLowerCase()).not.toContain(rawSeed);
     }
     // An unrelated Ed25519 operator key is fine.
     expect(() => createHieroPublisher("hedera:testnet", hcs, signer.publicKey, { HCS_OPERATOR_KEY: PrivateKey.generateED25519().toStringDer() })).not.toThrow();
