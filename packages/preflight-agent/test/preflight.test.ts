@@ -218,7 +218,7 @@ describe("check_tx", () => {
       const result = { ...RESULT, check: "tx", tier: "deep", transaction: { type: "cryptoTransfer", payer: PAYER, bytesSha256: hash(body) } };
       return new Response(JSON.stringify(result), { status: 200, headers: ok.headers });
     };
-  const fake = (reply = deepResponse()) => fakePreflight([deepTerms], reply as unknown as (req: Request) => Response);
+  const fake = (reply: (req: Request) => Response | Promise<Response> = deepResponse()) => fakePreflight([deepTerms], reply as (req: Request) => Response);
 
   it("pays the Deep price and posts the bytes, and says they match", async () => {
     const { fetchFn, requests } = fake();
