@@ -6,7 +6,7 @@ import type { FacilitatorClient } from "@x402/core/server";
 import { decodePaymentSignatureHeader } from "@x402/core/http";
 import { paymentMiddleware, x402ResourceServer } from "@x402/express";
 import { ExactHederaScheme } from "@x402/hedera/exact/server";
-import type { Config } from "./config.js";
+import type { Config, HederaNetwork } from "./config.js";
 import type { Db } from "./db.js";
 import { formatUsd, readLedger, recordLedgerRow } from "./ledger.js";
 import { paymentIdOf, registerPaymentHooks, type SettledPayment } from "./payments.js";
@@ -37,6 +37,14 @@ export function createApp(deps: AppDeps): Express {
   const { config, db } = deps;
   const tokenCheck = deps.tokenCheck ?? runTokenCheck;
 
+  const scheme = new ExactHederaScheme();
+  // Prices are set in USD and settle in the network's default USDC, whose 6 decimals make
+  // one atomic unit one micro-USD. Any other asset throws rather than book a wrong value.
+  const usdcMicro = (p: SettledPayment): number => {
+    const decimals = scheme.getAssetDecimals(p.asset, p.network as HederaNetwork);
+    if (decimals !== 6) throw new Error(`revenue in asset ${p.asset} has ${decimals ?? "unknown"} decimals, expected USDC's 6`);
+    return Number(p.amountAtomic);
+  };
   const builders = new Set(config.builderAccountIds);
   const recordRevenue = (p: SettledPayment) => {
     recordLedgerRow(db, {
@@ -45,9 +53,7 @@ export function createApp(deps: AppDeps): Express {
       counterparty: p.payer,
       amountAtomic: p.amountAtomic,
       asset: p.asset,
-      // Prices are set in USD and settle in the network's default USDC (6 decimals),
-      // so one atomic unit is one micro-USD.
-      usdMicro: Number(p.amountAtomic),
+      usdMicro: usdcMicro(p),
       purpose: `x402 payment for ${p.route}`,
       txId: p.settleTx,
       evidence: { paymentId: p.paymentId, network: p.network },
@@ -55,7 +61,7 @@ export function createApp(deps: AppDeps): Express {
     });
   };
 
-  const server = new x402ResourceServer(deps.facilitators).register(config.network, new ExactHederaScheme());
+  const server = new x402ResourceServer(deps.facilitators).register(config.network, scheme);
   const payments = registerPaymentHooks(server, db, createRateLimiter(config.rateLimitPayerPerMin), recordRevenue);
 
   const app = express();

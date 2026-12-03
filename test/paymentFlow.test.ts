@@ -171,6 +171,24 @@ describe("paid token check", () => {
     expect(res.body.spendCap).toMatchObject({ capUsd: "0.500000", spentUsd: "0.000000", remainingUsd: "0.500000" });
   });
 
+  it("still records a settled payment when its revenue row cannot be written, and says so", async () => {
+    const app = make();
+    db.exec("DROP TABLE ledger");
+    const errors: string[] = [];
+    const orig = console.error;
+    console.error = (l: string) => errors.push(l);
+    try {
+      const res = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", await payFor(app)).send(TOKEN);
+      expect(res.status).toBe(200);
+    } finally {
+      console.error = orig;
+    }
+    expect(db.prepare("SELECT status FROM consumed_payments").get()).toEqual({ status: "settled" });
+    const last = db.prepare("SELECT from_status, to_status, reason FROM payment_events ORDER BY id DESC LIMIT 1").get();
+    expect(last).toEqual({ from_status: "settled", to_status: "settled", reason: "ledger_write_failed" });
+    expect(errors.some((l) => JSON.parse(l).event === "ledger_write_failed")).toBe(true);
+  });
+
   it("writes no revenue row when settlement fails", async () => {
     const app = make();
     facilitator.settleFails = true;

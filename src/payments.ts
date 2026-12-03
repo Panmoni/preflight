@@ -12,7 +12,9 @@
 //   before settle  a replay reuses the stored settle response, so it never settles
 //                  twice; a claim with no recorded result never settles.
 //   after settle   worked -> settled, storing the settle response. The revenue
-//                  ledger row is written in the same transaction.
+//                  ledger row is written in the same transaction, under a savepoint:
+//                  if it fails, the settled record still commits, with a
+//                  ledger_write_failed event and an error log.
 //   settle failed  -> settle_failed. The result is kept but never served; the
 //                  failure response (and its transaction, if one was broadcast) is
 //                  stored for reconciliation.
@@ -115,7 +117,8 @@ export interface PaymentStore {
 
 /**
  * `onSettled` runs inside the transaction that marks a payment settled, so its
- * writes (the revenue ledger row) commit or roll back with that transition.
+ * writes (the revenue ledger row) commit with that transition. If it throws, only
+ * its own writes roll back: the payment is still recorded as settled.
  */
 export function registerPaymentHooks(
   server: x402ResourceServer,
@@ -286,16 +289,28 @@ export function registerPaymentHooks(
         "settled",
         { settle_response_json: JSON.stringify(ctx.result), settle_tx: settleTx },
         {},
-        (r) =>
-          onSettled({
-            paymentId: id,
-            payer: r.payer,
-            route: r.route,
-            network: r.network,
-            asset: r.asset,
-            amountAtomic: r.amount_atomic,
-            settleTx,
-          }),
+        (r) => {
+          // The money has moved, so a failed revenue write must never undo the settled
+          // record. It rolls back to its own savepoint and leaves a loud, queryable trail.
+          db.exec("SAVEPOINT revenue");
+          try {
+            onSettled({
+              paymentId: id,
+              payer: r.payer,
+              route: r.route,
+              network: r.network,
+              asset: r.asset,
+              amountAtomic: r.amount_atomic,
+              settleTx,
+            });
+            db.exec("RELEASE revenue");
+          } catch (err) {
+            db.exec("ROLLBACK TO revenue");
+            db.exec("RELEASE revenue");
+            insertEvent.run(id, "settled", "settled", "ledger_write_failed", JSON.stringify({ error: String(err) }));
+            log("error", { event: "ledger_write_failed", paymentId: id, transaction: settleTx, error: String(err) });
+          }
+        },
       );
     } catch (err) {
       log("error", { event: "payment_settle_record_failed", transaction: ctx.result.transaction, error: String(err) });
