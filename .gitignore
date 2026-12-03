@@ -11,3 +11,4 @@ coverage/
 .claude/scheduled_tasks.lock
 .claude/settings.local.json
 .claude/worktrees/
+data/
