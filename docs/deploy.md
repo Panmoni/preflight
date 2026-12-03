@@ -19,7 +19,7 @@ The secrets manager supplies these when you run Kamal (for example
 | `PREFLIGHT_ACCOUNT_ID` | The agent's Hedera account (PAN-543) |
 | `NTFY_TOPIC` | ntfy topic for balance alerts (on public ntfy.sh the name is the secret); required, the service will not boot without it |
 | `NTFY_TOKEN` | ntfy access token, if the topic needs one (may be empty) |
-| `HCS_OPERATOR_KEY` | Key of `HCS_OPERATOR_ID`, which pays HCS fees; empty until the topic exists |
+| `HCS_OPERATOR_KEY` | Key of `HCS_OPERATOR_ID`, which pays HCS fees; empty until the topic exists. Never the signing key: the service refuses to boot if it or `HCS_SUBMIT_KEY` is |
 | `HCS_SUBMIT_KEY` | The topic's submit key, if it has one (may be empty) |
 | `CLOUDFLARE_ORIGIN_CERT_PEM` | Cloudflare Origin CA certificate for the hostname, full PEM |
 | `CLOUDFLARE_ORIGIN_KEY_PEM` | Its private key, full PEM |

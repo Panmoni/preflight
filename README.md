@@ -258,6 +258,10 @@ purpose and evidence.
   shows it under `unbookedPayments`, and the next start writes the row.
 - **Off-chain rows** carry their own evidence: token counts and a request ID for inference, or
   the invoice line for hosting. Hosting is pro-rated to one row per UTC day.
+- **HCS fees:** each closed UTC day gets one cost row (`hcs-fees:<day>`), booked ten minutes
+  after midnight. It counts that day's posted messages at the spend cap's estimate of $0.0008
+  per 1024-byte chunk, and names the first and last transaction IDs. One row per post would
+  loop, since every ledger row posts its own HCS message.
 - **Hourly spend cap:** every outbound spend must debit the hour first with one conditional
   `UPDATE` (`remaining >= cost`). Zero rows updated means the spend is refused and logged.
   `SPEND_CAP_USD_PER_HOUR` sets it; the default is $0.50. Every spend path calls `debit()`
