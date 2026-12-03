@@ -1,6 +1,6 @@
 import { PrivateKey } from "@hiero-ledger/sdk";
 import { describe, expect, it } from "vitest";
-import { checkHcsKeysNotPayingKey, createHieroPublisher, parsePrivateKey } from "../src/hcsHiero.js";
+import { checkKeysNotPayingKey, createHieroPublisher, hcsKeyList, parsePrivateKey, signingKeyForCheck } from "../src/hcsHiero.js";
 import { createSigner } from "../src/signing.js";
 
 const ecdsa = PrivateKey.generateECDSA();
@@ -58,9 +58,11 @@ describe("Hiero HCS publisher", () => {
   });
 });
 
-describe("checkHcsKeysNotPayingKey", () => {
+describe("checkKeysNotPayingKey", () => {
   const payTo = "0.0.5005";
   const mirror = "https://mirror.test/";
+  const check = async (env: NodeJS.ProcessEnv, fetchImpl: typeof fetch, account = payTo) =>
+    checkKeysNotPayingKey(mirror, account, hcsKeyList(env), fetchImpl);
   const answer = (body: unknown, status = 200) =>
     (async (url: string | URL | Request) => {
       expect(String(url)).toBe(`https://mirror.test/api/v1/accounts/${payTo}`);
@@ -84,7 +86,7 @@ describe("checkHcsKeysNotPayingKey", () => {
     for (const [env, fetchImpl, name] of cases) {
       let message = "";
       try {
-        await checkHcsKeysNotPayingKey(mirror, payTo, env, fetchImpl);
+        await check(env, fetchImpl);
       } catch (err) {
         message = String(err);
       }
@@ -93,9 +95,34 @@ describe("checkHcsKeysNotPayingKey", () => {
     }
   });
 
+  it("refuses a SIGNING_PRIVATE_KEY whose seed is the paying account's key, as Ed25519 or as ECDSA", async () => {
+    const edAccount = accountKey("ED25519", ed.publicKey.toStringRaw());
+    const ecdsaAccount = accountKey("ECDSA_SECP256K1", ecdsa.publicKey.toStringRaw());
+    for (const [signingDer, fetchImpl] of [
+      [ed.toStringDer(), edAccount],
+      // An ECDSA paying key whose seed was reused as the Ed25519 signing key.
+      [PrivateKey.fromBytesED25519(ecdsa.toBytesRaw()).toStringDer(), ecdsaAccount],
+    ] as const) {
+      let message = "";
+      try {
+        await checkKeysNotPayingKey(mirror, payTo, [signingKeyForCheck(signingDer)], fetchImpl);
+      } catch (err) {
+        message = String(err);
+      }
+      expect(message).toContain(`SIGNING_PRIVATE_KEY is the paying key of ${payTo}`);
+      expect(message.toLowerCase()).not.toContain(signingDer.toLowerCase());
+    }
+    const distinct = PrivateKey.generateED25519().toStringDer();
+    await expect(checkKeysNotPayingKey(mirror, payTo, [...hcsKeyList(other), signingKeyForCheck(distinct)], edAccount)).resolves.toEqual({ checked: true });
+  });
+
+  it("refuses a malformed SIGNING_PRIVATE_KEY without echoing it", () => {
+    expect(() => signingKeyForCheck("nope-secret")).toThrow(/SIGNING_PRIVATE_KEY must be/);
+  });
+
   it("passes HCS keys the paying account does not hold", async () => {
     const env = { ...other, HCS_SUBMIT_KEY: PrivateKey.generateED25519().toStringDer() };
-    await expect(checkHcsKeysNotPayingKey(mirror, payTo, env, accountKey("ED25519", ed.publicKey.toStringRaw()))).resolves.toEqual({ checked: true });
+    await expect(check(env, accountKey("ED25519", ed.publicKey.toStringRaw()))).resolves.toEqual({ checked: true });
   });
 
   it("skips the check, with a reason, only when the mirror node is down", async () => {
@@ -103,7 +130,7 @@ describe("checkHcsKeysNotPayingKey", () => {
       throw new Error("ECONNREFUSED");
     }) as typeof fetch;
     for (const fetchImpl of [down, answer({ _status: "boom" }, 503), answer({ _status: "slow down" }, 429)]) {
-      const result = await checkHcsKeysNotPayingKey(mirror, payTo, other, fetchImpl);
+      const result = await check(other, fetchImpl);
       expect(result.checked).toBe(false);
       expect(result.checked === false && result.reason).toBeTruthy();
     }
@@ -117,7 +144,7 @@ describe("checkHcsKeysNotPayingKey", () => {
       // A hollow account has no key on the mirror node yet.
       [answer({ account: payTo, key: null }), /shows no key for PREFLIGHT_ACCOUNT_ID/],
     ] as const) {
-      await expect(checkHcsKeysNotPayingKey(mirror, payTo, other, fetchImpl)).rejects.toThrow(pattern);
+      await expect(check(other, fetchImpl)).rejects.toThrow(pattern);
     }
   });
 
@@ -125,13 +152,13 @@ describe("checkHcsKeysNotPayingKey", () => {
     const padded = "0.0.05005";
     const fetchImpl = (async () =>
       new Response(JSON.stringify({ account: payTo, key: { _type: "ECDSA_SECP256K1", key: ecdsa.publicKey.toStringRaw() } }))) as typeof fetch;
-    await expect(checkHcsKeysNotPayingKey(mirror, padded, { HCS_OPERATOR_KEY: ecdsa.toStringDer() }, fetchImpl)).rejects.toThrow(/HCS_OPERATOR_KEY is the paying key of 0\.0\.05005/);
+    await expect(check({ HCS_OPERATOR_KEY: ecdsa.toStringDer() }, fetchImpl, padded)).rejects.toThrow(/HCS_OPERATOR_KEY is the paying key of 0\.0\.05005/);
   });
 
   it("refuses a malformed HCS key before reading the mirror node", async () => {
     const never = (async () => {
       throw new Error("must not be called");
     }) as typeof fetch;
-    await expect(checkHcsKeysNotPayingKey(mirror, payTo, { HCS_OPERATOR_KEY: "nope" }, never)).rejects.toThrow(/HCS_OPERATOR_KEY is not/);
+    await expect(check({ HCS_OPERATOR_KEY: "nope" }, never)).rejects.toThrow(/HCS_OPERATOR_KEY is not/);
   });
 });

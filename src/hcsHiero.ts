@@ -7,6 +7,7 @@
 import { Client, PrivateKey, TopicMessageSubmitTransaction } from "@hiero-ledger/sdk";
 import type { HcsConfig, HederaNetwork } from "./config.js";
 import type { HcsPublisher } from "./hcs.js";
+import { ed25519Seed } from "./signing.js";
 
 /** Raw 64-character hex is read as ECDSA; anything else as DER (302...). */
 export function parsePrivateKey(name: string, raw: string): PrivateKey {
@@ -50,6 +51,20 @@ function publicKeysOfSecret(key: PrivateKey): string[] {
   );
 }
 
+/** A key to check against the paying account, with the env variable that names it in errors. */
+export type NamedKey = readonly [name: string, key: PrivateKey];
+
+/** HCS_OPERATOR_KEY and, when set, HCS_SUBMIT_KEY. A malformed key throws without echoing it. */
+export function hcsKeyList(env: NodeJS.ProcessEnv = process.env): NamedKey[] {
+  const { operatorKey, submitKey } = readHcsKeys(env);
+  return submitKey ? [["HCS_OPERATOR_KEY", operatorKey], ["HCS_SUBMIT_KEY", submitKey]] : [["HCS_OPERATOR_KEY", operatorKey]];
+}
+
+/** SIGNING_PRIVATE_KEY's Ed25519 seed as a Hiero key, for checkKeysNotPayingKey (PAN-585). */
+export function signingKeyForCheck(signingPrivateKey: string): NamedKey {
+  return ["SIGNING_PRIVATE_KEY", PrivateKey.fromBytesED25519(ed25519Seed(signingPrivateKey))];
+}
+
 function accountNumber(id: unknown): number {
   return typeof id === "string" && /^0\.0\.\d+$/.test(id) ? Number(id.slice(4)) : Number.NaN;
 }
@@ -57,22 +72,21 @@ function accountNumber(id: unknown): number {
 export type PayingKeyCheck = { checked: true } | { checked: false; reason: string };
 
 /**
- * Refuses an HCS key that is the paying key (PAN-581). The service never holds
- * PREFLIGHT_PRIVATE_KEY, so it reads the paying account's key from the mirror node and looks
- * for each HCS key's public key in it, as Ed25519 and as ECDSA: a seed reused under the other
+ * Refuses an HCS key (PAN-581) or the response-signing key (PAN-585) that is the paying key. The
+ * service never holds PREFLIGHT_PRIVATE_KEY, so it reads the paying account's key from the mirror
+ * node and looks for each key's public key in it, as Ed25519 and as ECDSA: a seed reused under the other
  * curve is still the paying secret, and a key list arrives protobuf-encoded with each member's
  * raw bytes inside. Throws on a match, and on any definite mirror answer that leaves the check
  * undone (a 4xx, another account, no key). Returns checked: false, with the reason, only when
  * the mirror node is down (a network error, a 5xx or a 429); the caller logs that loudly and starts.
  */
-export async function checkHcsKeysNotPayingKey(
+export async function checkKeysNotPayingKey(
   mirrorUrl: string,
   payTo: string,
-  env: NodeJS.ProcessEnv = process.env,
+  keys: readonly NamedKey[],
   fetchImpl: typeof fetch = fetch,
   timeoutMs = 4000,
 ): Promise<PayingKeyCheck> {
-  const { operatorKey, submitKey } = readHcsKeys(env);
   const url = `${mirrorUrl.replace(/\/+$/, "")}/api/v1/accounts/${payTo}`;
   let answer: { status: number; body: { account?: unknown; key?: { key?: unknown } | null } | null };
   try {
@@ -90,12 +104,12 @@ export async function checkHcsKeysNotPayingKey(
     throw new Error(`mirror node answered for ${String(body.account)} when asked for PREFLIGHT_ACCOUNT_ID ${payTo}`);
   }
   if (typeof body.key?.key !== "string") {
-    throw new Error(`mirror node shows no key for PREFLIGHT_ACCOUNT_ID ${payTo}, so the HCS keys cannot be checked against it`);
+    throw new Error(`mirror node shows no key for PREFLIGHT_ACCOUNT_ID ${payTo}, so its keys cannot be checked against it`);
   }
   const accountKey = body.key.key.toLowerCase();
-  for (const [name, key] of [["HCS_OPERATOR_KEY", operatorKey], ["HCS_SUBMIT_KEY", submitKey]] as const) {
-    if (key && publicKeysOfSecret(key).some((pub) => accountKey.includes(pub))) {
-      throw new Error(`${name} is the paying key of ${payTo}; give HCS its own key`);
+  for (const [name, key] of keys) {
+    if (publicKeysOfSecret(key).some((pub) => accountKey.includes(pub))) {
+      throw new Error(`${name} is the paying key of ${payTo}; give it its own key`);
     }
   }
   return { checked: true };

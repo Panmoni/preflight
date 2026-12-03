@@ -15,8 +15,8 @@ import { loadConfig } from "./config.js";
 import { assertDbNetwork, openDb } from "./db.js";
 import { createHcsWorker } from "./hcs.js";
 import { accrueHcsFees } from "./hcsFees.js";
-import { checkHcsKeysNotPayingKey, createHieroPublisher } from "./hcsHiero.js";
-import { assertHcsKeysNotPayingKey, parsePrivateKey } from "./hederaKey.js";
+import { checkKeysNotPayingKey, createHieroPublisher, hcsKeyList, signingKeyForCheck } from "./hcsHiero.js";
+import { assertHcsKeysNotPayingKey, assertSigningKeyNotPayingKey, parsePrivateKey } from "./hederaKey.js";
 import { accrueHosting } from "./hosting.js";
 import { anthropicWriter, capWriter, deepInfraWriter, type LlmUsage, type ReasonWriter, type WriteOutcome } from "./llm.js";
 import { createMirrorNode, createTxReader, DEFAULT_MIRROR_URLS } from "./mirrorNode.js";
@@ -29,17 +29,23 @@ const log = (level: "info" | "warn", fields: Record<string, unknown>) =>
   console.log(JSON.stringify({ at: new Date().toISOString(), level, ...fields }));
 
 const config = loadConfig();
-// The paying key holds the float and must never sit on the VPS as an HCS key (PAN-581).
-// When PREFLIGHT_PRIVATE_KEY shares this env, it is compared directly; the mirror node check runs
-// either way. A match throws and the service does not start; a mirror node that is down skips the
-// mirror check, which is logged here and alerted once ntfy is up.
+// The paying key holds the float and must never sit on the VPS as an HCS key (PAN-581) or as the
+// response-signing key (PAN-585). When PREFLIGHT_PRIVATE_KEY shares this env, it is compared
+// directly; the mirror node check runs either way. A match throws and the service does not start;
+// a mirror node that is down skips the mirror check, which is logged here and alerted once ntfy is up.
 const payingKeyText = process.env.PREFLIGHT_PRIVATE_KEY?.trim();
-if (config.hcs && payingKeyText) assertHcsKeysNotPayingKey(parsePrivateKey("PREFLIGHT_PRIVATE_KEY", payingKeyText));
-const hcsKeyCheck = config.hcs ? await checkHcsKeysNotPayingKey(config.mirrorNodeUrl, config.payTo) : null;
-if (hcsKeyCheck?.checked === false) {
-  console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "hcs_paying_key_check_skipped", reason: hcsKeyCheck.reason }));
-} else if (hcsKeyCheck) {
-  log("info", { event: "hcs_paying_key_check_passed", account: config.payTo, mirror: config.mirrorNodeUrl });
+if (payingKeyText) {
+  const payingKey = parsePrivateKey("PREFLIGHT_PRIVATE_KEY", payingKeyText);
+  if (config.hcs) assertHcsKeysNotPayingKey(payingKey);
+  assertSigningKeyNotPayingKey(payingKey);
+}
+const serverKeys = [...(config.hcs ? hcsKeyList() : []), ...(config.signingPrivateKey ? [signingKeyForCheck(config.signingPrivateKey)] : [])];
+const serverKeyNames = serverKeys.map(([name]) => name);
+const payingKeyCheck = serverKeys.length > 0 ? await checkKeysNotPayingKey(config.mirrorNodeUrl, config.payTo, serverKeys) : null;
+if (payingKeyCheck?.checked === false) {
+  console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "paying_key_check_skipped", keys: serverKeyNames, reason: payingKeyCheck.reason }));
+} else if (payingKeyCheck) {
+  log("info", { event: "paying_key_check_passed", keys: serverKeyNames, account: config.payTo, mirror: config.mirrorNodeUrl });
 }
 const db = openDb(config.databasePath);
 assertDbNetwork(db, config.network);
@@ -54,9 +60,9 @@ if (!alertConfig.ntfy) console.warn(JSON.stringify({ at: new Date().toISOString(
 const ntfy = ntfyNotifier(alertConfig.ntfy);
 // Testnet and mainnet may share one ntfy topic, so every alert title names its network.
 const notify: typeof ntfy = (title, message) => ntfy(`${title} [${config.network}]`, message);
-if (hcsKeyCheck?.checked === false) {
-  notify("Preflight: HCS key check skipped", `Started without checking that no HCS key is the paying key: ${hcsKeyCheck.reason}`).catch((err: unknown) => {
-    console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "alert_send_failed", alert: "hcs_paying_key_check_skipped", error: String(err) }));
+if (payingKeyCheck?.checked === false) {
+  notify("Preflight: paying key check skipped", `Started without checking that ${serverKeyNames.join(", ")} is not the paying key: ${payingKeyCheck.reason}`).catch((err: unknown) => {
+    console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "alert_send_failed", alert: "paying_key_check_skipped", error: String(err) }));
   });
 }
 const monitor = createBalanceMonitor({ db, config: alertConfig, notify });
