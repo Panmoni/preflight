@@ -733,9 +733,7 @@ describe("paid address check", () => {
       db,
       facilitators: facilitator,
       signer,
-      tokenCheck: async () => {
-        throw new Error("token check not expected in this test");
-      },
+      tokenCheck: async (input) => fakeOutcome("t1", input),
       addressCheck: (i) => addressCheck(i),
     });
 
@@ -766,6 +764,28 @@ describe("paid address check", () => {
     expect(res.body).toMatchObject({ checkId: "a1", check: "address", account: { id: "0.0.9001" } });
     expect(verifySignedResult(res.body, signer.publicKey)).toBe(true);
     expect(runs).toEqual([{ address: "0.0.9001", tier: "quick" }]);
+    expect(facilitator.settleCalls).toBe(1);
+  });
+
+  it("refuses a payment settled on the token route when replayed on the address route", async () => {
+    const app = make();
+    const both = { tokenId: "0.0.5", address: "0.0.5" };
+    const header = await payFor(app, { body: both });
+    expect((await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(both)).status).toBe(200);
+    const res = await request(app).post(PATH).set("PAYMENT-SIGNATURE", header).send(both);
+    expect(res.status).toBe(402);
+    expect(runs).toHaveLength(0);
+    expect(facilitator.settleCalls).toBe(1);
+  });
+
+  it("serves a replayed address payment its cached result without running again", async () => {
+    const app = make();
+    const header = await payFor(app, { path: PATH, body: ADDRESS });
+    const first = await request(app).post(PATH).set("PAYMENT-SIGNATURE", header).send(ADDRESS);
+    const again = await request(app).post(PATH).set("PAYMENT-SIGNATURE", header).send(ADDRESS);
+    expect(again.status).toBe(200);
+    expect(again.body.checkId).toBe(first.body.checkId);
+    expect(runs).toHaveLength(1);
     expect(facilitator.settleCalls).toBe(1);
   });
 

@@ -171,6 +171,8 @@ as the token check.
 - **Unknown addresses.** An unknown `0.0.x`, or its long-zero `0x` form, blocks: a payment to it
   would fail. An unknown EVM alias warns: a payment would create a new account with no history.
   Label hits still count there, since a sanctioned ETH address usually has no Hedera account yet.
+  As with an unknown token, an unknown address gets its rules answer on either tier with no model
+  call, at the price of the tier asked.
 - **Standard reasons.** Label-set and critical findings keep the rules' own wording, and the
   model is told which reads failed, so it cannot call unread data clean.
 - The response carries `account: {id, evmAddress}` in place of `token`; everything else matches.
