@@ -55,13 +55,23 @@ if (hosting) {
   setInterval(accrue, 3_600_000).unref();
 }
 
-// HCS fees book one row per closed UTC day, on the same hourly beat.
+// HCS fees book one row per closed UTC day, on the same hourly beat. A failure that
+// repeats would leave the books overstating net, so the third in a row alerts, then
+// every 24th (once a day).
+let feeFailures = 0;
 const accrueFees = () => {
   try {
     const written = accrueHcsFees(db, config.network);
+    feeFailures = 0;
     if (written > 0) console.log(JSON.stringify({ at: new Date().toISOString(), level: "info", event: "hcs_fees_accrued", days: written }));
   } catch (err) {
-    console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "hcs_fee_accrual_failed", error: String(err) }));
+    feeFailures++;
+    console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "hcs_fee_accrual_failed", failures: feeFailures, error: String(err) }));
+    if (feeFailures === 3 || (feeFailures > 3 && (feeFailures - 3) % 24 === 0)) {
+      notify("Preflight: HCS fee accrual failing", `${feeFailures} hourly HCS fee accruals in a row failed. Last error: ${String(err)}`).catch(
+        (e: unknown) => console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "alert_send_failed", alert: "hcs_fee_accrual_failing", error: String(e) })),
+      );
+    }
   }
 };
 accrueFees();
