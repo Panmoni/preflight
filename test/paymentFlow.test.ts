@@ -143,6 +143,7 @@ function fakeAddressOutcome(checkId: string, input: AddressCheckInput): AddressC
       findings: [],
       evidence: [],
       llm: "not_used",
+      labels: [],
       labelSetVersion: "none",
       checkedAt: "2026-12-03T00:00:00.000Z",
     },

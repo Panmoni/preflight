@@ -3,6 +3,7 @@
 
 import { DEFAULT_MIRROR_URLS } from "./mirrorNode.js";
 import type { TokenPrice } from "./spend.js";
+import { CURRENT_LABEL_SET } from "./labels/set.js";
 
 import type { EnsNetwork } from "./ens.js";
 
@@ -46,6 +47,7 @@ export interface Config {
   deepinfraPrice: TokenPrice;
   anthropicPrice: TokenPrice;
   llmTimeoutMs: number;
+  /** Frozen label set under labels/sets to load, or "none" to run without one. */
   labelSetVersion: string;
   /** Preflight's own ENS name (Sepolia), once registered. */
   ensName: string | null;
@@ -149,6 +151,13 @@ function agentId(raw: string | null): number | null {
   const n = Number(raw);
   if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n)) throw new Error(`ERC8004_AGENT_ID must be a non-negative integer, got "${raw}"`);
   return n;
+}
+
+/** The label set version is a directory name under labels/sets, so it is held to a safe shape. */
+function labelSetVersion(raw: string | undefined): string {
+  const v = raw?.trim() || CURRENT_LABEL_SET;
+  if (!/^(none|v\d+)$/.test(v)) throw new Error(`LABEL_SET_VERSION must be "none" or a version like v1, got "${v}"`);
+  return v;
 }
 
 function uaid(raw: string | null): string | null {
@@ -441,7 +450,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     deepinfraPrice: tokenPrice(env, "DEEPINFRA_PRICE_USD_PER_MTOK", "DEEPINFRA_MODEL", "deepseek-ai/DeepSeek-V4.1-Flash", "0.20,0.60"),
     anthropicPrice: tokenPrice(env, "ANTHROPIC_PRICE_USD_PER_MTOK", "ANTHROPIC_MODEL", "claude-haiku-5-5", "0.10,0.50"),
     llmTimeoutMs,
-    labelSetVersion: env.LABEL_SET_VERSION || "none",
+    labelSetVersion: labelSetVersion(env.LABEL_SET_VERSION),
     ensName: ensName(optional(env, "ENS_NAME")),
     ensLookup: ensLookup(env),
     booksPublicPayers: publicPayers(optional(env, "BOOKS_PUBLIC_PAYERS")),

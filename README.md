@@ -180,8 +180,10 @@ as the token check.
 
 - **Label evidence decides first.** A tier 1–3 label-set hit blocks. Tier 5 (exposure) warns at
   least, and blocks when other signals add up. Tier 4 (owner-attested clean) allows, unless a
-  tier 1–3 or tier 5 hit or a deleted account outranks it. Until a label set is loaded the response says
-  `labelSetVersion: "none"`, confidence drops to medium, and a reason says no lists were checked.
+  tier 1–3 or tier 5 hit or a deleted account outranks it. Every hit is listed in `labels` with
+  its tier, label, category, source, source URL and the set version. Run with
+  `LABEL_SET_VERSION=none` and the response says `labelSetVersion: "none"`, confidence drops to
+  medium, and a reason says no lists were checked.
 - **Past verdicts are reported, never scored**, so one verdict cannot feed the next.
 - **Unknown addresses.** An unknown `0.0.x`, or its long-zero `0x` form, blocks: a payment to it
   would fail. An unknown EVM alias warns: a payment would create a new account with no history.
@@ -520,10 +522,12 @@ signals decide, and the answer says "no evidence of risk", never "safe".
 
 | Label set | Value |
 | --- | --- |
-| Version | Not frozen yet. Verdicts carry `labelSetVersion: "none"` until v1 is |
-| SHA-256 of `set.csv` | Pending v1 |
-| HCS message holding the hash | Pending v1 |
-| Counts per tier (1 / 2 / 3 / 4 / 5) | Pending v1 |
+| Version | `v1`, frozen from the 2026-12-03 source snapshot |
+| SHA-256 of `set.csv` | `ad65c2e7fde886ea837cacac0003637c47065508a9678d7beaac1cb743dc270a` |
+| HCS message holding the hash | Queued on startup; the sequence number follows once the topic is live |
+| Counts per tier (1 / 2 / 3 / 4 / 5) | 134 / 0 / 0 / 9 / 0 |
+
+Sources, the must-pass list and how to rebuild or cut a version: [`labels/README.md`](labels/README.md).
 
 ## Identity
 

@@ -173,7 +173,7 @@ describe("loadConfig", () => {
       llmTimeoutMs: 4000,
       deepinfraApiKey: undefined,
       anthropicApiKey: undefined,
-      labelSetVersion: "none",
+      labelSetVersion: "v1",
     });
   });
 
@@ -185,6 +185,12 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...base, FACILITATOR_URLS: "http://facilitator.example" })).toThrow(/https/);
     expect(() => loadConfig({ ...base, FACILITATOR_URLS: "https://u:p@facilitator.example" })).toThrow(/credentials/);
     expect(loadConfig(base).facilitatorUrls).toEqual(["https://x402.org/facilitator"]);
+  });
+
+  it("takes LABEL_SET_VERSION as none or vN, and nothing that could leave labels/sets", () => {
+    expect(loadConfig({ ...base, LABEL_SET_VERSION: "none" }).labelSetVersion).toBe("none");
+    expect(loadConfig({ ...base, LABEL_SET_VERSION: "v2" }).labelSetVersion).toBe("v2");
+    expect(() => loadConfig({ ...base, LABEL_SET_VERSION: "../v1" })).toThrow(/LABEL_SET_VERSION/);
   });
 
   it("refuses a Standard price below Quick", () => {

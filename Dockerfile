@@ -17,6 +17,8 @@ ENV NODE_ENV=production
 COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
+# The frozen label sets (not the source snapshots); loaded from labels/sets relative to /app.
+COPY labels/sets ./labels/sets
 # The SQLite file lives on a host volume mounted here (see config/deploy.yml).
 RUN mkdir -p /app/data && chown node:node /app/data
 USER node

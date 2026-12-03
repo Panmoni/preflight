@@ -1,12 +1,13 @@
 // Entry point: load config, open the database, start the balance alert, the HCS worker and
 // the HTTP server.
 
+import { resolve } from "node:path";
 import { HTTPFacilitatorClient } from "@x402/core/server";
 import { getDefaultAsset } from "@x402/hedera";
 import { createAgentRegistry } from "./agentRegistry.js";
 import { createApp, createDefaultPolicy } from "./app.js";
 import { createBalanceMonitor, loadBalanceAlertConfig, ntfyNotifier } from "./balanceAlert.js";
-import { createAddressCheck, pastVerdictsFromDb } from "./checks/address.js";
+import { createAddressCheck, pastVerdictsFromDb, type LabelSet } from "./checks/address.js";
 import { createAgentCheck } from "./checks/agent.js";
 import { createTokenCheck } from "./checks/token.js";
 import { createTxCheck } from "./checks/tx.js";
@@ -20,6 +21,8 @@ import { anthropicWriter, capWriter, deepInfraWriter, type LlmUsage, type Reason
 import { createMirrorNode, createTxReader, DEFAULT_MIRROR_URLS } from "./mirrorNode.js";
 import { createSigner } from "./signing.js";
 import { createSpendCap } from "./spendCap.js";
+import { queueLabelSetHash } from "./labels/publish.js";
+import { loadLabelSet } from "./labels/set.js";
 
 const log = (level: "info" | "warn", fields: Record<string, unknown>) =>
   console.log(JSON.stringify({ at: new Date().toISOString(), level, ...fields }));
@@ -107,8 +110,16 @@ const llmHooks = {
 };
 
 const tokenCheck = createTokenCheck({ network: config.network, mirror, writers, labelSetVersion: config.labelSetVersion, ...llmHooks });
-// No label set is loaded yet (PAN-551), so address results say "none" and note that no lists were checked.
-const addressCheck = createAddressCheck({ network: config.network, mirror, writers, labels: null, pastVerdicts: pastVerdictsFromDb(db, config.network), ...llmHooks });
+// The frozen label set: a set.csv whose hash differs from its manifest stops startup. Its hash is
+// queued for HCS once per version. LABEL_SET_VERSION=none runs without one, and address answers say so.
+let labels: LabelSet | null = null;
+if (config.labelSetVersion !== "none") {
+  const loaded = loadLabelSet(resolve("labels"), config.labelSetVersion, config.network);
+  labels = loaded.set;
+  const queued = queueLabelSetHash(db, config.hcsTopicId, config.network, loaded.manifest);
+  log("info", { event: "label_set_loaded", version: loaded.manifest.version, sha256: loaded.manifest.sha256, rows: loaded.manifest.rows, hcsQueued: queued });
+}
+const addressCheck = createAddressCheck({ network: config.network, mirror, writers, labels, pastVerdicts: pastVerdictsFromDb(db, config.network), ...llmHooks });
 const txCheck = createTxCheck({ network: config.network, mirror, writers, ...llmHooks });
 
 // ERC-8004 lives on Hedera testnet only, so agent identities are read there whichever network Preflight serves.
