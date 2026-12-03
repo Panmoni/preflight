@@ -127,6 +127,8 @@ describe("buildRows", () => {
   };
   const mirror: MirrorGet = async (path) => {
     const r = responses[path];
+    // Hop tracing reads every tier 1-3 account's transfers; with no fixture, it made none.
+    if (!r && path.includes("transactiontype=CRYPTOTRANSFER")) return { status: 200, body: { transactions: [], links: { next: null } } };
     if (!r) throw new Error(`unexpected mirror read ${path}`);
     return r;
   };
@@ -164,6 +166,8 @@ describe("buildRows", () => {
       uk: { designations: 1, evmAddresses: 1, evmOnHedera: 1 },
       issuers: [{ symbol: "USDC", freezeTxs: 2, kycRevokeTxs: 0, frozenNow: 1, kycRevokedNow: 0 }],
       mustPass: { listed: 2, verified: 1 },
+      exploits: { listed: 0, confirmed: 0, unconfirmed: [] },
+      hops: { seeds: 2, oneHop: 0, twoHop: 0 },
     });
   });
 
@@ -198,5 +202,123 @@ describe("buildRows", () => {
   ])("stops on a mirror-node error in %s instead of building a thinner set", async (_, failingPath, status) => {
     const failing: MirrorGet = async (path) => (path === failingPath ? { status, body: {} } : mirror(path));
     await expect(buildRows({ ofacXml: OFAC, ukXml: UK, curated, mirror: failing })).rejects.toThrow(String(status));
+  });
+
+  describe("tier 3 and tier 5", () => {
+    const T0 = "1764800000.000000001";
+    const exploit = (account: string, txId: string) => ({
+      account,
+      category: "exploit",
+      name: `Test exploit attacker ${account}`,
+      txId,
+      sourceUrl: "https://example.org/post-mortem",
+      sourceDate: "2025-12-04",
+    });
+    const withExploits: Curated = {
+      ...curated,
+      exploits: [exploit("0.0.7001", "0.0.7001-1764799990-1"), exploit("0.0.7002", "0.0.7002-1764799990-2"), exploit("0.0.7003", "0.0.7003-1764799990-3")],
+    };
+    const scan = (account: string, since: string) =>
+      `/api/v1/transactions?account.id=${account}&transactiontype=CRYPTOTRANSFER&result=success&limit=100&order=asc&timestamp=gte:${since}`;
+    const hour = (ts: string) => `/api/v1/network/exchangerate?timestamp=${Math.floor(Number(ts.split(".")[0]) / 3600) * 3600}`;
+    const hbarTx = (n: number, from: string, to: string, tinybar: number, extra: Array<{ account: string; amount: number }> = []) => ({
+      transaction_id: `${from}-1-${n}`,
+      consensus_timestamp: `176480000${n}.000000000`,
+      transfers: [{ account: from, amount: -tinybar - 100 }, { account: to, amount: tinybar }, { account: "0.0.3", amount: 100 }, ...extra],
+    });
+    const tokenTx = (n: number, from: string, to: string, token: string, units: number) => ({
+      transaction_id: `${from}-1-${n}`,
+      consensus_timestamp: `176480000${n}.000000000`,
+      transfers: [{ account: from, amount: -100 }, { account: "0.0.3", amount: 100 }],
+      token_transfers: [
+        { token_id: token, account: from, amount: -units },
+        { token_id: token, account: to, amount: units },
+      ],
+    });
+    const page = (transactions: unknown[], next: string | null = null) => ({ status: 200, body: { transactions, links: { next } } });
+    const hopResponses: Record<string, { status: number; body: unknown }> = {
+      // 0.0.7001 confirmed as a receiver; 0.0.7002's transaction is missing; 0.0.7003's does not name it.
+      "/api/v1/transactions/0.0.7001-1764799990-1": {
+        status: 200,
+        body: { transactions: [{ result: "SUCCESS", transaction_id: "0.0.1234-1764799990-1", consensus_timestamp: T0, transfers: [{ account: "0.0.7001", amount: 5 }] }] },
+      },
+      "/api/v1/transactions/0.0.7002-1764799990-2": { status: 404, body: {} },
+      "/api/v1/transactions/0.0.7003-1764799990-3": {
+        status: 200,
+        body: { transactions: [{ result: "SUCCESS", transaction_id: "0.0.1234-1764799990-3", consensus_timestamp: T0, transfers: [{ account: "0.0.1234", amount: 5 }] }] },
+      },
+      [scan("0.0.7001", T0)]: page([
+        hbarTx(1, "0.0.7001", "0.0.8001", 500_000_000_000), // 5,000 HBAR at 12 cents = $600.00
+        hbarTx(2, "0.0.7001", "0.0.8002", 1_000_000_000), // 10 HBAR = $1.20: dust
+        tokenTx(3, "0.0.7001", "0.0.8003", "0.0.456858", 1_000_000_000), // 1,000 USDC to a contract
+        tokenTx(4, "0.0.7001", "0.0.3045981", "0.0.456858", 500_000_000), // must-pass
+        tokenTx(5, "0.0.7001", "0.0.8004", "0.0.731861", 9_000_000_000), // a token Preflight cannot price
+        tokenTx(6, "0.0.7001", "0.0.8005", "0.0.456858", 200_000_000), // 200 USDC to a busy account
+        // Another sender pays 0.0.8006 1M HBAR; 0.0.7001 sent 1 tinybar, so 0.0.8006 and 0.0.9999 are dust, not its payees.
+        hbarTx(7, "0.0.9999", "0.0.8006", 100_000_000_000_000, [{ account: "0.0.7001", amount: -1 }, { account: "0.0.9999", amount: 1 }]),
+      ]),
+      [hour("1764800001.0")]: { status: 200, body: { current_rate: { cent_equivalent: 12, hbar_equivalent: 1 } } },
+      [scan("0.0.8001", "1764800001.000000000")]: page([tokenTx(8, "0.0.8001", "0.0.8101", "0.0.456858", 300_000_000)]),
+      [scan("0.0.8005", "1764800006.000000000")]: page([], scan("0.0.8005", "1764800006.000000000")),
+      "/api/v1/contracts/0.0.8001": { status: 404, body: {} },
+      "/api/v1/contracts/0.0.8003": { status: 200, body: { contract_id: "0.0.8003" } },
+      "/api/v1/contracts/0.0.8005": { status: 404, body: {} },
+      "/api/v1/contracts/0.0.8101": { status: 404, body: {} },
+    };
+    const hopMirror: MirrorGet = async (path) => hopResponses[path] ?? mirror(path);
+
+    it("keeps a reported exploit only when its named transaction succeeded and names the account", async () => {
+      const { rows, counts } = await buildRows({ ofacXml: OFAC, ukXml: UK, curated: withExploits, mirror: hopMirror });
+      expect(rows.filter((r) => r.tier === 3)).toEqual([
+        {
+          address: "hedera:mainnet:0.0.7001",
+          label: "illicit",
+          category: "exploit",
+          tier: 3,
+          source: "Test exploit attacker 0.0.7001; transaction 0.0.7001-1764799990-1 confirmed on the mirror node",
+          sourceUrl: "https://example.org/post-mortem",
+          sourceDate: "2025-12-04",
+          onchainVerified: true,
+        },
+      ]);
+      expect(counts).toMatchObject({ exploits: { listed: 3, confirmed: 1, unconfirmed: ["0.0.7002 0.0.7002-1764799990-2", "0.0.7003 0.0.7003-1764799990-3"] } });
+    });
+
+    it("traces payments of $100 or more 1 and 2 hops out, storing the transaction path", async () => {
+      const { rows, counts } = await buildRows({ ofacXml: OFAC, ukXml: UK, curated: withExploits, mirror: hopMirror });
+      const path1 = "0.0.7001 -[$600.00 HBAR, 0.0.7001-1-1]-> 0.0.8001";
+      expect(rows.filter((r) => r.tier === 5)).toEqual([
+        {
+          address: "hedera:mainnet:0.0.8001",
+          label: "exposure-1hop",
+          category: "from:illicit:exploit",
+          tier: 5,
+          source: `1 hop from 0.0.7001 (tier 3 illicit, exploit). Path: ${path1}`,
+          sourceUrl: "https://hashscan.io/mainnet/transaction/1764800001.000000000",
+          sourceDate: "2025-12-03",
+          onchainVerified: true,
+        },
+        expect.objectContaining({
+          address: "hedera:mainnet:0.0.8101",
+          label: "exposure-2hop",
+          category: "from:illicit:exploit",
+          source: `2 hops from 0.0.7001 (tier 3 illicit, exploit). Path: ${path1} -[$300.00 USDC, 0.0.8001-1-8]-> 0.0.8101`,
+        }),
+      ]);
+      expect(counts).toMatchObject({
+        tiers: { "3": 1, "5": 2 },
+        hops: { oneHop: 1, twoHop: 1, dustSkipped: 3, unpricedSkipped: 1, stoppedMustPass: 1, stoppedContract: 1, stoppedBusy: ["0.0.8005"], seedsTruncated: [] },
+      });
+    });
+
+    it("stops on a mirror-node error while tracing instead of building a thinner set", async () => {
+      const failing: MirrorGet = async (path) => (path === hour("1764800001.0") ? { status: 503, body: {} } : hopMirror(path));
+      await expect(buildRows({ ofacXml: OFAC, ukXml: UK, curated: withExploits, mirror: failing })).rejects.toThrow("503");
+    });
+
+    it("refuses an exploit entry with a malformed transaction ID", async () => {
+      const bad: Curated = { ...curated, exploits: [exploit("0.0.7001", "0.0.7001@1764799990.1")] };
+      await expect(buildRows({ ofacXml: OFAC, ukXml: UK, curated: bad, mirror: hopMirror })).rejects.toThrow(/bad transaction ID/);
+    });
   });
 });

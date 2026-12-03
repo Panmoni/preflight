@@ -7,8 +7,13 @@
 // Tier 2: freezes and KYC revocations by named issuers, read from the issuer's
 //   own accounts' transactions and confirmed against the account's current
 //   token status. A random token's freeze key is a token risk, not a label.
+// Tier 3: exploits and scams from public reports in curated.json, kept only when
+//   the report's named transaction succeeded on the mirror node and names the account.
 // Tier 4: must-pass accounts and contracts from curated.json, each confirmed on
 //   the mirror node. Sources are listed in labels/README.md.
+// Tier 5: accounts paid $100 or more, 1 or 2 hops out from a tier 1-3 Hedera
+//   account, in HBAR or USDC. Tracing stops at must-pass accounts, contracts (DEXs,
+//   bridges), system accounts and accounts too busy to scan (exchanges).
 
 import { isEvmAddress, isHbarAccount, parseOfacSdn, parseUkSanctions } from "./sanctions.js";
 import type { LabelRow } from "./set.js";
@@ -18,6 +23,8 @@ export interface Curated {
   issuers: Array<{ token: string; symbol: string; issuer: string; accounts: string[]; sourceUrl: string }>;
   /** Tier 4: owner-attested or protocol infrastructure accounts. */
   mustPass: Array<{ account: string; kind: "account" | "contract"; category: string; name: string; sourceUrl: string; sourceDate: string }>;
+  /** Tier 3: accounts a public report ties to an exploit or scam, with the transaction it names. Absent before v2. */
+  exploits?: Array<{ account: string; category: string; name: string; txId: string; sourceUrl: string; sourceDate: string }>;
 }
 
 export interface MirrorResponse {
@@ -75,8 +82,128 @@ async function allTransactions(mirror: MirrorGet, first: string): Promise<Array<
 /** "1733212345.123456789" to "2024-12-03". */
 const consensusDate = (ts: string) => new Date(Number(ts.split(".")[0]) * 1000).toISOString().slice(0, 10);
 
+const TX_ID = /^0\.0\.(0|[1-9]\d*)-\d+-\d+$/;
+const hashscanTx = (ts: string) => `https://hashscan.io/mainnet/transaction/${ts}`;
+
+/** True when the account pays for, is the entity of, or moves value in the transaction. */
+function involves(tx: Record<string, unknown>, account: string): boolean {
+  if (typeof tx.transaction_id === "string" && tx.transaction_id.startsWith(`${account}-`)) return true;
+  if (tx.entity_id === account) return true;
+  const lists = [tx.transfers, tx.token_transfers, tx.nft_transfers].filter(Array.isArray) as unknown[][];
+  return lists.some((l) => l.map(obj).some((t) => t.account === account || t.sender_account_id === account || t.receiver_account_id === account));
+}
+
+/** The successful transaction with this ID that involves the account, or null when the mirror node shows none. */
+async function confirmedTx(mirror: MirrorGet, txId: string, account: string): Promise<Record<string, unknown> | null> {
+  const path = `/api/v1/transactions/${txId}`;
+  const r = await mirror(path);
+  if (r.status === 404) return null;
+  if (r.status !== 200) throw new Error(`mirror node answered ${r.status} for ${path}`);
+  const txs = obj(r.body).transactions;
+  if (!Array.isArray(txs)) throw new Error(`no transactions array for ${path}`);
+  return txs.map(obj).find((tx) => tx.result === "SUCCESS" && typeof tx.consensus_timestamp === "string" && involves(tx, account)) ?? null;
+}
+
+// Tier 5 hop tracing.
+const USDC_MAINNET = "0.0.456858"; // 6 decimals, priced at $1
+const DUST_CENTS = 10_000n; // transfers under $100 are skipped: dusting taints innocent accounts
+const HOP_MAX_PAGES = 10; // an account with more than 1,000 transfers to scan is treated as an exchange
+const SYSTEM_MAX = 1000; // 0.0.1-0.0.1000 are nodes and fee accounts
+
+/** A tier 1-3 account, or an account found 1 hop out, that tracing starts from. */
+interface Seed {
+  account: string;
+  /** Consensus timestamp from which the account's payments count. "0" means its whole history. */
+  since: string;
+  /** Text for the source column, e.g. "0.0.5 (tier 3 illicit, exploit)". */
+  origin: string;
+  /** The seed's label and category, e.g. "illicit:exploit"; a tier 5 row's category is "from:" plus this. */
+  taint: string;
+  /** Path so far, e.g. "0.0.5 -[$200.00 HBAR, 0.0.5-1-2]-> 0.0.9". Empty for a tier 1-3 seed. */
+  path: string;
+}
+
+interface Payment {
+  to: string;
+  txId: string;
+  at: string;
+  /** Amount in cents, or null for a token Preflight cannot price. */
+  cents: bigint | null;
+  asset: string;
+}
+
+/** Up to HOP_MAX_PAGES pages of the account's successful crypto transfers since a timestamp, oldest first. */
+async function transfersSince(mirror: MirrorGet, account: string, since: string): Promise<{ txs: Array<Record<string, unknown>>; busy: boolean }> {
+  const txs: Array<Record<string, unknown>> = [];
+  let path: string | null =
+    `/api/v1/transactions?account.id=${account}&transactiontype=CRYPTOTRANSFER&result=success&limit=100&order=asc` + (since === "0" ? "" : `&timestamp=gte:${since}`);
+  for (let pages = 0; path !== null; pages++) {
+    if (pages >= HOP_MAX_PAGES) return { txs, busy: true };
+    const r = await mirror(path);
+    if (r.status !== 200) throw new Error(`mirror node answered ${r.status} for ${path}`);
+    const body = obj(r.body);
+    if (!Array.isArray(body.transactions)) throw new Error(`no transactions array for ${path}`);
+    txs.push(...(body.transactions as unknown[]).map(obj));
+    const next = obj(body.links).next;
+    path = typeof next === "string" && next.startsWith("/api/v1/") ? next : null;
+  }
+  return { txs, busy: false };
+}
+
+/** Every payment out of `from` in these transactions, HBAR and USDC priced in cents. */
+async function paymentsOut(mirror: MirrorGet, from: string, txs: Array<Record<string, unknown>>, rates: Map<string, [bigint, bigint]>): Promise<Payment[]> {
+  const out: Payment[] = [];
+  const rate = async (ts: string): Promise<[bigint, bigint]> => {
+    // One rate per hour: Hedera's exchange rate file changes hourly.
+    const hour = String(Math.floor(Number(ts.split(".")[0]) / 3600) * 3600);
+    if (!rates.has(hour)) {
+      const path = `/api/v1/network/exchangerate?timestamp=${hour}`;
+      const r = await mirror(path);
+      if (r.status !== 200) throw new Error(`mirror node answered ${r.status} for ${path}`);
+      const cur = obj(obj(r.body).current_rate);
+      if (typeof cur.cent_equivalent !== "number" || typeof cur.hbar_equivalent !== "number" || cur.hbar_equivalent <= 0) throw new Error(`no exchange rate for ${path}`);
+      rates.set(hour, [BigInt(cur.cent_equivalent), BigInt(cur.hbar_equivalent)]);
+    }
+    return rates.get(hour)!;
+  };
+  const amount = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? BigInt(Math.trunc(v)) : 0n);
+  // A recipient is credited at most what `from` itself sent in the transaction, so another
+  // sender in the same transfer list never makes `from` look like the payer.
+  const sum = (moves: Array<Record<string, unknown>>, account: string) => moves.filter((t) => t.account === account).reduce((a, t) => a + amount(t.amount), 0n);
+  const min = (a: bigint, b: bigint) => (a < b ? a : b);
+  for (const tx of txs) {
+    const txId = tx.transaction_id;
+    const at = tx.consensus_timestamp;
+    if (typeof txId !== "string" || typeof at !== "string") continue;
+    const hbar = (Array.isArray(tx.transfers) ? tx.transfers : []).map(obj);
+    const hbarOut = -sum(hbar, from);
+    if (hbarOut > 0n) {
+      for (const t of hbar) {
+        if (t.account === from || typeof t.account !== "string" || amount(t.amount) <= 0n) continue;
+        const [cents, hbars] = await rate(at);
+        out.push({ to: t.account, txId, at, cents: (min(amount(t.amount), hbarOut) * cents) / (hbars * 100_000_000n), asset: "HBAR" });
+      }
+    }
+    const tokens = (Array.isArray(tx.token_transfers) ? tx.token_transfers : []).map(obj);
+    for (const token of new Set(tokens.map((t) => t.token_id))) {
+      const moves = tokens.filter((t) => t.token_id === token);
+      const tokenOut = -sum(moves, from);
+      if (typeof token !== "string" || tokenOut <= 0n) continue;
+      for (const t of moves) {
+        if (t.account === from || typeof t.account !== "string" || amount(t.amount) <= 0n) continue;
+        const usdc = token === USDC_MAINNET;
+        out.push({ to: t.account, txId, at, cents: usdc ? min(amount(t.amount), tokenOut) / 10_000n : null, asset: usdc ? "USDC" : token });
+      }
+    }
+  }
+  return out;
+}
+
+const dollars = (cents: bigint) => `$${cents / 100n}.${String(cents % 100n).padStart(2, "0")}`;
+
 export async function buildRows({ ofacXml, ukXml, curated, mirror }: BuildInputs): Promise<BuildOutput> {
   const rows: LabelRow[] = [];
+  const seeds: Seed[] = [];
   const onHedera = new Map<string, boolean>();
   const evmOnHedera = async (address: string) => {
     if (!onHedera.has(address)) onHedera.set(address, await exists(mirror, `/api/v1/accounts/${address}?transactions=false`));
@@ -175,12 +302,37 @@ export async function buildRows({ ofacXml, ukXml, curated, mirror }: BuildInputs
         category: `${action.type === "TOKENFREEZE" ? "frozen" : "kyc-revoked"}:${issuer.symbol}`,
         tier: 2,
         source: `${issuer.issuer} ${action.type === "TOKENFREEZE" ? "froze" : "revoked KYC on"} ${issuer.symbol} (${issuer.token}) for this account in transaction ${action.txId}`,
-        sourceUrl: `https://hashscan.io/mainnet/transaction/${action.at}`,
+        sourceUrl: hashscanTx(action.at),
         sourceDate: consensusDate(action.at),
         onchainVerified: true,
       });
+      seeds.push({ account: target, since: action.at, origin: `${target} (tier 2 issuer-frozen, ${issuer.symbol})`, taint: `issuer-frozen:${issuer.symbol}`, path: "" });
     }
     issuerCounts.push({ token: issuer.token, symbol: issuer.symbol, issuer: issuer.issuer, freezeTxs, kycRevokeTxs, frozenNow, kycRevokedNow: revokedNow });
+  }
+
+  // Tier 3: exploits and scams from public reports, kept only once the named transaction is confirmed.
+  const exploits = curated.exploits ?? [];
+  const unconfirmed: string[] = [];
+  for (const e of exploits) {
+    if (!HEDERA_ID.test(e.account)) throw new Error(`exploit entry ${e.name} has a bad account ID "${e.account}"`);
+    if (!TX_ID.test(e.txId)) throw new Error(`exploit entry ${e.name} has a bad transaction ID "${e.txId}"`);
+    const tx = await confirmedTx(mirror, e.txId, e.account);
+    if (!tx) {
+      unconfirmed.push(`${e.account} ${e.txId}`);
+      continue;
+    }
+    rows.push({
+      address: `hedera:mainnet:${e.account}`,
+      label: "illicit",
+      category: e.category,
+      tier: 3,
+      source: `${e.name}; transaction ${e.txId} confirmed on the mirror node`,
+      sourceUrl: e.sourceUrl,
+      sourceDate: e.sourceDate,
+      onchainVerified: true,
+    });
+    seeds.push({ account: e.account, since: tx.consensus_timestamp as string, origin: `${e.account} (tier 3 illicit, ${e.category})`, taint: `illicit:${e.category}`, path: "" });
   }
 
   // Tier 4: must-pass accounts and contracts.
@@ -199,6 +351,75 @@ export async function buildRows({ ofacXml, ukXml, curated, mirror }: BuildInputs
       sourceDate: m.sourceDate,
       onchainVerified: verified,
     });
+  }
+
+  // Tier 5: exposure 1-2 hops out from every tier 1-3 account on Hedera mainnet.
+  for (const r of rows.filter((x) => x.tier === 1 && x.onchainVerified)) {
+    // The EVM lookup is the same path tier 1 already read, so it adds nothing to the snapshot.
+    const account = r.address.startsWith("0x")
+      ? obj((await mirror(`/api/v1/accounts/${r.address}?transactions=false`)).body).account
+      : r.address.slice("hedera:mainnet:".length);
+    if (typeof account === "string" && HEDERA_ID.test(account)) seeds.push({ account, since: "0", origin: `${account} (tier 1 sanctioned)`, taint: "sanctioned", path: "" });
+  }
+  const stopAt = new Set(curated.mustPass.map((m) => m.account));
+  const decided = new Set<string>();
+  let frontier = seeds.filter((s) => !decided.has(s.account) && decided.add(s.account));
+  const rates = new Map<string, [bigint, bigint]>();
+  const hops = { seeds: frontier.length, oneHop: 0, twoHop: 0, dustSkipped: 0, unpricedSkipped: 0, stoppedMustPass: 0, stoppedContract: 0, stoppedBusy: [] as string[], seedsTruncated: [] as string[] };
+  const scanned = new Map<string, Array<Record<string, unknown>>>();
+  for (const hop of [1, 2] as const) {
+    const next: Seed[] = [];
+    for (const from of frontier) {
+      let txs = scanned.get(from.account);
+      if (!txs) {
+        const scan = await transfersSince(mirror, from.account, from.since);
+        if (scan.busy) hops.seedsTruncated.push(from.account);
+        txs = scan.txs;
+      }
+      for (const p of await paymentsOut(mirror, from.account, txs, rates)) {
+        if (decided.has(p.to) || !HEDERA_ID.test(p.to) || Number(p.to.slice(4)) <= SYSTEM_MAX) continue;
+        if (p.cents === null) {
+          hops.unpricedSkipped++;
+          continue;
+        }
+        if (p.cents < DUST_CENTS) {
+          hops.dustSkipped++;
+          continue;
+        }
+        decided.add(p.to);
+        if (stopAt.has(p.to)) {
+          hops.stoppedMustPass++;
+          continue;
+        }
+        if (await exists(mirror, `/api/v1/contracts/${p.to}`)) {
+          hops.stoppedContract++;
+          continue;
+        }
+        // An account with too many transfers to scan is an exchange or similar hub: neither labelled nor traced.
+        const scan = await transfersSince(mirror, p.to, p.at);
+        if (scan.busy) {
+          hops.stoppedBusy.push(p.to);
+          continue;
+        }
+        const path = `${from.path || from.account} -[${dollars(p.cents)} ${p.asset}, ${p.txId}]-> ${p.to}`;
+        rows.push({
+          address: `hedera:mainnet:${p.to}`,
+          label: `exposure-${hop}hop`,
+          category: `from:${from.taint}`,
+          tier: 5,
+          source: `${hop} hop${hop === 1 ? "" : "s"} from ${from.origin}. Path: ${path}`,
+          sourceUrl: hashscanTx(p.at),
+          sourceDate: consensusDate(p.at),
+          onchainVerified: true,
+        });
+        if (hop === 1) {
+          hops.oneHop++;
+          scanned.set(p.to, scan.txs);
+          next.push({ account: p.to, since: p.at, origin: from.origin, taint: from.taint, path });
+        } else hops.twoHop++;
+      }
+    }
+    frontier = next;
   }
 
   const tiers: Record<string, number> = { "1": 0, "2": 0, "3": 0, "4": 0, "5": 0 };
@@ -227,6 +448,8 @@ export async function buildRows({ ofacXml, ukXml, curated, mirror }: BuildInputs
       },
       issuers: issuerCounts,
       mustPass: { listed: curated.mustPass.length, verified: mustPassVerified },
+      exploits: { listed: exploits.length, confirmed: exploits.length - unconfirmed.length, unconfirmed },
+      hops,
     },
   };
 }
