@@ -15,7 +15,8 @@ if (!process.env.PUBLIC_BASE_URL?.trim()) {
 const facilitators = config.facilitatorUrls.map((url) => new HTTPFacilitatorClient({ url }));
 const alertConfig = loadBalanceAlertConfig();
 if (!alertConfig.ntfy) console.warn("NTFY_TOPIC is not set: balance alerts go to the log only");
-createBalanceMonitor({ db, config: alertConfig, notify: ntfyNotifier(alertConfig.ntfy) }).start();
+const monitor = createBalanceMonitor({ db, config: alertConfig, notify: ntfyNotifier(alertConfig.ntfy) });
+monitor.start();
 
 // Hosting accrues one ledger row per day: at boot, then hourly to pick up each new day.
 const hosting = config.hosting;
@@ -32,6 +33,21 @@ if (hosting) {
   setInterval(accrue, 3_600_000).unref();
 }
 
-createApp({ config, db, facilitators }).listen(config.port, () => {
+const server = createApp({ config, db, facilitators }).listen(config.port, () => {
   console.log(`preflight listening on :${config.port} (${config.network}, pay to ${config.payTo})`);
 });
+
+// Node runs as PID 1 in the container, where an unhandled SIGTERM is ignored. Stop cleanly
+// so a Kamal deploy does not wait out its stop timeout and then SIGKILL mid-request.
+function shutdown(signal: string) {
+  console.log(`preflight stopping on ${signal}`);
+  monitor.stop();
+  server.close(() => {
+    db.close();
+    process.exit(0);
+  });
+  server.closeIdleConnections();
+  setTimeout(() => process.exit(1), 10_000).unref();
+}
+process.once("SIGTERM", () => shutdown("SIGTERM"));
+process.once("SIGINT", () => shutdown("SIGINT"));
