@@ -1,0 +1,51 @@
+{
+  "name": "preflight-agent",
+  "version": "0.1.0",
+  "description": "Hedera Agent Kit plugin and fetch client for Preflight: x402-paid risk checks on Hedera tokens and addresses, paid from your own account.",
+  "license": "MIT",
+  "type": "module",
+  "keywords": ["hedera", "hedera-agent-kit", "x402", "agent", "risk", "hts"],
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./fetch": {
+      "types": "./dist/fetch.d.ts",
+      "default": "./dist/fetch.js"
+    }
+  },
+  "files": ["dist", "README.md", "LICENSE"],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "prepublishOnly": "pnpm typecheck && pnpm test && pnpm build"
+  },
+  "dependencies": {
+    "@x402/core": "2.33.0",
+    "@x402/fetch": "2.33.0",
+    "@x402/hedera": "2.33.0"
+  },
+  "peerDependencies": {
+    "@hashgraph/hedera-agent-kit": "^4.0.0",
+    "@hiero-ledger/sdk": "^2.90.1",
+    "zod": "^4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@hashgraph/hedera-agent-kit": { "optional": true },
+    "@hiero-ledger/sdk": { "optional": true },
+    "zod": { "optional": true }
+  },
+  "devDependencies": {
+    "@hashgraph/hedera-agent-kit": "4.2.0",
+    "@hiero-ledger/sdk": "2.90.1",
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "zod": "4.6.7"
+  }
+}
