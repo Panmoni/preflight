@@ -1,6 +1,6 @@
 import { PrivateKey } from "@hiero-ledger/sdk";
 import { describe, expect, it } from "vitest";
-import { checkKeysNotPayingKey, createHieroPublisher, hcsKeyList, parsePrivateKey, signingKeyForCheck } from "../src/hcsHiero.js";
+import { checkKeysNotPayingKey, checkServerKeysNotPayingKeys, createHieroPublisher, hcsKeyList, parsePrivateKey, signingKeyForCheck } from "../src/hcsHiero.js";
 import { createSigner } from "../src/signing.js";
 
 const ecdsa = PrivateKey.generateECDSA();
@@ -180,5 +180,70 @@ describe("checkKeysNotPayingKey", () => {
       throw new Error("must not be called");
     }) as typeof fetch;
     await expect(check({ HCS_OPERATOR_KEY: "nope" }, never)).rejects.toThrow(/HCS_OPERATOR_KEY is not/);
+  });
+});
+
+describe("checkServerKeysNotPayingKeys", () => {
+  const demoAccount = "0.0.6006";
+  const mainAccount = "0.0.7007";
+  const mirror = "https://mirror.test";
+  const demoPaying = PrivateKey.generateED25519();
+  const mainPaying = PrivateKey.generateECDSA();
+  // Answers each account with its own paying key, or with a 503 when that account is listed as down.
+  const mirrorFor = (down: string[] = []) => {
+    const asked: string[] = [];
+    const fetchImpl = (async (url: string | URL | Request) => {
+      const account = String(url).split("/").pop() ?? "";
+      asked.push(account);
+      if (down.includes(account)) return new Response("busy", { status: 503 });
+      const key = account === mainAccount ? { _type: "ECDSA_SECP256K1", key: mainPaying.publicKey.toStringRaw() } : { _type: "ED25519", key: demoPaying.publicKey.toStringRaw() };
+      return new Response(JSON.stringify({ account, key }));
+    }) as typeof fetch;
+    return { asked, fetchImpl };
+  };
+  const distinctKeys = () => [signingKeyForCheck(PrivateKey.generateED25519().toStringDer())];
+
+  it("refuses a demo key that is the main agent's paying key, though the demo's own account passes it", async () => {
+    const { asked, fetchImpl } = mirrorFor();
+    const keys = [...hcsKeyList({ HCS_OPERATOR_KEY: mainPaying.toStringDer() })];
+    await expect(checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, keys, fetchImpl)).rejects.toThrow(
+      /HCS_OPERATOR_KEY is the paying key of 0\.0\.7007 \(MAIN_AGENT_ACCOUNT_ID\)/,
+    );
+    expect(asked).toEqual([demoAccount, mainAccount]);
+    // The same seed reused as the response-signing key is refused too.
+    await expect(
+      checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, [signingKeyForCheck(PrivateKey.fromBytesED25519(mainPaying.toBytesRaw()).toStringDer())], fetchImpl),
+    ).rejects.toThrow(/SIGNING_PRIVATE_KEY is the paying key of 0\.0\.7007/);
+  });
+
+  it("checks both accounts on a demo instance and only its own on the main instance", async () => {
+    const demo = mirrorFor();
+    await expect(checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, distinctKeys(), demo.fetchImpl)).resolves.toEqual([
+      { accountVar: "PREFLIGHT_ACCOUNT_ID", account: demoAccount, checked: true },
+      { accountVar: "MAIN_AGENT_ACCOUNT_ID", account: mainAccount, checked: true },
+    ]);
+    const main = mirrorFor();
+    await expect(checkServerKeysNotPayingKeys(mirror, demoAccount, null, distinctKeys(), main.fetchImpl)).resolves.toEqual([
+      { accountVar: "PREFLIGHT_ACCOUNT_ID", account: demoAccount, checked: true },
+    ]);
+    expect(main.asked).toEqual([demoAccount]);
+  });
+
+  it("skips only the account the mirror node could not answer for, and still refuses on the other", async () => {
+    const { fetchImpl } = mirrorFor([demoAccount]);
+    const results = await checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, distinctKeys(), fetchImpl);
+    expect(results).toEqual([
+      { accountVar: "PREFLIGHT_ACCOUNT_ID", account: demoAccount, checked: false, reason: `mirror node returned 503 for ${demoAccount}` },
+      { accountVar: "MAIN_AGENT_ACCOUNT_ID", account: mainAccount, checked: true },
+    ]);
+    await expect(checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, hcsKeyList({ HCS_OPERATOR_KEY: mainPaying.toStringDer() }), fetchImpl)).rejects.toThrow(
+      /MAIN_AGENT_ACCOUNT_ID/,
+    );
+  });
+
+  it("reads nothing when the instance holds no keys", async () => {
+    const { asked, fetchImpl } = mirrorFor();
+    await expect(checkServerKeysNotPayingKeys(mirror, demoAccount, mainAccount, [], fetchImpl)).resolves.toEqual([]);
+    expect(asked).toEqual([]);
   });
 });

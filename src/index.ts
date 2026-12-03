@@ -15,7 +15,7 @@ import { loadConfig } from "./config.js";
 import { assertDbNetwork, openDb } from "./db.js";
 import { createHcsWorker } from "./hcs.js";
 import { accrueHcsFees } from "./hcsFees.js";
-import { checkKeysNotPayingKey, createHieroPublisher, hcsKeyList, signingKeyForCheck } from "./hcsHiero.js";
+import { checkServerKeysNotPayingKeys, createHieroPublisher, hcsKeyList, signingKeyForCheck } from "./hcsHiero.js";
 import { assertHcsKeysNotPayingKey, assertSigningKeyNotPayingKey, parsePrivateKey } from "./hederaKey.js";
 import { accrueHosting } from "./hosting.js";
 import { anthropicWriter, capWriter, deepInfraWriter, type LlmUsage, type ReasonWriter, type WriteOutcome } from "./llm.js";
@@ -41,11 +41,17 @@ if (payingKeyText) {
 }
 const serverKeys = [...(config.hcs ? hcsKeyList() : []), ...(config.signingPrivateKey ? [signingKeyForCheck(config.signingPrivateKey)] : [])];
 const serverKeyNames = serverKeys.map(([name]) => name);
-const payingKeyCheck = serverKeys.length > 0 ? await checkKeysNotPayingKey(config.mirrorNodeUrl, config.payTo, serverKeys) : null;
-if (payingKeyCheck?.checked === false) {
-  console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "paying_key_check_skipped", keys: serverKeyNames, reason: payingKeyCheck.reason }));
-} else if (payingKeyCheck) {
-  log("info", { event: "paying_key_check_passed", keys: serverKeyNames, account: config.payTo, mirror: config.mirrorNodeUrl });
+// A demo instance checks the same keys against MAIN_AGENT_ACCOUNT_ID as well (PAN-586).
+const keyChecks = await checkServerKeysNotPayingKeys(config.mirrorNodeUrl, config.payTo, config.policy.mainAgentAccountId, serverKeys);
+const skippedKeyChecks: string[] = [];
+for (const check of keyChecks) {
+  const fields = { keys: serverKeyNames, accountVar: check.accountVar, account: check.account };
+  if (check.checked) {
+    log("info", { event: "paying_key_check_passed", ...fields, mirror: config.mirrorNodeUrl });
+  } else {
+    skippedKeyChecks.push(`${check.accountVar}: ${check.reason}`);
+    console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "paying_key_check_skipped", ...fields, reason: check.reason }));
+  }
 }
 const db = openDb(config.databasePath);
 assertDbNetwork(db, config.network);
@@ -60,8 +66,8 @@ if (!alertConfig.ntfy) console.warn(JSON.stringify({ at: new Date().toISOString(
 const ntfy = ntfyNotifier(alertConfig.ntfy);
 // Testnet and mainnet may share one ntfy topic, so every alert title names its network.
 const notify: typeof ntfy = (title, message) => ntfy(`${title} [${config.network}]`, message);
-if (payingKeyCheck?.checked === false) {
-  notify("Preflight: paying key check skipped", `Started without checking that ${serverKeyNames.join(", ")} is not the paying key: ${payingKeyCheck.reason}`).catch((err: unknown) => {
+if (skippedKeyChecks.length > 0) {
+  notify("Preflight: paying key check skipped", `Started without checking that ${serverKeyNames.join(", ")} is not the paying key: ${skippedKeyChecks.join("; ")}`).catch((err: unknown) => {
     console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "alert_send_failed", alert: "paying_key_check_skipped", error: String(err) }));
   });
 }
