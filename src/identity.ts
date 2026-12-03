@@ -4,6 +4,7 @@
 
 import { createHash } from "node:crypto";
 import type { Config } from "./config.js";
+import { agentRegistrationKey } from "./ens.js";
 
 /**
  * ERC-8004 IdentityRegistry on Hedera testnet (chain 296). ERC-8004 has no Hedera mainnet
@@ -98,6 +99,24 @@ export function buildAgentCard(config: Config) {
       ? { publicKey: config.signingPublicKey, encoding: "hex", use: "Response signing. This key holds no funds." }
       : null,
   };
+}
+
+/**
+ * Text records for Preflight's ENS name: its site, its agent card, its x402 endpoint
+ * and, once registered, the ENSIP-25 link to its ERC-8004 entry on Hedera testnet.
+ * Built from the agent card, so the name and the card never disagree.
+ */
+export function ensTextRecords(config: Config): { key: string; value: string }[] {
+  const card = buildAgentCard(config);
+  const records = [
+    { key: "url", value: config.publicBaseUrl },
+    { key: "agent-card", value: card.identity.card },
+    { key: "x402", value: card.endpoints[0]!.url },
+  ];
+  if (card.identity.erc8004) {
+    records.push({ key: agentRegistrationKey(ERC8004_CHAIN_ID, ERC8004_IDENTITY_REGISTRY, card.identity.erc8004.agentId), value: "1" });
+  }
+  return records;
 }
 
 // HCS-14 AID-form UAID: SHA-384 over the canonical JSON of six agent fields, in

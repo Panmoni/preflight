@@ -203,6 +203,26 @@ export async function lookupPrimaryName(
   }
 }
 
+/**
+ * One text record of a name, read through the Universal Resolver. Null when the name has
+ * no resolver; an empty string when the record is unset. Throws when the lookup fails.
+ */
+export async function resolveText(
+  rpcUrl: string,
+  name: string,
+  key: string,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+): Promise<string | null> {
+  const call = await ethCall(rpcUrl, UNIVERSAL_RESOLVER, encodeResolveText(name, key), fetchImpl, timeoutMs);
+  if ("failure" in call) throw new Error(call.failure);
+  if ("revert" in call) {
+    if (NO_NAME_ERRORS.has(call.revert.slice(0, 10).toLowerCase())) return null;
+    throw new Error(`the resolver reverted with ${call.revert.slice(0, 10)}`);
+  }
+  return decodeResolvedText(call.result);
+}
+
 function appUrl(network: EnsNetwork, name: string): string {
   return `https://${network === "sepolia" ? "sepolia." : ""}app.ens.domains/${encodeURIComponent(name)}`;
 }

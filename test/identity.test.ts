@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.js";
-import { base58, buildAgentCard, deriveUaid, identityHeaders, agentIdentity, preflightUaidInput } from "../src/identity.js";
+import { base58, buildAgentCard, deriveUaid, ensTextRecords, identityHeaders, agentIdentity, preflightUaidInput } from "../src/identity.js";
 
 const ENV = { PREFLIGHT_ACCOUNT_ID: "0.0.7001" };
 
@@ -142,5 +142,22 @@ describe("agent card", () => {
       "X-Agent-UAID": config.hcs14Uaid,
       "X-Agent-ENS": "preflight.eth",
     });
+  });
+});
+
+describe("ENS text records", () => {
+  it("point the name at the site, the agent card, the x402 endpoint and the ERC-8004 entry", () => {
+    const config = loadConfig({ ...ENV, PUBLIC_BASE_URL: "https://preflight.example", ERC8004_AGENT_ID: "7", ENS_NAME: "preflight.eth" });
+    expect(ensTextRecords(config)).toEqual([
+      { key: "url", value: "https://preflight.example" },
+      { key: "agent-card", value: "https://preflight.example/.well-known/agent-card.json" },
+      { key: "x402", value: "https://preflight.example/v1/check/token" },
+      { key: "agent-registration[0x00010000020128148004a818bfb912233c491871b3d84c89a494bd9e][7]", value: "1" },
+    ]);
+  });
+
+  it("leaves out the ENSIP-25 record until the agent is registered", () => {
+    const keys = ensTextRecords(loadConfig({ ...ENV, PUBLIC_BASE_URL: "https://preflight.example" })).map((r) => r.key);
+    expect(keys).toEqual(["url", "agent-card", "x402"]);
   });
 });

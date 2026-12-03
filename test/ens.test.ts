@@ -12,6 +12,7 @@ import {
   erc7930Address,
   lookupPrimaryName,
   namehash,
+  resolveText,
 } from "../src/ens.js";
 
 // Expected values computed with viem 2.58.8 (encodeFunctionData, encodeAbiParameters,
@@ -127,6 +128,21 @@ describe("lookupPrimaryName", () => {
     const name = (signal as { name: string }).name;
     expect(name.startsWith("evil.eth")).toBe(true);
     expect(name.length).toBeLessThanOrEqual(255);
+  });
+});
+
+describe("resolveText", () => {
+  it("reads a text record through the Universal Resolver", async () => {
+    const { impl, calls } = rpc({ jsonrpc: "2.0", id: 1, result: RESOLVE_TEXT_RESULT });
+    expect(await resolveText("https://rpc.example", "preflight.eth", "url", impl)).toBe("https://preflight.example");
+    expect(calls[0]!.body.params[0]).toEqual({ to: "0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe", data: RESOLVE_TEXT_CALLDATA });
+  });
+
+  it("returns null for a name with no resolver, and throws when the RPC fails", async () => {
+    const missing = rpc({ jsonrpc: "2.0", id: 1, error: { code: 3, message: "execution reverted", data: "0x77209fe8" + "00".repeat(64) } });
+    expect(await resolveText("https://rpc.example", "preflight.eth", "url", missing.impl)).toBeNull();
+    const down = rpc({}, 503);
+    await expect(resolveText("https://rpc.example", "preflight.eth", "url", down.impl)).rejects.toThrow(/503/);
   });
 });
 

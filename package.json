@@ -16,7 +16,8 @@
     "smoke": "node --env-file-if-exists=.env --import tsx scripts/smoke.ts",
     "identity:register": "node --env-file-if-exists=.env --import tsx scripts/register-erc8004.ts",
     "identity:uaid": "node --env-file-if-exists=.env --import tsx scripts/uaid.ts",
-    "buy": "node --env-file-if-exists=.env --import tsx scripts/buy.ts"
+    "buy": "node --env-file-if-exists=.env --import tsx scripts/buy.ts",
+    "ens:records": "node --env-file-if-exists=.env --import tsx scripts/ens-records.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.16.0",
