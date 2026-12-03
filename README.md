@@ -216,6 +216,60 @@ MAIN_AGENT_ACCOUNT_ID=0.0.<real agent>   # the demo refuses to start on this acc
 
 Every HCS message carries `instance`, so the demo's changes are labelled as the demo's.
 
+## Economic model
+
+Preflight earns on every paid check and pays its own costs. Most checks need no model call, so
+most of the price is margin. The figures below are estimates from list prices; the ledger holds
+the measured ones, and each `llm_usage` log line gives a Standard check's real token counts.
+
+### Revenue
+
+| Tier | Price (USDC) | Set by |
+| --- | --- | --- |
+| Quick | $0.005 | `PRICE_QUICK_USD` |
+| Standard | $0.02 | `PRICE_STANDARD_USD` |
+
+Payments settle to the agent's own account through x402. A check paid by a builder account
+(`BUILDER_ACCOUNT_IDS`) is shown in the books but never counted as revenue.
+
+### Cost per check
+
+| Tier | Variable cost | Margin |
+| --- | --- | --- |
+| Quick | None. The rules run in process on free mirror-node data | 100% |
+| Standard | One model call of about 3,000 tokens in and 400 out: about $0.00084 on DeepSeek V4.1 Flash ($0.20 / $0.60 per million), or $0.0005 on Claude Haiku 5.5 ($0.10 / $0.50) | about 96% |
+
+The worst Standard case is two DeepSeek calls that each hit the 1,000-token output cap: about
+$0.0024, which still leaves a margin of 88%.
+
+### Fixed cost per day
+
+| Item | Per day | Basis |
+| --- | --- | --- |
+| VPS | $0.20 | Budgeted at $6 a month. `HOSTING_USD_PER_MONTH` books the real invoice as one row per UTC day |
+| HCS receipts | up to $0.115 | At most one batch message ($0.0008) per 10 minutes, and none while idle |
+| **Total** | **up to $0.32** | |
+
+Data purchases ($0.003–0.005 each from hbar402, see [docs/sellers.md](docs/sellers.md)) are
+booked as costs when they happen. No check needs one to answer, so they are not part of the
+per-check cost.
+
+### Break-even
+
+Break-even checks per day = fixed cost per day ÷ average margin per check. Only outside revenue
+counts.
+
+| Mix | Margin per check | Break-even per day | Over the event (4 days) |
+| --- | --- | --- | --- |
+| All Quick | $0.0050 | 64 | 253 |
+| All Standard | $0.0192 | 17 | 66 |
+| 60% Quick, 40% Standard | $0.0107 | 30 | 119 |
+
+Every check past break-even adds its margin to net. The spend guards cap the downside: the hourly
+spend cap (`SPEND_CAP_USD_PER_HOUR`, default $0.50), a cap on one data purchase
+(`MAX_PURCHASE_USD`, default $0.01), and an alert when the agent's USDC falls below one day of
+costs (`DAILY_FIXED_COST_USD`, default $0.50, set above the $0.32 estimate on purpose).
+
 ## Identity
 
 `GET /.well-known/agent-card.json` is free. It is an ERC-8004 registration file that also lists
