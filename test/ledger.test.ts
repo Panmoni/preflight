@@ -71,6 +71,9 @@ describe("ledger", () => {
     expect(() => recordLedgerRow(db, inference({ evidence: range }))).not.toThrow();
     expect(() => recordLedgerRow(db, inference({ evidence: { ...range, messages: 0 } }))).toThrow(/transaction range/);
     expect(() => recordLedgerRow(db, inference({ evidence: { ...range, lastTransactionId: "" } }))).toThrow(/transaction range/);
+    expect(() => recordLedgerRow(db, inference({ evidence: { ...range, firstTransactionId: "not a tx" } }))).toThrow(/transaction range/);
+    // Only a cost row may stand on a range: revenue names its own transaction.
+    expect(() => recordLedgerRow(db, revenue({ txId: undefined, evidence: range }))).toThrow(/on a cost row/);
   });
 
   it("refuses a row whose direction contradicts its kind", () => {

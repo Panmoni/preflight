@@ -46,7 +46,7 @@ export interface LedgerEntry {
   purpose: string;
   /** Hedera transaction ID for an on-chain row. */
   txId?: string;
-  /** Required on a row with no txId: usage, invoice or transaction-range evidence. Free-form extras otherwise. */
+  /** Required on a row with no txId: usage or invoice evidence, or a transaction range on a cost row. Free-form extras otherwise. */
   evidence?: UsageEvidence | InvoiceEvidence | Record<string, unknown>;
   /**
    * Required, so a retried write can never book twice: rows sharing a key are written
@@ -65,9 +65,13 @@ function isUsage(e: Record<string, unknown>): boolean {
   return isNonEmpty(e.provider) && isNonEmpty(e.requestId) && isCount(e.inputTokens) && isCount(e.outputTokens);
 }
 
-/** A row that sums many on-chain transactions (a day of HCS fees) names the first and last of them. */
+/** Hedera SDK transaction ID form: payer account, then valid-start seconds and nanos. */
+const TX_ID = /^\d+\.\d+\.\d+@\d+\.\d+$/;
+const isTxId = (v: unknown): boolean => typeof v === "string" && TX_ID.test(v);
+
+/** A cost row that sums many on-chain transactions (a day of HCS fees) names the first and last of them. */
 function isTxRange(e: Record<string, unknown>): boolean {
-  return isCount(e.messages) && (e.messages as number) > 0 && isNonEmpty(e.firstTransactionId) && isNonEmpty(e.lastTransactionId);
+  return isCount(e.messages) && (e.messages as number) > 0 && isTxId(e.firstTransactionId) && isTxId(e.lastTransactionId);
 }
 
 /** The direction each kind must have; an internal transfer may go either way. */
@@ -94,9 +98,9 @@ export function validateEntry(e: LedgerEntry): void {
   if (e.txId !== undefined && !isNonEmpty(e.txId)) throw new Error("ledger: txId, when given, must be non-empty");
   if (e.txId === undefined) {
     const ev = (e.evidence ?? {}) as Record<string, unknown>;
-    if (!isUsage(ev) && !isNonEmpty(ev.invoiceLine) && !isTxRange(ev)) {
+    if (!isUsage(ev) && !isNonEmpty(ev.invoiceLine) && !(e.kind === "cost" && isTxRange(ev))) {
       throw new Error(
-        "ledger: a row with no txId needs usage evidence (provider, requestId, token counts), an invoiceLine, or a transaction range (messages, firstTransactionId, lastTransactionId)",
+        "ledger: a row with no txId needs usage evidence (provider, requestId, token counts), an invoiceLine, or, on a cost row, a transaction range (messages, firstTransactionId, lastTransactionId)",
       );
     }
   }
