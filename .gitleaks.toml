@@ -1,0 +1,7 @@
+# Extends the default rules (PAN-574).
+[extend]
+useDefault = true
+
+[allowlist]
+description = "HOL login test fixture: a one-time broker nonce for public account 0.0.2, not a credential"
+regexes = ["533e40195e7ec6dfb4f09220b6d9ab7471a4854ce07533f4"]
