@@ -40,8 +40,9 @@ What sets it apart from other x402 "preflight" packages (`preflight-x402`, `@pay
 base64) and sells one tier, Deep (base $0.10): it decodes the transaction, compares it with
 the payer's history and says in plain language what it does. Preflight's verdict names the
 SHA-256 of the bytes it read; the tool compares that with the SHA-256 of the bytes you passed,
-and on a difference it returns `hash_mismatch` instead of a verdict. Sign only the bytes you
-checked, unchanged.
+and on a difference it returns `hash_mismatch` instead of a verdict. It also refuses an answer
+that is not a Deep tx verdict (`malformed_result`). On `block`, or on any error, do not sign;
+otherwise sign only the bytes you checked, unchanged.
 
 Prices are base prices. Preflight raises them in Lean mode (Standard and Deep +25%) and under
 heavy demand; `GET /v1/policy` shows the current ones. The default caps, $0.05 a check and
