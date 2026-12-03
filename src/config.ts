@@ -305,7 +305,7 @@ function policy(env: NodeJS.ProcessEnv, payTo: string): PolicyConfig {
   };
 }
 
-function hcs(env: NodeJS.ProcessEnv, payTo: string): HcsConfig | null {
+function hcs(env: NodeJS.ProcessEnv, payTo: string, mainAgentAccountId: string | null): HcsConfig | null {
   const topicId = env.HCS_TOPIC_ID?.trim() ?? "";
   const operatorId = env.HCS_OPERATOR_ID?.trim() ?? "";
   const hasKey = (env.HCS_OPERATOR_KEY?.trim() ?? "") !== "";
@@ -323,6 +323,10 @@ function hcs(env: NodeJS.ProcessEnv, payTo: string): HcsConfig | null {
   // Key separation: HCS fees never come from the account that receives payments.
   // Compared as numbers: 0.0.0123 and 0.0.123 are the same account.
   if (Number(operatorId.slice(4)) === Number(payTo.slice(4))) throw new Error("HCS_OPERATOR_ID must be its own account, not PREFLIGHT_ACCOUNT_ID");
+  // Nor, on a demo, from the real agent's account (PAN-586): checked here, offline, so a mirror outage cannot skip it.
+  if (mainAgentAccountId && Number(operatorId.slice(4)) === Number(mainAgentAccountId.slice(4))) {
+    throw new Error("HCS_OPERATOR_ID must not be MAIN_AGENT_ACCOUNT_ID: the demo would pay HCS fees from the real agent");
+  }
   return { topicId, operatorId };
 }
 
@@ -427,6 +431,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 
   const port = int(env, "PORT", 8402);
   const baseUrl = publicBaseUrl(optional(env, "PUBLIC_BASE_URL"), port);
+  const policyConfig = policy(env, payTo);
   return {
     port,
     trustProxyHops: int(env, "TRUST_PROXY_HOPS", 0),
@@ -461,8 +466,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ensLookup: ensLookup(env),
     booksPublicPayers: publicPayers(optional(env, "BOOKS_PUBLIC_PAYERS")),
     booksPeerUrls: peerUrls(optional(env, "BOOKS_PEER_URLS"), baseUrl),
-    policy: policy(env, payTo),
-    hcs: hcs(env, payTo),
+    policy: policyConfig,
+    hcs: hcs(env, payTo, policyConfig.mainAgentAccountId),
     treasuryGuard: treasuryGuard(env),
   };
 }

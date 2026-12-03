@@ -110,6 +110,10 @@ describe("HCS config", () => {
     expect(() => loadConfig({ ...base, HCS_SUBMIT_KEY: "302e" })).toThrow(/HCS_TOPIC_ID must be set/);
     expect(() => loadConfig({ ...hcsEnv, HCS_OPERATOR_ID: base.PREFLIGHT_ACCOUNT_ID })).toThrow(/its own account/);
     expect(() => loadConfig({ ...hcsEnv, HCS_OPERATOR_ID: base.PREFLIGHT_ACCOUNT_ID.replace("0.0.", "0.0.0") })).toThrow(/its own account/);
+    // A demo never pays HCS fees from the real agent's account either; refused offline, so a mirror outage cannot skip it (PAN-586).
+    const demoHcs = { ...hcsEnv, PREFLIGHT_INSTANCE: "demo", MAIN_AGENT_ACCOUNT_ID: "0.0.9" };
+    expect(() => loadConfig({ ...demoHcs, HCS_OPERATOR_ID: "0.0.009" })).toThrow(/HCS_OPERATOR_ID must not be MAIN_AGENT_ACCOUNT_ID/);
+    expect(loadConfig(demoHcs).hcs?.operatorId).toBe("0.0.7002");
   });
 });
 
