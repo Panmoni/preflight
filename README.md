@@ -114,8 +114,48 @@ purpose and evidence.
   `MAX_PURCHASE_USD` caps one purchase. `pnpm buy` makes one by hand. Sellers and their
   fallback order: [docs/sellers.md](docs/sellers.md).
 
-Schema version 2 added the ledger's dedupe key. A local database from an earlier build refuses
-to open: delete `./data/preflight.sqlite` and restart.
+Schema version 3 added `policy_events`. A local database from an earlier build refuses to
+open: delete `./data/preflight.sqlite` and restart.
+
+## The adaptive policy
+
+Every minute the agent reads its USDC balance from the mirror node. It computes **runway** as
+that balance divided by the trailing 24-hour net burn (costs minus outside revenue). When net
+burn is zero or negative, runway is unlimited. The runway sets the mode:
+
+| Mode | Enter | Leave | Effect |
+| --- | --- | --- | --- |
+| Healthy | runway > 16 days | < 14 days | normal prices |
+| Lean | 3–14 days | > 16 or < 3 | Standard and Deep prices +25% |
+| Survival | < 3 days | > 4 days | Quick checks only |
+| Hibernate | balance < 1 day of `FIXED_COST_USD_PER_DAY` | > 2 days | no new work |
+
+- **Hysteresis and hold.** Each mode's enter and leave lines are apart. A mode also holds 15
+  minutes before it changes again, and the hold survives a restart.
+- **Demand pricing.** Prices rise `DEMAND_PRICE_UP_PCT` (default 50%) while paid-route requests
+  exceed `DEMAND_RPM_THRESHOLD` per minute (default 30). They fall back once requests drop to
+  half the threshold, after at least 5 minutes.
+- **Refused work is never charged.** A request the mode does not take gets a 503 before the
+  402. A paid replay of finished work is still answered from the payment record.
+- **On HCS.** Each mode or price change writes a `policy_events` row and an HCS outbox message
+  in one transaction. Entering Hibernate carries a shutdown notice. The outbox worker posts the
+  message to `HCS_TOPIC_ID`.
+
+`GET /v1/policy` is free. It returns the mode, runway, balance, net burn, demand rate and
+current prices.
+
+### The demo instance
+
+The stage demo drains a float to show Lean and Survival. It runs as a **separate instance on
+its own account**, never on the real agent. Use its own `.env` with a different
+`PREFLIGHT_ACCOUNT_ID` and `DATABASE_PATH`, plus:
+
+```sh
+PREFLIGHT_INSTANCE=demo
+MAIN_AGENT_ACCOUNT_ID=0.0.<real agent>   # the demo refuses to start on this account
+```
+
+Every HCS message carries `instance`, so the demo's changes are labelled as the demo's.
 
 ## Identity
 
