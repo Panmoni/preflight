@@ -3,6 +3,8 @@
 
 import { DEFAULT_MIRROR_URLS } from "./mirrorNode.js";
 
+import type { EnsNetwork } from "./ens.js";
+
 export type HederaNetwork = "hedera:testnet" | "hedera:mainnet";
 
 export interface Config {
@@ -42,6 +44,8 @@ export interface Config {
   labelSetVersion: string;
   /** Preflight's own ENS name (Sepolia), once registered. */
   ensName: string | null;
+  /** Where counterparty ENS names are looked up. Null: the lookup is off. */
+  ensLookup: { rpcUrl: string; network: EnsNetwork } | null;
 }
 
 function optional(env: NodeJS.ProcessEnv, key: string): string | null {
@@ -91,6 +95,25 @@ function ensName(raw: string | null): string | null {
     throw new Error(`ENS_NAME must be a lowercase .eth name like preflight.eth, got "${raw}"`);
   }
   return raw;
+}
+
+// Hosted RPC URLs carry an API key in the path or query, so errors never echo the value.
+function ensLookup(env: NodeJS.ProcessEnv): Config["ensLookup"] {
+  const rpcUrl = optional(env, "ENS_RPC_URL");
+  const network = optional(env, "ENS_NETWORK") ?? "mainnet";
+  if (network !== "mainnet" && network !== "sepolia") throw new Error(`ENS_NETWORK must be mainnet or sepolia, got "${network}"`);
+  if (rpcUrl === null) return null;
+  let url: URL;
+  try {
+    url = new URL(rpcUrl);
+  } catch {
+    throw new Error("ENS_RPC_URL must be an absolute URL (value not shown: it may hold an API key)");
+  }
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) {
+    throw new Error("ENS_RPC_URL must use https (http only for localhost)");
+  }
+  return { rpcUrl, network };
 }
 
 // Only public-key shapes pass, so a pasted private key is never published on the card.
@@ -243,5 +266,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     llmTimeoutMs,
     labelSetVersion: env.LABEL_SET_VERSION || "none",
     ensName: ensName(optional(env, "ENS_NAME")),
+    ensLookup: ensLookup(env),
   };
 }

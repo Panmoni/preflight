@@ -43,6 +43,7 @@ const baseConfig: Config = {
   llmTimeoutMs: 1000,
   labelSetVersion: "none",
   ensName: null,
+  ensLookup: null,
 };
 
 const signer = createSigner(undefined, "hedera:testnet");
