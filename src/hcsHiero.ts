@@ -77,7 +77,7 @@ export type PayingKeyCheck = { checked: true } | { checked: false; reason: strin
  * node and looks for each key's public key in it, as Ed25519 and as ECDSA: a seed reused under the other
  * curve is still the paying secret, and a key list arrives protobuf-encoded with each member's
  * raw bytes inside. Throws on a match, and on any definite mirror answer that leaves the check
- * undone (a 4xx, another account, no key). Returns checked: false, with the reason, only when
+ * undone (a 3xx, a 4xx, a body that is not JSON, another account, no key). Returns checked: false, with the reason, only when
  * the mirror node is down (a network error, a 5xx or a 429); the caller logs that loudly and starts.
  */
 export async function checkKeysNotPayingKey(
@@ -91,7 +91,8 @@ export async function checkKeysNotPayingKey(
   let status: number;
   let text: string | null;
   try {
-    const res = await fetchImpl(url, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
+    // "manual", not "error": fetch throws on a redirect under "error", which would read as an outage and skip the check.
+    const res = await fetchImpl(url, { headers: { accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
     status = res.status;
     text = res.ok ? await res.text() : null;
   } catch (err) {
