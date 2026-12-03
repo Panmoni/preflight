@@ -28,7 +28,7 @@
     "labels:build": "node --env-file-if-exists=.env --import tsx scripts/build-set.ts",
     "labels:check": "node --env-file-if-exists=.env --import tsx scripts/check-ofac.ts",
     "payments:check-booked": "node --env-file-if-exists=.env --import tsx scripts/check-booked-payments.ts",
-    "labels:benchmark": "node --import tsx scripts/benchmark-labels.ts"
+    "labels:benchmark": "node --env-file-if-exists=.env --import tsx scripts/benchmark-labels.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.16.0",

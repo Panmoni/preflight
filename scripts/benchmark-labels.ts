@@ -5,7 +5,9 @@
 // Runs every address in the set through the Quick address check on Hedera
 // mainnet, the network its account rows were verified on, reading the public
 // mirror node. Writes labels/benchmarks/<version>.json and prints the README
-// table. Any failed read fails the run, so no partial result is written.
+// table. A failed account read fails the run, so no partial result is written.
+// A failed secondary read (contract status, activity) only lowers that check's
+// confidence, as it does in the service.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -20,9 +22,10 @@ const NETWORK: HederaNetwork = "hedera:mainnet";
 // system account (0.0.98 has years of fee transfers) gets longer to answer.
 const READ_TIMEOUT_MS = 30_000;
 const labelsDir = resolve(process.env.LABELS_DIR ?? "labels");
-const version = process.argv[2] ?? CURRENT_LABEL_SET;
+const version = process.argv.slice(2).find((a) => a !== "--") ?? CURRENT_LABEL_SET;
 
 async function main(): Promise<void> {
+  if (!/^v\d+$/.test(version)) throw new Error(`usage: labels:benchmark [version], e.g. v1; got "${version}"`);
   const { set, manifest, rows } = loadLabelSet(labelsDir, version, NETWORK);
   const mirrorUrl = DEFAULT_MIRROR_URLS[NETWORK];
   // Quick tier: rules only, no LLM. Past verdicts are left out so one run cannot feed the next.
@@ -33,7 +36,7 @@ async function main(): Promise<void> {
     const outcome = await check({ address, tier: "quick" });
     if (outcome.kind !== "result") throw new Error(`no result (${outcome.kind})`);
     if (++done % 25 === 0) console.error(`${done} addresses checked`);
-    return outcome.result.verdict;
+    return { verdict: outcome.result.verdict, labelTiers: outcome.result.labels.map((l) => l.tier) };
   });
 
   const out = { version, sha256: manifest.sha256, network: NETWORK, mirrorUrl, ranAt: new Date().toISOString(), groups };

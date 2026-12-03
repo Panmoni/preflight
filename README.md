@@ -535,8 +535,9 @@ Sources, the must-pass list and how to rebuild or cut a version: [`labels/README
 ### Self-benchmark
 
 Preflight grades its address check against its own frozen set. Every address in v1 goes through
-the Quick check on Hedera mainnet. A tier 1–3 address is caught when the verdict is `block`. A
-tier 4 address raises a false alert when the verdict is anything but `allow`. Each share carries
+the Quick check on Hedera mainnet. A tier 1–3 address is caught when the verdict is `block` and
+the check matched its tier 1–3 label, so a block from another rule does not count. A tier 4
+address raises a false alert when the verdict is anything but `allow`. Each share carries
 a 95% lower bound (Wilson score), which on a perfect score of *n* is n ÷ (n + 3.84). A group under
 30 addresses is reported but too small to judge.
 
