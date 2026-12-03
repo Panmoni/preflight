@@ -109,13 +109,19 @@ optional peers. A failed check throws `PreflightError` with Preflight's `status`
 - **Capped per check.** The client signs a payment only in USDC on your network, and only up to
   `maxPaymentUsd`. A higher price is refused before anything is signed.
 - **You never pay the network fee.** Terms that put the paying account in the transaction ID's
-  fee-payer slot are refused, since anyone holding such a transfer could submit it.
+  fee-payer slot, in any spelling, are refused, since anyone holding such a transfer could
+  submit it. The paying account must be a plain ID like `0.0.1234`, not an EVM address or
+  alias. Every signed transfer is read back before it is sent.
 - **Errors should not be charged.** Bad input is refused before the 402. Preflight's x402
   middleware settles only a successful answer, so an error answer leaves the payment unsettled.
-  Any failure after the payment left (an error answer, a timeout) names the transaction, so
-  you can look it up on HashScan before paying again.
+  Any failure after the payment left (an error answer, a timeout) names the transaction and
+  the time until which it can still settle (about two minutes). Check it on HashScan after
+  that, before paying again.
 - **No redirects.** A redirect would carry the signed payment to another host, so it fails.
-- **Network is fixed by the client.** A testnet client never signs a mainnet payment.
+- **Network is fixed by the client.** With the built-in signers, a testnet client never signs
+  a mainnet payment. A custom `signer` must sign for the client's network.
+- **Return-bytes mode is respected.** When the kit runs in `returnBytes` mode, the tools do not
+  sign with the operator; they pay only through a `signer` you pass.
 
 ## Result
 
