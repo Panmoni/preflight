@@ -12,6 +12,11 @@ if (!account) {
   console.error("Set PREFLIGHT_MAINNET_ACCOUNT_ID to the mainnet agent's account, e.g. 0.0.1234567.");
   process.exit(1);
 }
-const input = preflightUaidInput(account);
-console.log(JSON.stringify(input));
-console.log(`HCS14_UAID=${deriveUaid(input)}`);
+try {
+  const input = preflightUaidInput(account);
+  console.log(JSON.stringify(input));
+  console.log(`HCS14_UAID=${deriveUaid(input)}`);
+} catch (err) {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exit(1);
+}

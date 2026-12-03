@@ -23,11 +23,18 @@ const MIRROR = "https://testnet.mirrornode.hedera.com";
 const FALLBACK_GAS = 600_000;
 const MAX_GAS = 1_000_000;
 const TIMEOUT_MS = 15_000;
-const DO_NOT_RERUN = "Do NOT rerun --send: the registration may already exist. Check HashScan first.";
+const DO_NOT_RERUN =
+  "Do NOT rerun --send yet: the transaction may have reached consensus. Wait a minute, check HashScan, then set ERC8004_AGENT_ID if it registered.";
 
 function fail(message: string): never {
   console.error(message);
   process.exit(1);
+}
+
+/** Error text with its cause, so a failed fetch says why (DNS, TLS, a refused redirect). */
+function describe(err: unknown): string {
+  const cause = err instanceof Error && err.cause ? ` (cause: ${String(err.cause)})` : "";
+  return String(err) + cause;
 }
 
 const send = process.argv.includes("--send");
@@ -46,6 +53,7 @@ const data = agentId === null ? encodeRegister(agentURI) : encodeSetAgentURI(age
 
 const owner = process.env.ERC8004_OWNER_ACCOUNT_ID?.trim();
 if (owner && !/^0\.0\.\d+$/.test(owner)) fail(`ERC8004_OWNER_ACCOUNT_ID must look like 0.0.1234567, got "${owner}"`);
+if (send && !process.env.ERC8004_OWNER_PRIVATE_KEY?.trim()) fail("--send needs ERC8004_OWNER_PRIVATE_KEY (see env.example).");
 if ((send || agentId !== null) && !owner) {
   fail("Set ERC8004_OWNER_ACCOUNT_ID (and ERC8004_OWNER_PRIVATE_KEY for --send); only the owner can send or update.");
 }
@@ -68,10 +76,10 @@ async function mirrorCall(to: string, callData: string): Promise<string> {
     body: JSON.stringify({ block: "latest", estimate: false, to, data: callData }),
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
-  if (!res.ok) throw new Error(`Mirror node contracts/call returned ${res.status}`);
+  if (!res.ok) throw new Error(`Mirror node contracts/call returned ${res.status}: ${(await res.text()).slice(0, 200)}`);
   const body = (await res.json()) as { result?: unknown };
-  if (typeof body.result !== "string" || !/^0x[0-9a-fA-F]*$/.test(body.result)) {
-    throw new Error(`Mirror node contracts/call returned ${res.status}`);
+  if (typeof body.result !== "string" || !/^0x[0-9a-fA-F]+$/.test(body.result)) {
+    throw new Error(`Mirror node contracts/call returned no hex result: ${JSON.stringify(body).slice(0, 200)}`);
   }
   return body.result;
 }
@@ -82,6 +90,8 @@ function field(obj: Record<string, unknown>, key: string, pattern: RegExp): stri
   return value;
 }
 
+let submitted = false;
+let cardOk = false;
 try {
   console.log(`${agentId === null ? "register" : `setAgentURI(${agentId})`} on ${NETWORK}`);
   console.log(`  registry ${ERC8004_IDENTITY_REGISTRY}`);
@@ -90,12 +100,14 @@ try {
   // 1. The card must be live and name this agentURI as its own, or the registration points at the wrong place.
   try {
     const res = await fetch(agentURI, { redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const card = (await res.json()) as { type?: unknown; identity?: { card?: unknown } };
-    if (!res.ok || card.type !== ERC8004_REGISTRATION_TYPE) throw new Error(`HTTP ${res.status}, type ${String(card.type)}`);
+    if (card.type !== ERC8004_REGISTRATION_TYPE) throw new Error(`type is ${String(card.type)}`);
     if (card.identity?.card !== agentURI) throw new Error(`card names itself ${String(card.identity?.card)}, not ${agentURI}`);
     console.log("  card     live");
+    cardOk = true;
   } catch (err) {
-    const message = `  card     not a live registration file for this URI (${String(err)})`;
+    const message = `  card     not a live registration file for this URI (${describe(err)})`;
     if (send) fail(message);
     console.warn(message);
   }
@@ -113,7 +125,9 @@ try {
   // 3. A second register would mint a second agentId: refuse if the owner already holds one.
   if (agentId === null && owner) {
     const held = BigInt(await mirrorCall(ERC8004_IDENTITY_REGISTRY, encodeBalanceOf(from)));
-    if (held > 0n) fail(`${owner} already owns ${held} ERC-8004 agent(s). Set ERC8004_AGENT_ID to update the existing one.`);
+    if (held > 0n) {
+      fail(`${owner} already owns ${held} ERC-8004 agent(s). Set ERC8004_AGENT_ID to update the existing one (find it on HashScan).`);
+    }
   }
 
   // 4. Simulate, so a bad call costs nothing.
@@ -123,7 +137,7 @@ try {
   console.log(`  simulate ok, gas limit ${gas}`);
 
   if (!send) {
-    console.log("Dry run only. Re-run with --send to submit.");
+    console.log(cardOk ? "Dry run only. Re-run with --send to submit." : "Dry run only. The card check FAILED, so --send will refuse.");
     process.exit(0);
   }
 
@@ -137,20 +151,29 @@ try {
     fail("ERC8004_OWNER_PRIVATE_KEY is neither raw ECDSA hex (64 chars) nor a DER key.");
   }
   const submit = createHederaSubmitContractExecute((network) => createHederaClient(network), key);
+  submitted = true;
   const { transactionId, receiptStatus } = await submit({ network: NETWORK, feePayer: owner as string, contractId, functionParameters: data, gas });
   console.log(`  tx       ${transactionId} ${receiptStatus ?? "(no receipt)"}`);
   console.log(`  hashscan https://hashscan.io/testnet/transaction/${transactionId}`);
   if (receiptStatus === undefined) fail(`No receipt. ${DO_NOT_RERUN}`);
-  if (receiptStatus !== "SUCCESS") fail(`Transaction failed with ${receiptStatus}.`);
+  if (receiptStatus !== "SUCCESS") fail(`Receipt status ${receiptStatus}, not SUCCESS. ${DO_NOT_RERUN}`);
 
   if (agentId !== null) {
     console.log(`agentURI updated for agentId ${agentId}.`);
     process.exit(0);
   }
-  const record = await createHederaGetTransactionRecord()({ transactionId, network: NETWORK });
-  const newId = record ? registeredAgentId(record.logs, ERC8004_IDENTITY_REGISTRY) : null;
-  if (newId === null) fail(`Registered, but the agentId is not in the record yet; read it from HashScan. ${DO_NOT_RERUN}`);
+  let newId: number | null = null;
+  try {
+    const record = await createHederaGetTransactionRecord()({ transactionId, network: NETWORK });
+    const longZero = "0x" + BigInt(contractId.split(".")[2]!).toString(16).padStart(40, "0");
+    newId = record ? (registeredAgentId(record.logs, ERC8004_IDENTITY_REGISTRY) ?? registeredAgentId(record.logs, longZero)) : null;
+  } catch (err) {
+    fail(`Registered (receipt SUCCESS, tx ${transactionId}), but reading the agentId failed: ${describe(err)}. ${DO_NOT_RERUN}`);
+  }
+  if (newId === null) fail(`Registered (receipt SUCCESS), but no Registered event was found in the record; read the agentId from HashScan. ${DO_NOT_RERUN}`);
   console.log(`Registered. Set ERC8004_AGENT_ID=${newId} in the service's environment.`);
 } catch (err) {
-  fail(`${String(err)}${send ? `\n${DO_NOT_RERUN}` : ""}`);
+  const precheck = err instanceof Error && (err.name === "PrecheckStatusError" || err.constructor.name === "PrecheckStatusError");
+  const note = precheck ? "\nRejected at precheck: nothing was submitted." : submitted ? `\n${DO_NOT_RERUN}` : "";
+  fail(describe(err) + note);
 }
