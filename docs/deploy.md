@@ -20,6 +20,11 @@ The secrets manager supplies these when you run Kamal (for example
 | `CLOUDFLARE_ORIGIN_CERT_PEM` | Cloudflare Origin CA certificate for the hostname, full PEM |
 | `CLOUDFLARE_ORIGIN_KEY_PEM` | Its private key, full PEM |
 
+These per-deploy values are public, and each is optional until it exists: `BUILDER_ACCOUNT_IDS`,
+`ERC8004_AGENT_ID`, `HCS14_UAID`, `PREFLIGHT_SIGNING_PUBLIC_KEY`, `HOSTING_USD_PER_MONTH`,
+`HOSTING_PROVIDER` and `HOSTING_INVOICE_LINE` (see `env.example`). `PUBLIC_BASE_URL` is set
+from `PREFLIGHT_HOSTNAME`.
+
 Set the Cloudflare zone's SSL mode to **Full (strict)**, so Cloudflare checks the origin
 certificate.
 

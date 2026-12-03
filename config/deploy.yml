@@ -55,6 +55,17 @@ env:
     HEDERA_NETWORK: hedera:testnet
     FACILITATOR_URLS: https://x402.org/facilitator,https://api.testnet.blocky402.com
     DATABASE_PATH: /app/data/preflight.sqlite
+    PUBLIC_BASE_URL: https://<%= ENV.fetch("PREFLIGHT_HOSTNAME") %>
+    SPEND_CAP_USD_PER_HOUR: "0.50"
+    # Per-deploy values that are public but not known until the box and identity exist.
+    # Each comes from the deployer's environment; an empty one keeps the service default.
+    BUILDER_ACCOUNT_IDS: <%= ENV.fetch("BUILDER_ACCOUNT_IDS", "").to_json %>
+    ERC8004_AGENT_ID: <%= ENV.fetch("ERC8004_AGENT_ID", "").to_json %>
+    HCS14_UAID: <%= ENV.fetch("HCS14_UAID", "").to_json %>
+    PREFLIGHT_SIGNING_PUBLIC_KEY: <%= ENV.fetch("PREFLIGHT_SIGNING_PUBLIC_KEY", "").to_json %>
+    HOSTING_USD_PER_MONTH: <%= ENV.fetch("HOSTING_USD_PER_MONTH", "").to_json %>
+    HOSTING_PROVIDER: <%= ENV.fetch("HOSTING_PROVIDER", "").to_json %>
+    HOSTING_INVOICE_LINE: <%= ENV.fetch("HOSTING_INVOICE_LINE", "").to_json %>
     DAILY_FIXED_COST_USD: "0.50"
     MIN_HBAR: 5
     BALANCE_CHECK_INTERVAL_MIN: 15
