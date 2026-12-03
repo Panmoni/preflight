@@ -1,4 +1,4 @@
-// The Hedera Agent Kit plugin: check_token and check_address tools. Each call pays Preflight
+// The Hedera Agent Kit plugin: check_token, check_address and check_agent tools. Each call pays Preflight
 // in USDC over x402 from the account the kit's client runs as.
 
 import type { Client } from "@hiero-ledger/sdk";
@@ -38,6 +38,22 @@ const addressParams = z.object({
     .describe("Hedera account ID like 0.0.1234, or a 0x EVM address"),
   tier,
 });
+
+const agentParams = z
+  .object({
+    agentId: z.number().int().nonnegative().optional().describe("ERC-8004 agent ID in the Hedera testnet IdentityRegistry. Give this or uaid, not both."),
+    uaid: z
+      .string()
+      .max(512)
+      .regex(/^uaid:(aid|did):\S+$/)
+      .optional()
+      .describe("HCS-14 UAID, like uaid:aid:..., resolved through the HOL Registry Broker. Give this or agentId, not both."),
+    tier: z
+      .enum(["quick", "standard"])
+      .optional()
+      .describe('"quick" (default, base price $0.005): the identity resolves. "standard" (base price $0.02): adds ERC-8004 reputation feedback and settled payments.'),
+  })
+  .refine((p) => (p.agentId === undefined) !== (p.uaid === undefined), { message: "Give exactly one of agentId or uaid" });
 
 type Envelope = { raw: Record<string, unknown>; humanMessage: string };
 
@@ -87,7 +103,7 @@ export function preflightPlugin(options: PreflightPluginOptions = {}): Plugin {
   return {
     name: "preflight-agent",
     version: "0.1.0",
-    description: "Paid risk checks on Hedera tokens and addresses from Preflight, settled over x402 from your own account",
+    description: "Paid risk checks on Hedera tokens, addresses and agents from Preflight, settled over x402 from your own account",
     tools: (_context: Context): Tool[] => {
       // Fail at registration, not at the first paid call, when no URL is configured.
       resolveBaseUrl(options.baseUrl);
@@ -119,6 +135,25 @@ export function preflightPlugin(options: PreflightPluginOptions = {}): Plugin {
           execute: async (client: Client, ctx: Context, params: z.infer<typeof addressParams>) => {
             try {
               return success(params.address, await clientFor(client, ctx).checkAddress(params));
+            } catch (err) {
+              return failure(err);
+            }
+          },
+        },
+        {
+          method: "check_agent",
+          name: "Preflight agent check",
+          description:
+            "Before you pay or hire another agent, check that it is who it says it is and that it delivers: its ERC-8004 identity (Hedera testnet) or HCS-14 UAID resolves and its registration file points back at it; standard adds ERC-8004 reputation feedback and the USDC payments its wallet has received. Base price $0.005 (quick) or $0.02 (standard) in USDC, paid from your account; busy periods cost more. Returns allow, warn or block with reasons and evidence links.",
+          parameters: agentParams,
+          toolType: "transaction",
+          outputParser,
+          execute: async (client: Client, ctx: Context, params: z.infer<typeof agentParams>) => {
+            try {
+              const { tier } = params;
+              const id = params.agentId !== undefined ? { agentId: params.agentId } : { uaid: params.uaid! };
+              const subject = "agentId" in id ? `ERC-8004 agent ${id.agentId}` : id.uaid;
+              return success(subject, await clientFor(client, ctx).checkAgent({ ...id, tier }));
             } catch (err) {
               return failure(err);
             }

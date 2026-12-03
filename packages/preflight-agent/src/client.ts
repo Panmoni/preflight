@@ -69,7 +69,7 @@ export interface Payment {
 /** A verdict as Preflight signed it, plus the payment that bought it. */
 export interface CheckResult {
   checkId: string;
-  check: "token" | "address";
+  check: "token" | "address" | "agent";
   tier: Tier;
   network: HederaNetwork;
   verdict: "allow" | "warn" | "block";
@@ -84,6 +84,8 @@ export interface CheckResult {
   token?: { id: string; name: string | null; symbol: string | null };
   /** The account checked (address check). */
   account?: { id: string | null; evmAddress: string | null };
+  /** The agent checked (agent check): an ERC-8004 entry or an HCS-14 UAID. */
+  subject?: Record<string, unknown>;
   checkedAt: string;
   /** Ed25519 signature over the result without its `signature` and `payment` fields. */
   signature: Signature;
@@ -130,6 +132,8 @@ export interface PreflightClient {
   checkToken(input: { tokenId: string; tier?: Tier }): Promise<CheckResult>;
   /** Risk check on a Hedera account ID (0.0.1234) or a 0x EVM address. */
   checkAddress(input: { address: string; tier?: Tier }): Promise<CheckResult>;
+  /** Identity and track-record check on another agent: an ERC-8004 agent ID (Hedera testnet) or an HCS-14 UAID. */
+  checkAgent(input: ({ agentId: number; uaid?: never } | { uaid: string; agentId?: never }) & { tier?: Tier }): Promise<CheckResult>;
 }
 
 export function resolveBaseUrl(baseUrl: string | undefined): string {
@@ -305,6 +309,7 @@ export function createPreflightClient(options: PreflightClientOptions): Prefligh
   return {
     checkToken: ({ tokenId, tier = "quick" }) => post("/v1/check/token", { tokenId, tier }),
     checkAddress: ({ address, tier = "quick" }) => post("/v1/check/address", { address, tier }),
+    checkAgent: ({ tier = "quick", ...id }) => post("/v1/check/agent", id.agentId !== undefined ? { agentId: id.agentId, tier } : { uaid: id.uaid, tier }),
   };
 }
 

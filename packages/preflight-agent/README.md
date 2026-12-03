@@ -6,7 +6,7 @@ import { HederaLangchainToolkit } from "@hashgraph/hedera-agent-kit-langchain";
 const toolkit = new HederaLangchainToolkit({ client, configuration: { plugins: [preflightAgentPlugin] } });
 ```
 
-Your agent now has `check_token` and `check_address`, and each call pays Preflight from
+Your agent now has `check_token`, `check_address` and `check_agent`, and each call pays Preflight from
 `client`'s account.
 
 Set `PREFLIGHT_URL` to Preflight's address first. Fund the paying testnet account from the
@@ -34,6 +34,7 @@ What sets it apart from other x402 "preflight" packages (`preflight-x402`, `@pay
 | --- | --- | --- | --- |
 | `check_token` | A Hedera token ID | Rules on mirror-node data | Same rules, reasons written by an LLM |
 | `check_address` | A Hedera account ID or 0x EVM address | Rules on mirror-node data | Same rules, plus a summary of recent transactions |
+| `check_agent` | An ERC-8004 agent ID (Hedera testnet) or an HCS-14 UAID | The identity resolves and its registration file points back at it | Adds ERC-8004 reputation feedback and the USDC payments its wallet received |
 
 Prices are base prices. Preflight raises them in Lean mode (Standard +25%) and under heavy
 demand; `GET /v1/policy` shows the current ones. The default cap of $0.05 a check covers both
@@ -98,6 +99,7 @@ const result = await preflight.checkToken({ tokenId: "0.0.456858" });
 if (result.verdict === "block") throw new Error(result.reasons.join(" "));
 
 await preflight.checkAddress({ address: "0.0.1234", tier: "standard" });
+await preflight.checkAgent({ agentId: 12 }); // or { uaid: "uaid:aid:..." }
 ```
 
 `createPreflight` needs only `preflight-agent`; the kit, `@hiero-ledger/sdk` and `zod` are

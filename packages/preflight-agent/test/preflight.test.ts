@@ -106,10 +106,10 @@ describe("operatorSigner", () => {
 });
 
 describe("preflightPlugin", () => {
-  it("is an Agent Kit plugin with check_token and check_address", () => {
+  it("is an Agent Kit plugin with check_token, check_address and check_agent", () => {
     const plugin = preflightPlugin({ baseUrl: BASE });
     expect(plugin).toMatchObject({ name: "preflight-agent", version: expect.any(String), description: expect.any(String) });
-    expect(plugin.tools({}).map((t) => t.method)).toEqual(["check_token", "check_address"]);
+    expect(plugin.tools({}).map((t) => t.method)).toEqual(["check_token", "check_address", "check_agent"]);
   });
 
   it("check_token pays from the operator's account and returns the verdict", async () => {
@@ -131,6 +131,27 @@ describe("preflightPlugin", () => {
     expect(requests[1]!.url).toBe(`${BASE}/v1/check/address`);
     expect(await requests[1]!.json()).toEqual({ address: "0.0.1234", tier: "standard" });
     expect(out.raw.status).toBe("SUCCESS");
+  });
+
+  it("check_agent posts an agent ID or a UAID with its tier", async () => {
+    const { fetchFn, requests } = fakePreflight([terms()]);
+    const tool = tools({ fetch: fetchFn }).check_agent!;
+    const out = await tool.execute(kitClient, {}, { agentId: 7, tier: "standard" });
+    expect(requests[1]!.url).toBe(`${BASE}/v1/check/agent`);
+    expect(await requests[1]!.json()).toEqual({ agentId: 7, tier: "standard" });
+    expect(out.raw.status).toBe("SUCCESS");
+    expect(out.humanMessage).toContain("on ERC-8004 agent 7:");
+    await tool.execute(kitClient, {}, { uaid: "uaid:aid:abc" });
+    expect(await requests[3]!.json()).toEqual({ uaid: "uaid:aid:abc", tier: "quick" });
+  });
+
+  it("check_agent takes exactly one of agentId and uaid", () => {
+    const params = tools({}).check_agent!.parameters;
+    expect(params.safeParse({ agentId: 7 }).success).toBe(true);
+    expect(params.safeParse({ uaid: "uaid:aid:abc" }).success).toBe(true);
+    expect(params.safeParse({ agentId: 7, uaid: "uaid:aid:abc" }).success).toBe(false);
+    expect(params.safeParse({}).success).toBe(false);
+    expect(params.safeParse({ agentId: -1 }).success).toBe(false);
   });
 
   it("refuses a price above the cap and sends no payment", async () => {
@@ -166,7 +187,7 @@ describe("preflightPlugin", () => {
   it("fails at registration without a URL, and reads PREFLIGHT_URL when set", () => {
     expect(() => preflightPlugin().tools({})).toThrow(/PREFLIGHT_URL/);
     process.env.PREFLIGHT_URL = BASE;
-    expect(preflightPlugin().tools({})).toHaveLength(2);
+    expect(preflightPlugin().tools({})).toHaveLength(3);
   });
 
   it("refuses a plain-http URL that is not localhost", () => {
