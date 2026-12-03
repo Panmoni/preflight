@@ -42,6 +42,7 @@ const baseConfig: Config = {
   anthropicModel: "claude-haiku-5-5",
   llmTimeoutMs: 1000,
   labelSetVersion: "none",
+  ensName: null,
 };
 
 const signer = createSigner(undefined, "hedera:testnet");
@@ -484,6 +485,7 @@ describe("agent identity in responses", () => {
       card: "https://preflight.example/.well-known/agent-card.json",
       erc8004: { agentRegistry: "eip155:296:0x8004A818BFB912233c491871b3d84c89A494BD9e", agentId: 42 },
       uaid: null,
+      ens: null,
     });
     const replay = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN);
     expect(replay.body.agent).toEqual(first.body.agent);

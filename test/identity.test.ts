@@ -34,7 +34,7 @@ describe("deriveUaid", () => {
 describe("identity config", () => {
   it("defaults to no identity and a localhost base URL", () => {
     const c = loadConfig(ENV);
-    expect(c).toMatchObject({ publicBaseUrl: "http://localhost:8402", erc8004AgentId: null, hcs14Uaid: null, signingPublicKey: null });
+    expect(c).toMatchObject({ publicBaseUrl: "http://localhost:8402", erc8004AgentId: null, hcs14Uaid: null, signingPublicKey: null, ensName: null });
   });
 
   it("reads the identity variables", () => {
@@ -45,8 +45,15 @@ describe("identity config", () => {
       ERC8004_AGENT_ID: "42",
       HCS14_UAID: uaid,
       PREFLIGHT_SIGNING_PUBLIC_KEY: "0x02" + "AB".repeat(32),
+      ENS_NAME: "preflight-agent.eth",
     });
-    expect(c).toMatchObject({ publicBaseUrl: "https://preflight.example", erc8004AgentId: 42, hcs14Uaid: uaid, signingPublicKey: "02" + "ab".repeat(32) });
+    expect(c).toMatchObject({
+      publicBaseUrl: "https://preflight.example",
+      erc8004AgentId: 42,
+      hcs14Uaid: uaid,
+      signingPublicKey: "02" + "ab".repeat(32),
+      ensName: "preflight-agent.eth",
+    });
   });
 
   it.each([
@@ -73,6 +80,10 @@ describe("identity config", () => {
     ["HCS14_UAID", "did:hedera:mainnet:0.0.1"],
     ["HCS14_UAID", "uaid:aid:abc\r\nX-Evil: 1"],
     ["PRICE_QUICK_USD", "0.0000019"],
+    ["ENS_NAME", "Preflight.eth"],
+    ["ENS_NAME", "preflight"],
+    ["ENS_NAME", "-preflight.eth"],
+    ["ENS_NAME", "preflight.eth\r\nX-Evil: 1"],
     ["PREFLIGHT_SIGNING_PUBLIC_KEY", "not-hex"],
     ["PREFLIGHT_SIGNING_PUBLIC_KEY", "abc"],
     ["PREFLIGHT_SIGNING_PUBLIC_KEY", "ab".repeat(32)], // raw 32 bytes: could be a private key
@@ -92,6 +103,7 @@ describe("agent card", () => {
     PREFLIGHT_SIGNING_PUBLIC_KEY: "02" + "ab".repeat(32),
     PRICE_QUICK_USD: "0.002",
     PRICE_STANDARD_USD: "0.008",
+    ENS_NAME: "preflight.eth",
   });
 
   it("is an ERC-8004 registration file listing endpoints, prices, networks and the signing key", () => {
@@ -112,13 +124,15 @@ describe("agent card", () => {
     });
     expect(card.signingKey?.publicKey).toBe("02" + "ab".repeat(32));
     expect(card.services).toContainEqual({ name: "DID", endpoint: config.hcs14Uaid, version: "hcs-14" });
+    expect(card.services).toContainEqual({ name: "ENS", endpoint: "preflight.eth", version: "v1" });
   });
 
   it("shows no registration and no key until they are configured", () => {
     const card = buildAgentCard(loadConfig(ENV));
     expect(card.registrations).toEqual([]);
     expect(card.signingKey).toBeNull();
-    expect(card.identity).toEqual({ card: "http://localhost:8402/.well-known/agent-card.json", erc8004: null, uaid: null });
+    expect(card.identity).toEqual({ card: "http://localhost:8402/.well-known/agent-card.json", erc8004: null, uaid: null, ens: null });
+    expect(card.services.map((s) => s.name)).not.toContain("ENS");
   });
 
   it("puts the identity in headers", () => {
@@ -126,6 +140,7 @@ describe("agent card", () => {
       "X-Agent-Card": "https://preflight.example/.well-known/agent-card.json",
       "X-Agent-ERC8004": "eip155:296:0x8004A818BFB912233c491871b3d84c89A494BD9e#42",
       "X-Agent-UAID": config.hcs14Uaid,
+      "X-Agent-ENS": "preflight.eth",
     });
   });
 });

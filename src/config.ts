@@ -40,6 +40,8 @@ export interface Config {
   anthropicModel: string;
   llmTimeoutMs: number;
   labelSetVersion: string;
+  /** Preflight's own ENS name (Sepolia), once registered. */
+  ensName: string | null;
 }
 
 function optional(env: NodeJS.ProcessEnv, key: string): string | null {
@@ -77,6 +79,16 @@ function uaid(raw: string | null): string | null {
   // No spaces, CR or LF: the UAID goes into a response header.
   if (!/^uaid:(aid:[1-9A-HJ-NP-Za-km-z]+|did:[A-Za-z0-9._:%-]+)(;[A-Za-z0-9._:@=%/+-]+)*$/.test(raw)) {
     throw new Error(`HCS14_UAID must be an HCS-14 UAID like uaid:aid:...;uid=0;..., got "${raw}" (run pnpm identity:uaid)`);
+  }
+  return raw;
+}
+
+// Lowercase ASCII labels only: the name goes into a response header, and a
+// normalised ENS name of this shape needs no further ENSIP-15 processing.
+function ensName(raw: string | null): string | null {
+  if (raw === null) return null;
+  if (!/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+eth$/.test(raw)) {
+    throw new Error(`ENS_NAME must be a lowercase .eth name like preflight.eth, got "${raw}"`);
   }
   return raw;
 }
@@ -230,5 +242,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     anthropicModel: env.ANTHROPIC_MODEL || "claude-haiku-5-5",
     llmTimeoutMs,
     labelSetVersion: env.LABEL_SET_VERSION || "none",
+    ensName: ensName(optional(env, "ENS_NAME")),
   };
 }

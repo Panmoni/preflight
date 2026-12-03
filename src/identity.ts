@@ -27,6 +27,8 @@ export interface AgentIdentity {
   erc8004: { agentRegistry: string; agentId: number } | null;
   /** HCS-14 UAID of the mainnet agent, once derived. */
   uaid: string | null;
+  /** ENS name (Sepolia) whose text records point back at this card, once registered. */
+  ens: string | null;
 }
 
 export function agentIdentity(config: Config): AgentIdentity {
@@ -34,6 +36,7 @@ export function agentIdentity(config: Config): AgentIdentity {
     card: config.publicBaseUrl + AGENT_CARD_PATH,
     erc8004: config.erc8004AgentId === null ? null : { agentRegistry: ERC8004_AGENT_REGISTRY, agentId: config.erc8004AgentId },
     uaid: config.hcs14Uaid,
+    ens: config.ensName,
   };
 }
 
@@ -42,6 +45,7 @@ export function identityHeaders(identity: AgentIdentity): Record<string, string>
   const headers: Record<string, string> = { "X-Agent-Card": identity.card };
   if (identity.erc8004) headers["X-Agent-ERC8004"] = `${identity.erc8004.agentRegistry}#${identity.erc8004.agentId}`;
   if (identity.uaid) headers["X-Agent-UAID"] = identity.uaid;
+  if (identity.ens) headers["X-Agent-ENS"] = identity.ens;
   return headers;
 }
 
@@ -56,6 +60,8 @@ export function buildAgentCard(config: Config) {
     { name: "web", endpoint: config.publicBaseUrl + "/" },
   ];
   if (identity.uaid) services.push({ name: "DID", endpoint: identity.uaid, version: "hcs-14" });
+  // The ENS service entry follows the ERC-8004 registration-file example.
+  if (identity.ens) services.push({ name: "ENS", endpoint: identity.ens, version: "v1" });
 
   return {
     type: ERC8004_REGISTRATION_TYPE,
