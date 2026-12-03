@@ -43,6 +43,8 @@ const baseConfig: Config = {
   deepinfraModel: "deepseek-ai/DeepSeek-V4.1-Flash",
   anthropicApiKey: undefined,
   anthropicModel: "claude-haiku-5-5",
+  deepinfraPrice: { inputPerMillionUsd: 0.2, outputPerMillionUsd: 0.6 },
+  anthropicPrice: { inputPerMillionUsd: 0.1, outputPerMillionUsd: 0.5 },
   llmTimeoutMs: 1000,
   labelSetVersion: "none",
   ensName: null,

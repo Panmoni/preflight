@@ -2,6 +2,7 @@
 // at runtime and are never logged or committed.
 
 import { DEFAULT_MIRROR_URLS } from "./mirrorNode.js";
+import type { TokenPrice } from "./spend.js";
 
 import type { EnsNetwork } from "./ens.js";
 
@@ -40,6 +41,9 @@ export interface Config {
   deepinfraModel: string;
   anthropicApiKey: string | undefined;
   anthropicModel: string;
+  /** List price per million tokens, used to reserve and book each LLM call's cost. */
+  deepinfraPrice: TokenPrice;
+  anthropicPrice: TokenPrice;
   llmTimeoutMs: number;
   labelSetVersion: string;
   /** Preflight's own ENS name (Sepolia), once registered. */
@@ -156,6 +160,14 @@ export interface HostingConfig {
 
 /** Hedera entity ID (account or topic). */
 const ACCOUNT_ID = /^0\.0\.\d+$/;
+
+/** "input,output" in USD per million tokens, like "0.20,0.60". */
+function tokenPrice(env: NodeJS.ProcessEnv, key: string, fallback: string): TokenPrice {
+  const raw = env[key]?.trim() || fallback;
+  const m = /^(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)$/.exec(raw.replace(/\s/g, ""));
+  if (!m) throw new Error(`${key} must be "input,output" USD per million tokens like "0.20,0.60", got "${raw}"`);
+  return { inputPerMillionUsd: Number(m[1]), outputPerMillionUsd: Number(m[2]) };
+}
 
 /** Exact decimal USD (up to six places) to integer micro-USD. */
 export function usdToMicro(key: string, raw: string): number {
@@ -307,6 +319,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     deepinfraModel: env.DEEPINFRA_MODEL || "deepseek-ai/DeepSeek-V4.1-Flash",
     anthropicApiKey: optional(env, "ANTHROPIC_API_KEY") ?? undefined,
     anthropicModel: env.ANTHROPIC_MODEL || "claude-haiku-5-5",
+    deepinfraPrice: tokenPrice(env, "DEEPINFRA_PRICE_USD_PER_MTOK", "0.20,0.60"),
+    anthropicPrice: tokenPrice(env, "ANTHROPIC_PRICE_USD_PER_MTOK", "0.10,0.50"),
     llmTimeoutMs,
     labelSetVersion: env.LABEL_SET_VERSION || "none",
     ensName: ensName(optional(env, "ENS_NAME")),

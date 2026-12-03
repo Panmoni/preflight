@@ -7,7 +7,7 @@ import { createTokenCheck } from "./checks/token.js";
 import { loadConfig } from "./config.js";
 import { openDb } from "./db.js";
 import { accrueHosting } from "./hosting.js";
-import { anthropicWriter, deepInfraWriter, type ReasonWriter } from "./llm.js";
+import { anthropicWriter, capWriter, deepInfraWriter, type ReasonWriter } from "./llm.js";
 import { createMirrorNode } from "./mirrorNode.js";
 import { createSigner } from "./signing.js";
 import { createSpendCap } from "./spendCap.js";
@@ -54,10 +54,12 @@ if (signer.ephemeral) {
 
 const writers: ReasonWriter[] = [];
 if (config.deepinfraApiKey) {
-  writers.push(deepInfraWriter({ apiKey: config.deepinfraApiKey, model: config.deepinfraModel, timeoutMs: config.llmTimeoutMs }));
+  const writer = deepInfraWriter({ apiKey: config.deepinfraApiKey, model: config.deepinfraModel, timeoutMs: config.llmTimeoutMs });
+  writers.push(capWriter(writer, { db, cap: spendCap, price: config.deepinfraPrice }));
 }
 if (config.anthropicApiKey) {
-  writers.push(anthropicWriter({ apiKey: config.anthropicApiKey, model: config.anthropicModel, timeoutMs: config.llmTimeoutMs }));
+  const writer = anthropicWriter({ apiKey: config.anthropicApiKey, model: config.anthropicModel, timeoutMs: config.llmTimeoutMs });
+  writers.push(capWriter(writer, { db, cap: spendCap, price: config.anthropicPrice }));
 }
 if (writers.length === 0) log("warn", { event: "llm_unconfigured", message: "No LLM keys set; Standard checks will answer 503" });
 

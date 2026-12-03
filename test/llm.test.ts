@@ -1,6 +1,11 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { describe, expect, it } from "vitest";
+import { openDb } from "../src/db.js";
+import { readLedger } from "../src/ledger.js";
+import { createSpendCap } from "../src/spendCap.js";
 import {
+  capWriter,
+  maxInputTokens,
   anthropicWriter,
   deepInfraWriter,
   parseReasons,
@@ -28,6 +33,7 @@ function scripted(provider: string, outcomes: WriteOutcome[]): ReasonWriter & { 
   const w = {
     provider,
     model: `${provider}-model`,
+    maxOutputTokens: 1000,
     calls: 0,
     async write() {
       return outcomes[Math.min(w.calls++, outcomes.length - 1)]!;
@@ -115,7 +121,7 @@ describe("writeStandardReasons", () => {
   });
 
   it("treats a writer that throws as down and moves on to the next provider", async () => {
-    const thrower: ReasonWriter = { provider: "deepinfra", model: "x", write: async () => Promise.reject(new TypeError("boom")) };
+    const thrower: ReasonWriter = { provider: "deepinfra", model: "x", maxOutputTokens: 1000, write: async () => Promise.reject(new TypeError("boom")) };
     const failures: string[] = [];
     const r = await writeStandardReasons([thrower, scripted("anthropic", [ok])], REQ, undefined, (w, o) => failures.push(`${w.provider}:${o.status}`));
     expect(r).toMatchObject({ status: "ok", model: "anthropic-model" });
@@ -189,5 +195,56 @@ describe("anthropicWriter", () => {
     expect((await w(async () => message({ stop_reason: "refusal", content: [] })).write(REQ)).status).toBe("parse_error");
     expect((await w(async () => message({ content: [{ type: "text", text: "no" }] })).write(REQ)).status).toBe("parse_error");
     expect((await w(async () => Promise.reject(new Error("overloaded"))).write(REQ)).status).toBe("down");
+  });
+});
+
+describe("capWriter", () => {
+  const price = { inputPerMillionUsd: 0.2, outputPerMillionUsd: 0.6 };
+  const AT = () => new Date("2026-12-03T18:25:00.000Z");
+  const setup = (capUsdMicro: number) => {
+    const db = openDb(":memory:");
+    return { db, cap: createSpendCap(db, capUsdMicro, AT) };
+  };
+  // The worst case for one call to a 1000-max-token writer on REQ.
+  const reserve = Math.ceil(maxInputTokens(REQ) * 0.2 + 1000 * 0.6);
+
+  it("debits the worst case before the call and books the billed usage", async () => {
+    const { db, cap } = setup(1_000_000);
+    const inner = scripted("deepinfra", [ok]);
+    const out = await capWriter(inner, { db, cap, price }).write(REQ);
+    expect(out.status).toBe("ok");
+    expect(inner.calls).toBe(1);
+    expect(cap.status().spentUsdMicro).toBe(reserve);
+    const rows = readLedger(db, "hedera:testnet").rows;
+    expect(rows).toHaveLength(1);
+    // 100 in at $0.20/M plus 20 out at $0.60/M = 32 micro-USD.
+    expect(rows[0]).toMatchObject({ kind: "cost", counterparty: "p", amount: "32", evidence: { provider: "p", requestId: "r", inputTokens: 100, outputTokens: 20 } });
+  });
+
+  it("books a parse failure, which was still billed", async () => {
+    const { db, cap } = setup(1_000_000);
+    await capWriter(scripted("deepinfra", [bad]), { db, cap, price }).write(REQ);
+    expect(readLedger(db, "hedera:testnet").rows).toHaveLength(1);
+  });
+
+  it("books nothing for a down call but keeps its debit", async () => {
+    const { db, cap } = setup(1_000_000);
+    const out = await capWriter(scripted("deepinfra", [{ status: "down", detail: "HTTP 503" }]), { db, cap, price }).write(REQ);
+    expect(out.status).toBe("down");
+    expect(readLedger(db, "hedera:testnet").rows).toHaveLength(0);
+    expect(cap.status().spentUsdMicro).toBe(reserve);
+  });
+
+  it("makes no call when the cap refuses, and the check reads every provider as down", async () => {
+    const { db, cap } = setup(reserve - 1);
+    const first = scripted("deepinfra", [ok]);
+    const second = scripted("anthropic", [ok]);
+    const r = await writeStandardReasons([capWriter(first, { db, cap, price }), capWriter(second, { db, cap, price })], REQ);
+    // All down means the route answers 503 without settling and offers Quick at the Quick price.
+    expect(r).toEqual({ status: "down" });
+    expect(first.calls).toBe(0);
+    expect(second.calls).toBe(0);
+    expect(cap.status().spentUsdMicro).toBe(0);
+    expect(readLedger(db, "hedera:testnet").rows).toHaveLength(0);
   });
 });

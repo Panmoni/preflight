@@ -7,9 +7,15 @@
 // does not parse (or calls the token "safe") is a parse failure; after two of
 // them the check falls back to the rules' own reasons, marked llm: unavailable.
 // Only when every provider is down does the caller refuse to settle.
+//
+// Each call is paid for, so each writer runs behind capWriter: a call the hourly
+// spend cap refuses counts as down, and is never made.
 
 import Anthropic from "@anthropic-ai/sdk";
 import type { Finding } from "./checks/tokenRules.js";
+import type { Db } from "./db.js";
+import { inferenceCostRow, inferenceCostUsdMicro, spendWithCap, type TokenPrice } from "./spend.js";
+import { SpendCapExceeded, type SpendCap } from "./spendCap.js";
 
 export interface ReasonRequest {
   tokenId: string;
@@ -39,6 +45,8 @@ export type WriteOutcome =
 export interface ReasonWriter {
   provider: string;
   model: string;
+  /** The max_tokens the writer sends: the most output one call can bill. */
+  maxOutputTokens: number;
   write(req: ReasonRequest): Promise<WriteOutcome>;
 }
 
@@ -76,6 +84,42 @@ export function userPrompt(req: ReasonRequest): string {
   });
 }
 
+/**
+ * Most input tokens one call can bill. A token is at least one UTF-8 byte, so the
+ * prompt's byte length bounds it; the margin covers the provider's chat framing.
+ */
+export function maxInputTokens(req: ReasonRequest): number {
+  return Buffer.byteLength(SYSTEM_PROMPT) + Buffer.byteLength(userPrompt(req)) + 64;
+}
+
+/**
+ * Wraps a writer so each call first debits its worst-case cost from the hourly
+ * spend cap, then books what it billed as a cost row. A refused debit makes no
+ * call and reads as down, so the next provider is tried and, when all are
+ * refused, the check is not settled and the buyer is offered Quick.
+ */
+export function capWriter(writer: ReasonWriter, spend: { db: Db; cap: SpendCap; price: TokenPrice }): ReasonWriter {
+  return {
+    provider: writer.provider,
+    model: writer.model,
+    maxOutputTokens: writer.maxOutputTokens,
+    async write(req) {
+      try {
+        return await spendWithCap(spend.db, spend.cap, {
+          reserveUsdMicro: inferenceCostUsdMicro(spend.price, maxInputTokens(req), writer.maxOutputTokens),
+          purpose: `Standard reasons for ${req.tokenId}`,
+          call: () => writer.write(req),
+          // A down call returned no model answer and reports no usage, so it books nothing.
+          costRow: (out) => (out.status !== "down" && out.usage ? inferenceCostRow(out.usage, spend.price, `Standard reasons for ${req.tokenId}`) : null),
+        });
+      } catch (err) {
+        if (err instanceof SpendCapExceeded) return { status: "down", detail: `spend cap reached: ${err.message}` };
+        throw err;
+      }
+    },
+  };
+}
+
 /** Parse and check a model's answer. Returns null if it is not usable. */
 export function parseReasons(text: string): string[] | null {
   let body: unknown;
@@ -101,9 +145,11 @@ export function deepInfraWriter(opts: { apiKey: string; model: string; timeoutMs
   const base = (opts.baseUrl ?? "https://api.deepinfra.com/v1/openai").replace(/\/+$/, "");
   const fetchImpl = opts.fetchImpl ?? fetch;
   const provider = "deepinfra";
+  const maxOutputTokens = 1000;
   return {
     provider,
     model: opts.model,
+    maxOutputTokens,
     async write(req) {
       let res: Response;
       try {
@@ -117,7 +163,7 @@ export function deepInfraWriter(opts: { apiKey: string; model: string; timeoutMs
               { role: "user", content: userPrompt(req) },
             ],
             response_format: { type: "json_object" },
-            max_tokens: 1000,
+            max_tokens: maxOutputTokens,
             temperature: 0.2,
           }),
           signal: AbortSignal.timeout(opts.timeoutMs),
@@ -154,15 +200,17 @@ export function anthropicWriter(opts: { apiKey: string; model: string; timeoutMs
   const client =
     opts.client ?? new Anthropic({ apiKey: opts.apiKey, baseURL: "https://api.anthropic.com", maxRetries: 0, timeout: opts.timeoutMs });
   const provider = "anthropic";
+  const maxOutputTokens = 2000;
   return {
     provider,
     model: opts.model,
+    maxOutputTokens,
     async write(req) {
       let msg: Anthropic.Message;
       try {
         msg = await client.messages.create({
           model: opts.model,
-          max_tokens: 2000,
+          max_tokens: maxOutputTokens,
           system: SYSTEM_PROMPT,
           messages: [{ role: "user", content: userPrompt(req) }],
           output_config: { effort: "low", format: { type: "json_schema", schema: REASONS_SCHEMA } },

@@ -18,6 +18,13 @@ describe("ledger and spend-cap config", () => {
     expect(() => loadConfig({ ...base, MAX_PURCHASE_USD: "1e-3" })).toThrow(/MAX_PURCHASE_USD/);
   });
 
+  it("reads LLM token prices and refuses a malformed one", () => {
+    expect(loadConfig(base).deepinfraPrice).toEqual({ inputPerMillionUsd: 0.2, outputPerMillionUsd: 0.6 });
+    expect(loadConfig({ ...base, ANTHROPIC_PRICE_USD_PER_MTOK: "1, 5" }).anthropicPrice).toEqual({ inputPerMillionUsd: 1, outputPerMillionUsd: 5 });
+    expect(() => loadConfig({ ...base, DEEPINFRA_PRICE_USD_PER_MTOK: "0.20" })).toThrow(/DEEPINFRA_PRICE_USD_PER_MTOK/);
+    expect(() => loadConfig({ ...base, DEEPINFRA_PRICE_USD_PER_MTOK: "-1,2" })).toThrow(/DEEPINFRA_PRICE_USD_PER_MTOK/);
+  });
+
   it("parses builder accounts and refuses a malformed one", () => {
     expect(loadConfig({ ...base, BUILDER_ACCOUNT_IDS: "0.0.1, 0.0.2" }).builderAccountIds).toEqual(["0.0.1", "0.0.2"]);
     expect(() => loadConfig({ ...base, BUILDER_ACCOUNT_IDS: "0.0.1,alice" })).toThrow(/BUILDER_ACCOUNT_IDS/);

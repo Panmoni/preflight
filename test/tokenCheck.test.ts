@@ -24,7 +24,7 @@ const reading: TokenReading = {
 const mirror = (r: TokenReading | null): MirrorNode => ({ readToken: async () => r });
 
 function writer(outcome: WriteOutcome): ReasonWriter & { calls: number } {
-  const w = { provider: "deepinfra", model: "deepseek-ai/DeepSeek-V4.1-Flash", calls: 0, write: async () => (w.calls++, outcome) };
+  const w = { provider: "deepinfra", model: "deepseek-ai/DeepSeek-V4.1-Flash", maxOutputTokens: 1000, calls: 0, write: async () => (w.calls++, outcome) };
   return w;
 }
 
