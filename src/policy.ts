@@ -114,6 +114,8 @@ interface EventRow {
   prices_json: string;
 }
 
+const causeOf = (err: unknown): string | undefined => (err instanceof Error && err.cause !== undefined ? String(err.cause) : undefined);
+
 function log(level: "info" | "error", fields: Record<string, unknown>): void {
   const line = JSON.stringify({ at: new Date().toISOString(), level, ...fields });
   if (level === "error") console.error(line);
@@ -135,6 +137,7 @@ export function createPolicy(deps: PolicyDeps): Policy {
   let demand = last?.demand_pricing === 1;
   let demandSince = last?.at ?? null;
   let published: Record<string, string> = last ? (JSON.parse(last.prices_json) as Record<string, string>) : {};
+  let publishedMode: Mode | null = mode;
   let reading: Pick<PolicyState, "balanceUsd" | "netBurn24hUsd" | "runwayDays" | "evaluatedAt"> = {
     balanceUsd: null,
     netBurn24hUsd: null,
@@ -177,100 +180,100 @@ export function createPolicy(deps: PolicyDeps): Policy {
     } catch (err) {
       // Without a balance the mode stays put, until the reading is stale (below).
       balance = null;
-      log("error", { event: "policy_balance_failed", error: String(err) });
+      log("error", { event: "policy_balance_failed", error: String(err), cause: causeOf(err) });
     }
     const t = now();
     const at = new Date(t).toISOString();
-    const burn = netBurnUsdMicro(db, new Date(t - DAY_MS).toISOString());
+    let burn: number | null = null;
+    try {
+      burn = netBurnUsdMicro(db, new Date(t - DAY_MS).toISOString());
+    } catch (err) {
+      // An unreadable ledger counts as an unknown balance: runway cannot be judged.
+      balance = null;
+      log("error", { event: "policy_burn_failed", error: String(err) });
+    }
     const reasons: string[] = [];
 
-    // Work out the next state in locals; it becomes current only once it is on the books.
-    let nextModeValue = mode;
-    let nextModeSince = modeSince;
-    let runway: number | null = null;
     let want: Mode | null = null;
-    let why = "";
-    if (balance !== null) {
+    let runway: number | null = null;
+    let stale = false;
+    if (balance !== null && burn !== null) {
       runway = runwayDays(balance, burn);
       want = nextMode(mode, balance, runway, fixedCostUsdMicroPerDay);
     } else if (t - lastBalanceAt >= BALANCE_STALE_MS && mode !== "survival" && mode !== "hibernate") {
       // Fail closed: a drained agent must not keep selling Standard checks because the mirror node is down.
       want = "survival";
-      why = ` (balance unknown for ${Math.floor((t - lastBalanceAt) / 60_000)} min)`;
+      stale = true;
+      log("error", { event: "policy_balance_stale", minutes: Math.floor((t - lastBalanceAt) / 60_000) });
     }
-    // Hibernate is the money-safety floor, so entering it skips the hold.
-    const held = modeSince !== null && t - Date.parse(modeSince) < MODE_HOLD_MS && want !== "hibernate";
+    // Hibernate and the stale fallback are safety floors, so they skip the hold.
+    const held = modeSince !== null && t - Date.parse(modeSince) < MODE_HOLD_MS && want !== "hibernate" && !stale;
     if (want !== null && want !== mode && !held) {
-      reasons.push(`mode ${mode ?? "start"} -> ${want}${why}`);
-      nextModeValue = want;
-      nextModeSince = at;
+      reasons.push(`mode ${mode ?? "start"} -> ${want}${stale ? " (balance unknown)" : ""}`);
+      mode = want;
+      modeSince = at;
     }
 
     const rpm = counter.perMinute();
-    let nextDemand = demand;
-    let nextDemandSince = demandSince;
     // No demand pricing until a mode is known, so nothing is published before the first balance read.
-    if (nextModeValue === null) {
+    if (mode === null) {
       // Leave demand as it is.
     } else if (!demand && rpm > demandRpmThreshold) {
-      nextDemand = true;
-      nextDemandSince = at;
+      demand = true;
+      demandSince = at;
       reasons.push(`demand pricing on at ${rpm} paid checks/min`);
     } else if (demand && rpm <= demandRpmThreshold / 2 && (demandSince === null || t - Date.parse(demandSince) >= SURGE_MIN_MS)) {
-      nextDemand = false;
-      nextDemandSince = at;
+      demand = false;
+      demandSince = at;
       reasons.push(`demand pricing off at ${rpm} paid checks/min`);
     }
 
-    const nextReading = {
+    reading = {
       balanceUsd: balance === null ? null : formatUsd(balance),
-      netBurn24hUsd: formatUsd(burn),
+      netBurn24hUsd: burn === null ? null : formatUsd(burn),
       runwayDays: runway === null ? null : runway === Infinity ? ("unlimited" as const) : Math.round(runway * 100) / 100,
       evaluatedAt: at,
     };
+    if (balance !== null) lastBalanceAt = t;
 
-    const shownMode = nextModeValue ?? "healthy";
-    const prices = pricesFor(shownMode, nextDemand);
-    const modeChanged = nextModeValue !== mode;
+    // Decisions above take effect at once, so a failed write can never keep a drained agent
+    // selling. The books catch up: an unpublished change is retried on every run until it lands.
+    // Nothing is published until a mode is known, so the books never claim a mode nobody decided.
+    const prices = pricesFor(effectiveMode(), demand);
     const priceChanged = JSON.stringify(prices) !== JSON.stringify(published);
-    // Nothing is published until a mode is known: the books never claim a mode nobody decided.
-    if (nextModeValue !== null && (modeChanged || priceChanged)) {
+    if (mode !== null && (mode !== publishedMode || priceChanged)) {
       if (priceChanged) reasons.push("prices changed");
-      const reason = reasons.join("; ");
+      const reason = reasons.length > 0 ? reasons.join("; ") : "publishing a change an earlier write missed";
       const message = {
         type: "preflight.policy",
         version: 1,
         instance,
         network: config.network,
         at,
-        mode: shownMode,
-        previousMode: mode,
-        demandPricing: nextDemand,
+        mode,
+        previousMode: publishedMode,
+        demandPricing: demand,
         prices,
-        ...nextReading,
+        ...reading,
         paidChecksPerMinute: rpm,
         reason,
-        ...(shownMode === "hibernate" && mode !== "hibernate" ? { notice: "shutdown: refusing new work until the balance recovers" } : {}),
-        ...(mode === "hibernate" && shownMode !== "hibernate" ? { notice: "resumed: accepting work again" } : {}),
+        ...(mode === "hibernate" && publishedMode !== "hibernate" ? { notice: "shutdown: refusing new work until the balance recovers" } : {}),
+        ...(publishedMode === "hibernate" && mode !== "hibernate" ? { notice: "resumed: accepting work again" } : {}),
       };
       db.exec("BEGIN IMMEDIATE");
       try {
-        insertEvent.run(at, shownMode, mode, nextModeSince ?? at, nextDemand ? 1 : 0, JSON.stringify(prices), reason, JSON.stringify(message));
+        insertEvent.run(at, mode, publishedMode, modeSince ?? at, demand ? 1 : 0, JSON.stringify(prices), reason, JSON.stringify(message));
         insertOutbox.run(config.hcsTopicId ?? "", JSON.stringify(message));
         db.exec("COMMIT");
       } catch (err) {
         if (db.isTransaction) db.exec("ROLLBACK");
+        log("error", { event: "policy_publish_failed", mode, error: String(err) });
         throw err;
       }
+      publishedMode = mode;
       published = prices;
-      log("info", { event: "policy_changed", mode: shownMode, previousMode: mode, demandPricing: nextDemand, prices, reason });
+      log("info", { event: "policy_changed", mode, demandPricing: demand, prices, reason });
     }
-    mode = nextModeValue;
-    modeSince = nextModeSince;
-    demand = nextDemand;
-    demandSince = nextDemandSince;
-    reading = nextReading;
-    if (balance !== null) lastBalanceAt = t;
     return state();
   }
 

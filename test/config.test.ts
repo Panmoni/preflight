@@ -116,6 +116,7 @@ describe("policy config", () => {
   it("refuses a demo instance that would drain the real agent", () => {
     expect(() => loadConfig({ ...base, PREFLIGHT_INSTANCE: "demo" })).toThrow(/MAIN_AGENT_ACCOUNT_ID/);
     expect(() => loadConfig({ ...base, PREFLIGHT_INSTANCE: "demo", MAIN_AGENT_ACCOUNT_ID: "0.0.7001" })).toThrow(/its own account/);
+    expect(() => loadConfig({ ...base, PREFLIGHT_INSTANCE: "demo", MAIN_AGENT_ACCOUNT_ID: "0.0.07001" })).toThrow(/its own account/);
     expect(loadConfig({ ...base, PREFLIGHT_INSTANCE: "demo", MAIN_AGENT_ACCOUNT_ID: "0.0.9" }).policy.instance).toBe("demo");
   });
 

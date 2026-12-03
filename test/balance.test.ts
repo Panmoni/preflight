@@ -26,6 +26,8 @@ describe("mirrorUsdcBalance", () => {
   it("throws on an error status or a malformed body, so the mode stays put", async () => {
     await expect(mirrorUsdcBalance("hedera:testnet", TESTNET, "0.0.7001", respond(503, {}))()).rejects.toThrow(/503/);
     await expect(mirrorUsdcBalance("hedera:testnet", TESTNET, "0.0.7001", respond(200, {}))()).rejects.toThrow(/tokens/);
+    const missing = respond(200, { tokens: [{ token_id: "0.0.429274" }] });
+    await expect(mirrorUsdcBalance("hedera:testnet", TESTNET, "0.0.7001", missing)()).rejects.toThrow(/bad USDC balance/);
     const bad = respond(200, { tokens: [{ token_id: "0.0.429274", balance: "lots" }] });
     await expect(mirrorUsdcBalance("hedera:testnet", TESTNET, "0.0.7001", bad)()).rejects.toThrow(/bad USDC balance/);
   });

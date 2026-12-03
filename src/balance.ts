@@ -20,8 +20,10 @@ export function mirrorUsdcBalance(
     if (!res.ok) throw new Error(`mirror node returned ${res.status} for ${accountId}'s USDC balance`);
     const body = (await res.json()) as { tokens?: { token_id?: string; balance?: unknown }[] };
     if (!Array.isArray(body.tokens)) throw new Error("mirror node response has no tokens list");
-    // An account not associated with USDC holds none.
-    const balance = body.tokens.find((t) => t.token_id === usdc.asset)?.balance ?? 0;
+    const row = body.tokens.find((t) => t.token_id === usdc.asset);
+    // An account not associated with USDC holds none; a row without a valid balance is an error.
+    if (row === undefined) return 0;
+    const balance = row.balance;
     if (!Number.isSafeInteger(balance) || (balance as number) < 0) throw new Error(`mirror node gave a bad USDC balance: ${String(balance)}`);
     return balance as number;
   };

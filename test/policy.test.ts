@@ -179,6 +179,21 @@ describe("createPolicy", () => {
     expect((await p.evaluate()).mode).toBe("healthy");
   });
 
+  it("applies a decision even when its write fails, and publishes it on a later run", async () => {
+    const p = make();
+    await p.evaluate(); // healthy, published
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    db.exec("ALTER TABLE hcs_outbox RENAME TO hcs_outbox_away");
+    balance = 0;
+    now += MIN;
+    await expect(p.evaluate()).rejects.toThrow();
+    expect(p.allows("quick")).toBe(false); // hibernating in memory although the books missed it
+    db.exec("ALTER TABLE hcs_outbox_away RENAME TO hcs_outbox");
+    now += MIN;
+    await p.evaluate();
+    expect(outbox(db)[1]).toMatchObject({ mode: "hibernate", previousMode: "healthy", notice: expect.stringMatching(/^shutdown/) });
+  });
+
   it("enters Hibernate at once, without waiting out the hold", async () => {
     const p = make();
     await p.evaluate(); // healthy at T0

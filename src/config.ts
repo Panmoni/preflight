@@ -200,7 +200,8 @@ function policy(env: NodeJS.ProcessEnv, payTo: string): PolicyConfig {
     // The demo drains its float on stage; pointing it at the real agent's account would drain the real agent.
     const main = env.MAIN_AGENT_ACCOUNT_ID ?? "";
     if (!ACCOUNT_ID.test(main)) throw new Error("MAIN_AGENT_ACCOUNT_ID must name the real agent's account when PREFLIGHT_INSTANCE=demo");
-    if (main === payTo) throw new Error("The demo instance must use its own account: PREFLIGHT_ACCOUNT_ID equals MAIN_AGENT_ACCOUNT_ID");
+    // Compared as numbers: 0.0.0123 and 0.0.123 are the same account.
+    if (Number(main.slice(4)) === Number(payTo.slice(4))) throw new Error("The demo instance must use its own account: PREFLIGHT_ACCOUNT_ID equals MAIN_AGENT_ACCOUNT_ID");
   }
   const demandRpmThreshold = int(env, "DEMAND_RPM_THRESHOLD", 30);
   if (demandRpmThreshold < 2 || demandRpmThreshold > 100_000) throw new Error("DEMAND_RPM_THRESHOLD must be from 2 to 100000");
