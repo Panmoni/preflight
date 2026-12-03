@@ -13,6 +13,7 @@ describe("parsePrivateKey", () => {
 
   it("reads a DER key", () => {
     expect(parsePrivateKey("K", key.toStringDer()).publicKey.toStringRaw()).toBe(key.publicKey.toStringRaw());
+    expect(parsePrivateKey("K", `0x${key.toStringDer()}`).publicKey.toStringRaw()).toBe(key.publicKey.toStringRaw());
   });
 
   it("names the variable and never echoes the text on a bad key", () => {
