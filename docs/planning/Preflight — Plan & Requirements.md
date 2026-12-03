@@ -385,7 +385,7 @@ The video's job is to prove the books in under five minutes: a real outside agen
 - [ ] README: one-line pitch, integration snippet, setup, architecture diagram, economic model with the break-even, label-set method, ledger link
 - [ ] Ledger export for Dec 3–10 with HashScan links and off-chain evidence; HCS topic ID; outside revenue total
 - [ ] Label set: version, SHA-256, HCS message holding the hash, counts per tier (and self-benchmark results, if built)
-- [ ] Agent account IDs (testnet and mainnet), identity (ERC-8004 or UAID), directory listing link
+- [ ] Agent account IDs (testnet and mainnet), identity (ERC-8004 or UAID), directory listing link (HOL Registry Broker; `pnpm directory:register --send` prints it)
 - [ ] npm link for `preflight-agent`
 - [ ] List of paying outside agents (with their permission)
 - [ ] Demo video, 2–4 minutes, 720p or better, George's own voice

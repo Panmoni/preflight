@@ -136,6 +136,20 @@ the payment account. After registering, the script clears the registry's `agentW
 card's `payTo` is the only payee. Set the printed `ERC8004_AGENT_ID` and `HCS14_UAID` in the service's environment. With
 `ERC8004_AGENT_ID` already set, `identity:register` updates the agentURI instead.
 
+ERC-8004 on Hedera testnet does not put Preflight in a directory: HOL's Registry Broker indexes
+ERC-8004 agents only on other chains. So Preflight registers with the broker directly:
+
+```sh
+pnpm directory:register          # dry run: checks the live card, quotes the credit cost
+pnpm directory:register --send   # lists Preflight in the HOL Registry Broker (hol.org/registry)
+```
+
+The listing is built from the live card. The script logs in to the broker as the owner account;
+its key signs the login challenge locally and is never sent. Registration costs broker credits
+held by that account. The script never buys them, because the broker's purchase call takes the raw
+private key, so on a shortfall it prints how many to buy at hol.org/registry. It prints the
+listing link for the submission checklist, and a re-run finds the listing instead of paying twice.
+
 Deploying to the VPS with Kamal: [docs/deploy.md](docs/deploy.md).
 
 ### ENS: `preflight.eth`
