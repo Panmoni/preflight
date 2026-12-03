@@ -289,7 +289,7 @@ export async function configureAgentRole(args: {
     actionType: RoleConfigActionType.ADD_FUNCTION_TO_ROLE,
     data: encodeAddFunctionToRole(publicClient, UNUSED_DEFINITIONS, role, { functionSelector: selector, grantedActionsBitmap: bit(actions) }),
   });
-  const ownerTimelock = [TxAction.EXECUTE_TIME_DELAY_REQUEST, TxAction.EXECUTE_TIME_DELAY_APPROVE];
+  const ownerTimelock = [TxAction.EXECUTE_TIME_DELAY_REQUEST, TxAction.EXECUTE_TIME_DELAY_APPROVE, TxAction.EXECUTE_TIME_DELAY_CANCEL];
   const roleActions = [
     { actionType: RoleConfigActionType.CREATE_ROLE, data: encodeCreateRole(publicClient, UNUSED_DEFINITIONS, AGENT_ROLE_NAME, 1n) },
     { actionType: RoleConfigActionType.ADD_WALLET, data: encodeAddWallet(publicClient, UNUSED_DEFINITIONS, AGENT_ROLE, args.agent) },
@@ -405,6 +405,16 @@ export async function requestWithdrawal(args: {
 export async function approveWithdrawal(args: { publicClient: PublicClient; account: Address; owner: WalletClient; txId: bigint }): Promise<Hex> {
   const { publicClient, account, owner } = args;
   const sent = await new GuardController(publicClient, owner, account, chainOf(owner)).approveTimeLockExecution(args.txId, {
+    from: addressOf(owner),
+  });
+  assertApplied(await sent.wait(), account);
+  return sent.hash;
+}
+
+/** Owner cancels a requested withdrawal (or limit change) before it is approved. */
+export async function cancelWithdrawal(args: { publicClient: PublicClient; account: Address; owner: WalletClient; txId: bigint }): Promise<Hex> {
+  const { publicClient, account, owner } = args;
+  const sent = await new GuardController(publicClient, owner, account, chainOf(owner)).cancelTimeLockExecution(args.txId, {
     from: addressOf(owner),
   });
   assertApplied(await sent.wait(), account);

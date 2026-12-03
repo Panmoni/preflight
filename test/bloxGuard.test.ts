@@ -38,6 +38,7 @@ import {
   SET_DAILY_CAP_SELECTOR,
   agentPay,
   approveWithdrawal,
+  cancelWithdrawal,
   configureAgentRole,
   createTreasury,
   deployBloxchainStack,
@@ -226,5 +227,18 @@ describe.skipIf(!ANVIL)("Bloxchain-governed treasury", { timeout: 30_000 }, () =
     await approveWithdrawal({ publicClient: pub, account, owner, txId });
     expect(await balance(COLD_WALLET)).toBe(amount);
     expect(await balance(account)).toBe(before - amount);
+  });
+
+  it("lets the owner cancel a withdrawal it requested", async () => {
+    const before = await balance(account);
+    const coldBefore = await balance(COLD_WALLET);
+    const { txId } = await requestWithdrawal({ publicClient: pub, account, owner, to: COLD_WALLET, amountWei: parseEther("1") });
+    await cancelWithdrawal({ publicClient: pub, account, owner, txId });
+
+    await test.increaseTime({ seconds: Number(DAY) + 1 });
+    await test.mine({ blocks: 1 });
+    await expect(approveWithdrawal({ publicClient: pub, account, owner, txId })).rejects.toThrow();
+    expect(await balance(COLD_WALLET)).toBe(coldBefore);
+    expect(await balance(account)).toBe(before);
   });
 });
