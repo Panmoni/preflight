@@ -195,6 +195,31 @@ as the token check.
 For a buyer agent, reuse `preflightToken` above with the URL `/v1/check/address` and the body
 `{ address, tier }`.
 
+## Transaction check (Deep)
+
+Ask it before you sign. `POST /v1/check/tx` with `{"transaction": "<bytes>"}`, where the bytes
+are a frozen, unsigned Hedera transaction in hex (with or without `0x`) or base64. That is what
+the Hedera Agent Kit returns in `RETURN_BYTES` mode. Deep is the only tier, at $0.10
+(`PRICE_DEEP_USD`). Bytes that do not decode get a 400 before the paywall, so they are never charged.
+
+- **Decode.** The Hiero SDK reads the payer, memo, fee cap, HBAR, token and NFT transfers,
+  allowances, key changes, treasury moves, account deletion and contract calls. Lists stop at 25
+  entries each, and the response says so.
+- **Rules.** An account key change or an account deletion blocks. Allowance grants warn: HBAR,
+  token, an effectively unlimited token amount, every serial of an NFT, or a contract
+  `approve`-style call. Token key and treasury changes warn too. A transaction type that is not
+  decoded in detail warns at low confidence.
+- **History.** The payer's HBAR outflow is compared with the largest it sent in its last 25
+  transactions: more than 10 times that warns, a first outflow is noted. Token amounts are not
+  compared, and the response says so. If the history cannot be read, the check still runs at
+  medium confidence.
+- **Explanation.** The model's first reason says what the transaction does; high and critical
+  findings keep the rules' own wording. If the model's answer will not parse, the rules' reasons
+  are served with `llm: "unavailable"`. If every model is down or the spend cap refuses, the
+  route answers 503 and does not settle. No Quick tier is offered, since none exists for this check.
+- **Binding.** The signed result carries `transaction.bytesSha256`, the SHA-256 of the exact bytes
+  checked. Compare it with the bytes you are about to sign.
+
 ```sh
 pnpm test     # unit and payment-flow tests
 pnpm smoke    # one paid testnet call against the running service; prints the HashScan link
@@ -412,6 +437,7 @@ call's billed tokens as a cost row, so `GET /v1/ledger` holds the measured figur
 | --- | --- | --- |
 | Quick | $0.005 | `PRICE_QUICK_USD` |
 | Standard | $0.02 | `PRICE_STANDARD_USD` |
+| Deep | $0.10 | `PRICE_DEEP_USD` |
 
 These are base prices. The [adaptive policy](#the-adaptive-policy) raises them under Lean mode
 or high demand, and `GET /v1/policy` shows the live ones. The break-even below uses base prices,
