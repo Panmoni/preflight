@@ -13,7 +13,8 @@
 //                  twice; a claim with no recorded result never settles.
 //   after settle   worked -> settled, storing the settle response, only when the
 //                  settle names the payment's own transaction; any other answer
-//                  -> settle_failed, for reconcile to check on-chain. The revenue
+//                  -> settle_failed and the settle fails closed (no result),
+//                  for reconcile to check on-chain. The revenue
 //                  ledger row is written in the same transaction, under a savepoint:
 //                  if it fails, the settled record still commits, with a
 //                  ledger_write_failed event and an error log.
@@ -34,7 +35,7 @@
 // Every transition is one transaction: the status UPDATE plus a payment_events row.
 
 import type { SQLInputValue } from "node:sqlite";
-import type { x402ResourceServer } from "@x402/core/server";
+import { AfterSettleAbortError, type x402ResourceServer } from "@x402/core/server";
 import type { SettleResponse } from "@x402/core/types";
 import { inspectHederaTransaction, isCryptoTransferPayload } from "@x402/hedera";
 import { canonicalHash } from "./canonical.js";
@@ -353,8 +354,10 @@ export function registerPaymentHooks(
       if (row?.status === "settled" && row.settle_tx !== null && txKey(row.settle_tx) === txKey(settleTx)) return;
       // The facilitator co-signs and submits the payer's signed transaction unchanged (@x402/hedera
       // settleCryptoTransfer, the only method these routes accept), so a true settle names the
-      // payment ID, in SDK or mirror-node form. Any other answer is no proof the money moved: book
-      // no revenue, and leave the payment unsure for reconcile to read its own transaction on-chain.
+      // payment ID, in SDK or mirror-node form. A match is a consistency check, not an on-chain read
+      // (PAN-580 kept that default). Any other answer is no proof the money moved at all: book
+      // no revenue, withhold the result like any failed settle, and leave the payment unsure for
+      // reconcile to read its own transaction on-chain (a replay is served once it settles).
       if (txKey(settleTx) !== txKey(id)) {
         log("error", { event: "settle_tx_mismatch", paymentId: id, transaction: settleTx });
         transition(
@@ -369,7 +372,8 @@ export function registerPaymentHooks(
           },
           { expected: id, facilitatorReported: settleTx },
         );
-        return;
+        // Core fails the settle closed in place: the buyer gets a 402, not the result.
+        throw new AfterSettleAbortError("settle_tx_mismatch", "the facilitator's settle named another transaction");
       }
       transition(
         id,
@@ -381,6 +385,7 @@ export function registerPaymentHooks(
         (r) => bookRevenue(id, r, id, false),
       );
     } catch (err) {
+      if (err instanceof AfterSettleAbortError) throw err;
       log("error", {
         event: "payment_settle_record_failed",
         paymentId: (() => {
@@ -462,7 +467,14 @@ export function registerPaymentHooks(
           const settleTx = r.settle_tx ?? null;
           if (settleTx === null || txKey(settleTx) !== txKey(id)) {
             log("error", { event: "ledger_backfill_refused", paymentId: id, transaction: settleTx, reason: "settle_tx_mismatch" });
-            transition(id, ["settled"], "settle_failed", "settle_tx_unverified", {}, { expected: id, facilitatorReported: settleTx });
+            transition(
+              id,
+              ["settled"],
+              "settle_failed",
+              "settle_tx_unverified",
+              {},
+              { expected: id, facilitatorReported: settleTx },
+            );
             continue;
           }
           inTransaction(() => {

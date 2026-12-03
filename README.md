@@ -288,7 +288,9 @@ purpose and evidence.
 - **On-chain rows** link to HashScan. Each settled payment writes its revenue row in the same
   transaction that marks it settled. Payers listed in `BUILDER_ACCOUNT_IDS` count as builder
   revenue. If that row cannot be written, the payment still records as settled, the ledger
-  shows it under `unbookedPayments`, and the next start writes the row.
+  shows it under `unbookedPayments`, and the next start writes the row. Revenue is booked only
+  when the facilitator's settle names the payment's own transaction; any other answer fails the
+  settle closed and leaves the payment for the reconcile sweep to check on the mirror node.
 - **Off-chain rows** carry their own evidence: token counts and a request ID for inference, or
   the invoice line for hosting. Hosting is pro-rated to one row per UTC day.
 - **HCS fees:** each closed UTC day gets one cost row (`hcs-fees:<day>`), booked ten minutes

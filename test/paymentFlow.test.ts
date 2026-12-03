@@ -900,13 +900,18 @@ describe("reconciling unsure settle outcomes", () => {
     const app = make();
     // A faulty facilitator reports success with another real transaction from the same payer.
     facilitator.settleTx = "0.0.8001@1600000000.1";
-    const res = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", await payFor(app)).send(TOKEN);
-    expect(res.status).toBe(200);
+    const header = await payFor(app);
+    const res = await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN);
+    // The settle fails closed: no result is served on an unproven payment.
+    expect(res.status).toBe(402);
+    expect(res.body.checkId).toBeUndefined();
     const r = row();
     expect(r).toMatchObject({ status: "settle_failed", settle_tx: "0.0.8001@1600000000.1" });
     expect(lastEvent()).toMatchObject({ from_status: "worked", to_status: "settle_failed", reason: "settle_tx_mismatch" });
     expect(db.prepare("SELECT COUNT(*) AS n FROM ledger").get()).toEqual({ n: 0 });
     expect(errors.some((l) => JSON.parse(l).event === "settle_tx_mismatch")).toBe(true);
+    // The abort is handled once, by the settle hook: no second transition is attempted.
+    expect(errors.some((l) => JSON.parse(l).event === "payment_transition_refused")).toBe(false);
 
     // The sweep reads the payment's own transaction, and books it only once it shows the transfer.
     reader.outcomes.set(r.payment_id!, paid(r));
@@ -915,6 +920,12 @@ describe("reconciling unsure settle outcomes", () => {
     expect(reader.reads).toEqual([r.payment_id]);
     expect(JSON.parse(lastEvent().detail_json!)).toMatchObject({ transaction: r.payment_id, facilitatorReported: "0.0.8001@1600000000.1" });
     expect(db.prepare("SELECT tx_id FROM ledger").all()).toEqual([{ tx_id: r.payment_id }]);
+
+    // Once settled, the payment's replay is served the result it paid for, with no new settle.
+    const replay = await request(make()).post("/v1/check/token").set("PAYMENT-SIGNATURE", header).send(TOKEN);
+    expect(replay.status).toBe(200);
+    expect(replay.body.checkId).toBe("c1");
+    expect(facilitator.settleCalls).toBe(1);
   });
 
   it("looks up the payment's own transaction, never one the facilitator named", async () => {
