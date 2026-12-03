@@ -1,7 +1,7 @@
 // ERC-8004 calldata: expected bytes computed with viem's encodeFunctionData.
 
 import { describe, expect, it } from "vitest";
-import { encodeRegister, encodeSetAgentURI, REGISTERED_TOPIC, registeredAgentId } from "../src/erc8004.js";
+import { encodeBalanceOf, encodeRegister, encodeSetAgentURI, REGISTERED_TOPIC, registeredAgentId } from "../src/erc8004.js";
 import { ERC8004_IDENTITY_REGISTRY } from "../src/identity.js";
 
 const URI = "https://preflight.example/.well-known/agent-card.json";
@@ -22,6 +22,11 @@ describe("ERC-8004 calldata", () => {
         "0000000000000000000000000000000000000000000000000000000000000040" +
         URI_HEX,
     );
+  });
+
+  it("encodes balanceOf(address)", () => {
+    expect(encodeBalanceOf("0x" + "AB".repeat(20))).toBe("0x70a08231" + "0".repeat(24) + "ab".repeat(20));
+    expect(() => encodeBalanceOf("0x1234")).toThrow(/EVM address/);
   });
 
   it("pads a string that fills a whole word with no extra word", () => {

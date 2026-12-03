@@ -1,7 +1,10 @@
 // ERC-8004 IdentityRegistry calls, ABI-encoded by hand so the service needs no
-// EVM library. Selectors and topics are keccak-256 of the signatures, checked
-// against viem's encoder in test/erc8004.test.ts.
+// EVM library. Selectors and topics are keccak-256 of the signatures, computed
+// once with viem 2.58 and pinned here; the test vectors came from viem's
+// encodeFunctionData. A wrong selector reverts in the script's dry-run simulation.
 
+/** balanceOf(address) — ERC-721 */
+const BALANCE_OF_SELECTOR = "70a08231";
 /** register(string agentURI) returns (uint256 agentId) */
 const REGISTER_SELECTOR = "f2c298be";
 /** setAgentURI(uint256 agentId, string newURI) */
@@ -18,6 +21,11 @@ function encodeString(value: string): string {
 
 export function encodeRegister(agentURI: string): string {
   return "0x" + REGISTER_SELECTOR + word(32) + encodeString(agentURI);
+}
+
+export function encodeBalanceOf(address: string): string {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new Error(`Not an EVM address: ${address}`);
+  return "0x" + BALANCE_OF_SELECTOR + address.slice(2).toLowerCase().padStart(64, "0");
 }
 
 export function encodeSetAgentURI(agentId: number, agentURI: string): string {
