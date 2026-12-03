@@ -30,6 +30,53 @@ Paid flow: verify → claim the payment's transaction ID → run the check → s
 replayed payment gets the cached result and does no new work. Rate limits run per IP before
 the 402 and per payer after it.
 
+## Token check
+
+Ask it before you buy or accept an HTS token. Send `{"tokenId": "0.0.x", "tier": "quick"}`
+or `"tier": "standard"`; Quick is the default.
+
+| Tier | What runs | Price |
+| --- | --- | --- |
+| Quick | Rules on mirror-node data: admin, freeze, wipe, supply, pause, KYC and fee-schedule keys; fixed, fractional and royalty fees; top-10 holder share; token age; deleted or paused | $0.005 |
+| Standard | The same rules and score, with reasons written by DeepSeek V4.1 Flash (Claude Haiku 5.5 as fallback), which also reads the name and memo for scam patterns | $0.02 |
+
+The rules alone set the verdict and score; the model only writes the reasons. The response
+holds `verdict` (allow / warn / block), `score` (risk, 0–100), `confidence`, `reasons`,
+`findings`, `evidence` (HashScan and mirror-node links), `checkId`, `labelSetVersion`, `llm`
+(the model that wrote the reasons, `not_used`, or `unavailable`) and `signature`. A clean token
+gets "no evidence of risk", never "safe".
+
+- **Signature.** Ed25519 over the canonical JSON of the result without `signature`, from a key
+  that holds no funds. Check it with `verifySignedResult` in `src/signing.ts`.
+- **LLM down.** If both providers are down, a Standard request gets 503 with an offer of Quick
+  at the Quick price, and the payment is not settled. If a model answers but its JSON fails to
+  parse twice, the rules' reasons are served with `llm: "unavailable"`.
+- **Token counts.** Every LLM call logs an `llm_usage` line with its input and output tokens.
+
+Copy-paste for a buyer agent on Hedera testnet (`@x402/core`, `@x402/hedera`):
+
+```ts
+import { x402Client, x402HTTPClient } from "@x402/core/client";
+import { createClientHederaSigner, PrivateKey } from "@x402/hedera";
+import { ExactHederaScheme } from "@x402/hedera/exact/client";
+
+const signer = createClientHederaSigner(process.env.PAYER_ACCOUNT_ID!, PrivateKey.fromStringDer(process.env.PAYER_KEY!), { network: "testnet" });
+const http = new x402HTTPClient(new x402Client().register("hedera:testnet", new ExactHederaScheme(signer)));
+
+async function preflightToken(tokenId: string, tier: "quick" | "standard" = "quick") {
+  const url = `${process.env.PREFLIGHT_URL}/v1/check/token`;
+  const body = JSON.stringify({ tokenId, tier });
+  const post = (h: Record<string, string> = {}) => fetch(url, { method: "POST", headers: { "content-type": "application/json", ...h }, body });
+  const unpaid = await post();
+  const terms = http.getPaymentRequiredResponse((h) => unpaid.headers.get(h), await unpaid.json().catch(() => undefined));
+  const paid = await post(http.encodePaymentSignatureHeader(await http.createPaymentPayload(terms)));
+  return paid.json(); // { verdict, score, confidence, reasons, evidence, signature, ... }
+}
+
+const check = await preflightToken("0.0.429274");
+if (check.verdict === "block") throw new Error(`Preflight blocked it: ${check.reasons.join(" ")}`);
+```
+
 ```sh
 pnpm test     # unit and payment-flow tests
 pnpm smoke    # one paid testnet call against the running service; prints the HashScan link
