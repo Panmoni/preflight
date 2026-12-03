@@ -14,7 +14,7 @@ if (!process.env.PUBLIC_BASE_URL?.trim()) {
 }
 const facilitators = config.facilitatorUrls.map((url) => new HTTPFacilitatorClient({ url }));
 const alertConfig = loadBalanceAlertConfig();
-if (!alertConfig.ntfy) console.warn("NTFY_TOPIC is not set: balance alerts go to the log only");
+if (!alertConfig.ntfy) console.warn(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "alerts_log_only", reason: "NTFY_TOPIC is not set" }));
 const monitor = createBalanceMonitor({ db, config: alertConfig, notify: ntfyNotifier(alertConfig.ntfy) });
 monitor.start();
 
@@ -42,12 +42,16 @@ const server = createApp({ config, db, facilitators }).listen(config.port, () =>
 function shutdown(signal: string) {
   console.log(`preflight stopping on ${signal}`);
   monitor.stop();
-  server.close(() => {
+  server.close((err) => {
+    if (err) console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "shutdown_close_failed", error: String(err) }));
     db.close();
-    process.exit(0);
+    process.exit(err ? 1 : 0);
   });
   server.closeIdleConnections();
-  setTimeout(() => process.exit(1), 10_000).unref();
+  setTimeout(() => {
+    console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "shutdown_timeout" }));
+    process.exit(1);
+  }, 10_000).unref();
 }
 process.once("SIGTERM", () => shutdown("SIGTERM"));
 process.once("SIGINT", () => shutdown("SIGINT"));
