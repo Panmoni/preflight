@@ -4,10 +4,26 @@ import { HTTPFacilitatorClient } from "@x402/core/server";
 import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { openDb } from "./db.js";
+import { accrueHosting } from "./hosting.js";
 
 const config = loadConfig();
 const db = openDb(config.databasePath);
 const facilitators = config.facilitatorUrls.map((url) => new HTTPFacilitatorClient({ url }));
+
+// Hosting accrues one ledger row per day: at boot, then hourly to pick up each new day.
+const hosting = config.hosting;
+if (hosting) {
+  const accrue = () => {
+    try {
+      const written = accrueHosting(db, hosting);
+      if (written > 0) console.log(JSON.stringify({ at: new Date().toISOString(), level: "info", event: "hosting_accrued", days: written }));
+    } catch (err) {
+      console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "hosting_accrual_failed", error: String(err) }));
+    }
+  };
+  accrue();
+  setInterval(accrue, 3_600_000).unref();
+}
 
 createApp({ config, db, facilitators }).listen(config.port, () => {
   console.log(`preflight listening on :${config.port} (${config.network}, pay to ${config.payTo})`);
