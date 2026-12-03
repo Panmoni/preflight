@@ -58,7 +58,7 @@ if (hosting) {
 // HCS fees book one row per closed UTC day, on the same hourly beat.
 const accrueFees = () => {
   try {
-    const written = accrueHcsFees(db);
+    const written = accrueHcsFees(db, config.network);
     if (written > 0) console.log(JSON.stringify({ at: new Date().toISOString(), level: "info", event: "hcs_fees_accrued", days: written }));
   } catch (err) {
     console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "hcs_fee_accrual_failed", error: String(err) }));

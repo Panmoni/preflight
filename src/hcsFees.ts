@@ -8,6 +8,7 @@
 // chunk. Only posted messages count. The evidence names the first and last transaction,
 // so anyone can check the count against the topic.
 
+import type { HederaNetwork } from "./config.js";
 import type { Db } from "./db.js";
 import { HCS_FEE_USD_MICRO } from "./hcs.js";
 import { recordLedgerRow } from "./ledger.js";
@@ -31,7 +32,7 @@ interface DayFees {
 }
 
 /** Writes a cost row for each closed UTC day with posts and no row yet. Returns how many were written. */
-export function accrueHcsFees(db: Db, now: Date = new Date()): number {
+export function accrueHcsFees(db: Db, network: HederaNetwork, now: Date = new Date()): number {
   const cutoff = `${new Date(now.getTime() - HCS_FEE_SETTLE_MS).toISOString().slice(0, 10)}T00:00:00.000Z`;
   const rows = db
     .prepare(
@@ -61,6 +62,7 @@ export function accrueHcsFees(db: Db, now: Date = new Date()): number {
   for (const [day, d] of days) {
     const usdMicro = d.chunks * HCS_FEE_USD_MICRO;
     const wrote = recordLedgerRow(db, {
+      network,
       kind: "cost",
       direction: "out",
       counterparty: "Hedera network",

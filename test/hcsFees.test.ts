@@ -25,7 +25,7 @@ describe("HCS fee accrual", () => {
     const last = posted(db, "2026-12-03T23:59:59.999Z");
     posted(db, "2026-12-04T09:00:00.000Z");
 
-    expect(accrueHcsFees(db, new Date("2026-12-04T12:00:00Z"))).toBe(1);
+    expect(accrueHcsFees(db, "hedera:testnet", new Date("2026-12-04T12:00:00Z"))).toBe(1);
     const rows = feeRows(db);
     expect(rows).toHaveLength(1);
     // Three messages, one of them two chunks long.
@@ -42,31 +42,31 @@ describe("HCS fee accrual", () => {
   it("writes each day once, and its own ledger message counts toward the day it posts", () => {
     const db = openDb(":memory:");
     posted(db, "2026-12-03T08:00:00.000Z");
-    expect(accrueHcsFees(db, new Date("2026-12-04T01:00:00Z"))).toBe(1);
-    expect(accrueHcsFees(db, new Date("2026-12-04T23:00:00Z"))).toBe(0);
+    expect(accrueHcsFees(db, "hedera:testnet", new Date("2026-12-04T01:00:00Z"))).toBe(1);
+    expect(accrueHcsFees(db, "hedera:testnet", new Date("2026-12-04T23:00:00Z"))).toBe(0);
 
     // The fee row queued one message; it posts on Dec 4 and is booked with that day.
     const queued = db.prepare("SELECT COUNT(*) AS n FROM hcs_outbox WHERE hcs_posted = 0").get() as { n: number };
     expect(queued.n).toBe(1);
     posted(db, "2026-12-04T01:00:05.000Z");
-    expect(accrueHcsFees(db, new Date("2026-12-05T01:00:00Z"))).toBe(1);
-    expect(accrueHcsFees(db, new Date("2026-12-05T02:00:00Z"))).toBe(0);
+    expect(accrueHcsFees(db, "hedera:testnet", new Date("2026-12-05T01:00:00Z"))).toBe(1);
+    expect(accrueHcsFees(db, "hedera:testnet", new Date("2026-12-05T02:00:00Z"))).toBe(0);
     expect(feeRows(db).map((r) => r.evidence)).toMatchObject([{ day: "2026-12-04", messages: 1 }, { day: "2026-12-03", messages: 1 }]);
   });
 
   it("waits out the settle window after midnight before booking a day", () => {
     const db = openDb(":memory:");
     posted(db, "2026-12-03T23:59:00.000Z");
-    expect(accrueHcsFees(db, new Date("2026-12-04T00:05:00Z"))).toBe(0);
+    expect(accrueHcsFees(db, "hedera:testnet", new Date("2026-12-04T00:05:00Z"))).toBe(0);
     posted(db, "2026-12-03T23:59:59.000Z");
-    expect(accrueHcsFees(db, new Date("2026-12-04T00:11:00Z"))).toBe(1);
+    expect(accrueHcsFees(db, "hedera:testnet", new Date("2026-12-04T00:11:00Z"))).toBe(1);
     expect(feeRows(db)[0]?.evidence).toMatchObject({ messages: 2 });
   });
 
   it("ignores messages not yet posted and writes nothing on a quiet day", () => {
     const db = openDb(":memory:");
     db.prepare("INSERT INTO hcs_outbox (kind, message_json, created_at) VALUES ('policy_event', '{}', '2026-12-03T08:00:00.000Z')").run();
-    expect(accrueHcsFees(db, new Date("2026-12-05T00:00:00Z"))).toBe(0);
+    expect(accrueHcsFees(db, "hedera:testnet", new Date("2026-12-05T00:00:00Z"))).toBe(0);
     expect(feeRows(db)).toHaveLength(0);
   });
 });
