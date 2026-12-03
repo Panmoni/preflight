@@ -13,7 +13,8 @@
 //   the mirror node. Sources are listed in labels/README.md.
 // Tier 5: accounts paid $100 or more, 1 or 2 hops out from a tier 1-3 Hedera
 //   account, in HBAR or USDC. Tracing stops at must-pass accounts, contracts (DEXs,
-//   bridges), system accounts and accounts too busy to scan (exchanges).
+//   bridges), system accounts and exchanges (hubs too busy to scan, or deposit
+//   accounts paid with numeric memos).
 
 import { isEvmAddress, isHbarAccount, parseOfacSdn, parseUkSanctions } from "./sanctions.js";
 import type { LabelRow } from "./set.js";
@@ -107,8 +108,9 @@ async function confirmedTx(mirror: MirrorGet, txId: string, account: string): Pr
 // Tier 5 hop tracing.
 const USDC_MAINNET = "0.0.456858"; // 6 decimals, priced at $1
 const DUST_CENTS = 10_000n; // transfers under $100 are skipped: dusting taints innocent accounts
-const SEED_MAX_PAGES = 100; // a tier 1-3 account is traced through its first 10,000 transfers
-const HOP_MAX_PAGES = 50; // a recipient with more than 5,000 transfers to scan is treated as an exchange
+const SEED_MAX_TRANSFERS = 10_000; // a tier 1-3 account is traced through its first 10,000 transactions
+const HUB_TRANSFERS = 5_000; // a recipient with more than 5,000 transactions to scan is a hub (an exchange)
+const DEPOSIT_MEMOS = 20; // a recipient paid with 20 or more distinct numeric memos is an exchange deposit account
 const SYSTEM_MAX = 1000; // 0.0.1-0.0.1000 are nodes and fee accounts
 
 /** A tier 1-3 account, or an account found 1 hop out, that tracing starts from. */
@@ -133,13 +135,20 @@ interface Payment {
   asset: string;
 }
 
-/** Up to maxPages pages of the account's successful crypto transfers since a timestamp, oldest first. */
-async function transfersSince(mirror: MirrorGet, account: string, since: string, maxPages: number): Promise<{ txs: Array<Record<string, unknown>>; busy: boolean }> {
+const isSystem = (account: string) => Number(account.slice(4)) <= SYSTEM_MAX;
+const amount = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? BigInt(Math.trunc(v)) : 0n);
+const moves = (v: unknown) => (Array.isArray(v) ? v.map(obj) : []);
+
+/**
+ * The account's successful transactions of every type since a timestamp, oldest first,
+ * up to maxTransfers. `full` is false when more remain. Pages under a timestamp bound can
+ * be sparse, so the cap counts transactions, with MAX_PAGES only as a safety stop.
+ */
+async function transactionsSince(mirror: MirrorGet, account: string, since: string, maxTransfers: number): Promise<{ txs: Array<Record<string, unknown>>; full: boolean }> {
   const txs: Array<Record<string, unknown>> = [];
-  let path: string | null =
-    `/api/v1/transactions?account.id=${account}&transactiontype=CRYPTOTRANSFER&result=success&limit=100&order=asc` + (since === "0" ? "" : `&timestamp=gte:${since}`);
+  let path: string | null = `/api/v1/transactions?account.id=${account}&result=success&limit=100&order=asc` + (since === "0" ? "" : `&timestamp=gte:${since}`);
   for (let pages = 0; path !== null; pages++) {
-    if (pages >= maxPages) return { txs, busy: true };
+    if (pages >= MAX_PAGES || txs.length >= maxTransfers) return { txs, full: false };
     const r = await mirror(path);
     if (r.status !== 200) throw new Error(`mirror node answered ${r.status} for ${path}`);
     const body = obj(r.body);
@@ -148,10 +157,26 @@ async function transfersSince(mirror: MirrorGet, account: string, since: string,
     const next = obj(body.links).next;
     path = typeof next === "string" && next.startsWith("/api/v1/") ? next : null;
   }
-  return { txs, busy: false };
+  return { txs, full: true };
 }
 
-/** Every payment out of `from` in these transactions, HBAR and USDC priced in cents. */
+/** Distinct all-digit memos (4 or more digits) on transactions that paid the account: an exchange's deposit tags. */
+function depositMemos(account: string, txs: Array<Record<string, unknown>>): number {
+  const memos = new Set<string>();
+  for (const tx of txs) {
+    if (typeof tx.memo_base64 !== "string" || tx.memo_base64 === "") continue;
+    if (![...moves(tx.transfers), ...moves(tx.token_transfers)].some((t) => t.account === account && amount(t.amount) > 0n)) continue;
+    const memo = Buffer.from(tx.memo_base64, "base64").toString("utf8").trim();
+    if (/^\d{4,}$/.test(memo)) memos.add(memo);
+  }
+  return memos.size;
+}
+
+/**
+ * Every payment out of `from` in these transactions, HBAR and USDC priced in cents. Each
+ * recipient is credited its share of what `from` sent, pro rata over every sender in the
+ * transfer list, so another sender's money never reads as paid by `from`.
+ */
 async function paymentsOut(mirror: MirrorGet, from: string, txs: Array<Record<string, unknown>>, rates: Map<string, [bigint, bigint]>): Promise<Payment[]> {
   const out: Payment[] = [];
   const rate = async (ts: string): Promise<[bigint, bigint]> => {
@@ -167,33 +192,31 @@ async function paymentsOut(mirror: MirrorGet, from: string, txs: Array<Record<st
     }
     return rates.get(hour)!;
   };
-  const amount = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? BigInt(Math.trunc(v)) : 0n);
-  // A recipient is credited at most what `from` itself sent in the transaction, so another
-  // sender in the same transfer list never makes `from` look like the payer.
-  const sum = (moves: Array<Record<string, unknown>>, account: string) => moves.filter((t) => t.account === account).reduce((a, t) => a + amount(t.amount), 0n);
-  const min = (a: bigint, b: bigint) => (a < b ? a : b);
+  /** Recipients outside the system range, each with its pro-rata share of `from`'s outflow. */
+  const shares = (list: Array<Record<string, unknown>>) => {
+    const sent = (acc: unknown) => list.filter((t) => t.account === acc).reduce((a, t) => a + amount(t.amount), 0n);
+    const fromOut = -sent(from);
+    if (fromOut <= 0n) return [];
+    const accounts = [...new Set(list.map((t) => t.account))].filter((a): a is string => typeof a === "string");
+    const totalOut = accounts.reduce((a, acc) => (sent(acc) < 0n ? a - sent(acc) : a), 0n);
+    return accounts
+      .filter((acc) => acc !== from && HEDERA_ID.test(acc) && !isSystem(acc) && sent(acc) > 0n)
+      .map((acc) => ({ to: acc, units: (sent(acc) * fromOut) / totalOut }));
+  };
   for (const tx of txs) {
     const txId = tx.transaction_id;
     const at = tx.consensus_timestamp;
     if (typeof txId !== "string" || typeof at !== "string") continue;
-    const hbar = (Array.isArray(tx.transfers) ? tx.transfers : []).map(obj);
-    const hbarOut = -sum(hbar, from);
-    if (hbarOut > 0n) {
-      for (const t of hbar) {
-        if (t.account === from || typeof t.account !== "string" || amount(t.amount) <= 0n) continue;
-        const [cents, hbars] = await rate(at);
-        out.push({ to: t.account, txId, at, cents: (min(amount(t.amount), hbarOut) * cents) / (hbars * 100_000_000n), asset: "HBAR" });
-      }
+    for (const { to, units } of shares(moves(tx.transfers))) {
+      const [cents, hbars] = await rate(at);
+      out.push({ to, txId, at, cents: (units * cents) / (hbars * 100_000_000n), asset: "HBAR" });
     }
-    const tokens = (Array.isArray(tx.token_transfers) ? tx.token_transfers : []).map(obj);
+    const tokens = moves(tx.token_transfers);
     for (const token of new Set(tokens.map((t) => t.token_id))) {
-      const moves = tokens.filter((t) => t.token_id === token);
-      const tokenOut = -sum(moves, from);
-      if (typeof token !== "string" || tokenOut <= 0n) continue;
-      for (const t of moves) {
-        if (t.account === from || typeof t.account !== "string" || amount(t.amount) <= 0n) continue;
-        const usdc = token === USDC_MAINNET;
-        out.push({ to: t.account, txId, at, cents: usdc ? min(amount(t.amount), tokenOut) / 10_000n : null, asset: usdc ? "USDC" : token });
+      if (typeof token !== "string") continue;
+      const usdc = token === USDC_MAINNET;
+      for (const { to, units } of shares(tokens.filter((t) => t.token_id === token))) {
+        out.push({ to, txId, at, cents: usdc ? units / 10_000n : null, asset: usdc ? "USDC" : token });
       }
     }
   }
@@ -315,9 +338,13 @@ export async function buildRows({ ofacXml, ukXml, curated, mirror }: BuildInputs
   // Tier 3: exploits and scams from public reports, kept only once the named transaction is confirmed.
   const exploits = curated.exploits ?? [];
   const unconfirmed: string[] = [];
-  for (const e of exploits) {
+  const mustPassIds = new Set(curated.mustPass.map((m) => m.account));
+  for (const [i, e] of exploits.entries()) {
     if (!HEDERA_ID.test(e.account)) throw new Error(`exploit entry ${e.name} has a bad account ID "${e.account}"`);
     if (!TX_ID.test(e.txId)) throw new Error(`exploit entry ${e.name} has a bad transaction ID "${e.txId}"`);
+    // One account can't both block and pass, or carry the same evidence twice.
+    if (mustPassIds.has(e.account)) throw new Error(`exploit entry ${e.name}: ${e.account} is also a must-pass account`);
+    if (exploits.findIndex((x) => x.account === e.account) !== i) throw new Error(`exploit entry ${e.name}: ${e.account} is listed twice`);
     const tx = await confirmedTx(mirror, e.txId, e.account);
     if (!tx) {
       unconfirmed.push(`${e.account} ${e.txId}`);
@@ -362,23 +389,34 @@ export async function buildRows({ ofacXml, ukXml, curated, mirror }: BuildInputs
       : r.address.slice("hedera:mainnet:".length);
     if (typeof account === "string" && HEDERA_ID.test(account)) seeds.push({ account, since: "0", origin: `${account} (tier 1 sanctioned)`, taint: "sanctioned", path: "" });
   }
-  const stopAt = new Set(curated.mustPass.map((m) => m.account));
+  // One seed per account, from its earliest evidence: a sanctioned account's whole history
+  // outranks a later freeze or exploit.
   const decided = new Set<string>();
-  let frontier = seeds.filter((s) => !decided.has(s.account) && decided.add(s.account));
+  let frontier = [...seeds].sort((a, b) => Number(a.since) - Number(b.since)).filter((s) => !decided.has(s.account) && decided.add(s.account));
   const rates = new Map<string, [bigint, bigint]>();
-  const hops = { seeds: frontier.length, oneHop: 0, twoHop: 0, dustSkipped: 0, unpricedSkipped: 0, stoppedMustPass: 0, stoppedContract: 0, stoppedBusy: [] as string[], seedsTruncated: [] as string[] };
+  const hops = {
+    seeds: frontier.length,
+    oneHop: 0,
+    twoHop: 0,
+    dustSkipped: 0,
+    unpricedSkipped: 0,
+    stoppedMustPass: 0,
+    stoppedContract: 0,
+    stoppedExchange: [] as string[],
+    seedsTruncated: [] as string[],
+  };
   const scanned = new Map<string, Array<Record<string, unknown>>>();
   for (const hop of [1, 2] as const) {
     const next: Seed[] = [];
     for (const from of frontier) {
       let txs = scanned.get(from.account);
       if (!txs) {
-        const scan = await transfersSince(mirror, from.account, from.since, SEED_MAX_PAGES);
-        if (scan.busy) hops.seedsTruncated.push(from.account);
+        const scan = await transactionsSince(mirror, from.account, from.since, SEED_MAX_TRANSFERS);
+        if (!scan.full) hops.seedsTruncated.push(from.account);
         txs = scan.txs;
       }
       for (const p of await paymentsOut(mirror, from.account, txs, rates)) {
-        if (decided.has(p.to) || !HEDERA_ID.test(p.to) || Number(p.to.slice(4)) <= SYSTEM_MAX) continue;
+        if (decided.has(p.to)) continue;
         if (p.cents === null) {
           hops.unpricedSkipped++;
           continue;
@@ -388,7 +426,7 @@ export async function buildRows({ ofacXml, ukXml, curated, mirror }: BuildInputs
           continue;
         }
         decided.add(p.to);
-        if (stopAt.has(p.to)) {
+        if (mustPassIds.has(p.to)) {
           hops.stoppedMustPass++;
           continue;
         }
@@ -396,10 +434,11 @@ export async function buildRows({ ofacXml, ukXml, curated, mirror }: BuildInputs
           hops.stoppedContract++;
           continue;
         }
-        // An account with too many transfers to scan is an exchange or similar hub: neither labelled nor traced.
-        const scan = await transfersSince(mirror, p.to, p.at, HOP_MAX_PAGES);
-        if (scan.busy) {
-          hops.stoppedBusy.push(p.to);
+        // An exchange is neither labelled nor traced: a hub with too many transactions to
+        // scan, or a deposit account its customers pay with numeric memos.
+        const scan = await transactionsSince(mirror, p.to, p.at, HUB_TRANSFERS);
+        if (!scan.full || depositMemos(p.to, scan.txs) >= DEPOSIT_MEMOS) {
+          hops.stoppedExchange.push(p.to);
           continue;
         }
         const path = `${from.path || from.account} -[${dollars(p.cents)} ${p.asset}, ${p.txId}]-> ${p.to}`;
