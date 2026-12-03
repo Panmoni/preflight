@@ -1,0 +1,133 @@
+# preflight-agent
+
+```ts
+import { preflightAgentPlugin } from "preflight-agent";
+const toolkit = new HederaLangchainToolkit({ client, configuration: { plugins: [preflightAgentPlugin] } });
+// Your agent now has check_token and check_address. Each call pays Preflight from `client`'s account.
+```
+
+Set `PREFLIGHT_URL` to Preflight's address first. Fund the paying testnet account from the
+[Hedera faucet](https://portal.hedera.com/faucet) (HBAR) and the
+[Circle faucet](https://faucet.circle.com) (USDC: choose Hedera, and associate token
+`0.0.429274` first). One faucet drop of 1 USDC buys 200 Quick checks.
+
+## What it is
+
+Preflight is the check agents run before they pay. Before your agent buys a Hedera token or
+pays an account, it asks Preflight for a verdict (`allow`, `warn` or `block`) with reasons and
+links to the evidence. Each check costs a fraction of a cent in USDC, paid over
+[x402](https://x402.org) from your own account.
+
+What sets it apart from other x402 "preflight" packages (`preflight-x402`, `@paystage/preflight`):
+
+- **Hedera-native token checks.** It reads HTS admin, freeze, wipe, supply and pause keys,
+  custom fees and holder concentration from the mirror node.
+- **Verdicts cite evidence.** Every reason links to the HashScan or mirror-node data it rests
+  on, and every result is signed with Preflight's Ed25519 key.
+- **Public books.** Preflight publishes every payment in and out at `/v1/ledger`, so you can
+  see what it earns and spends.
+
+| Tool | Checks | Quick ($0.005) | Standard ($0.02) |
+| --- | --- | --- | --- |
+| `check_token` | A Hedera token ID | Rules on mirror-node data | Same rules, reasons written by an LLM |
+| `check_address` | A Hedera account ID or 0x EVM address | Rules on mirror-node data | Same rules, plus a summary of recent transactions |
+
+`check_agent` will follow once Preflight's agent check ships.
+
+## Install
+
+```sh
+npm install preflight-agent @hashgraph/hedera-agent-kit @hiero-ledger/sdk zod
+```
+
+Node 20 or later.
+
+## With the Hedera Agent Kit
+
+`preflightAgentPlugin` pays with the operator of the client you give the kit. Your key stays
+with the client: the plugin asks it to sign one USDC transfer per check, and never reads the key.
+
+```ts
+import { Client, PrivateKey } from "@hiero-ledger/sdk";
+import { HederaLangchainToolkit } from "@hashgraph/hedera-agent-kit-langchain";
+import { preflightPlugin } from "preflight-agent";
+
+const client = Client.forTestnet().setOperator(
+  process.env.ACCOUNT_ID!,
+  PrivateKey.fromStringECDSA(process.env.PRIVATE_KEY!),
+);
+
+const toolkit = new HederaLangchainToolkit({
+  client,
+  configuration: {
+    plugins: [preflightPlugin({ baseUrl: "https://<preflight host>", maxPaymentUsd: 0.02 })],
+  },
+});
+```
+
+`preflightPlugin(options)` takes:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `baseUrl` | `PREFLIGHT_URL` | Preflight's origin. https, or http on localhost |
+| `maxPaymentUsd` | `0.05` | Refuse any check priced above this |
+| `signer` | the client's operator | An x402 `ClientHederaSigner`, for a client with no operator key (for example in `RETURN_BYTES` mode) |
+
+Each tool returns `{ raw, humanMessage }`, as the kit's own tools do. `raw` holds the signed
+result plus `payment.transaction`, the Hedera transaction that paid for it. On a failure
+`raw.status` is `"ERROR"` and `humanMessage` says why.
+
+## Without the kit
+
+```ts
+import { createPreflight } from "preflight-agent/fetch";
+
+const preflight = createPreflight({
+  accountId: process.env.ACCOUNT_ID!, // pays, in USDC
+  privateKey: process.env.PRIVATE_KEY!, // DER hex, or raw ECDSA hex; it signs locally
+  baseUrl: "https://<preflight host>",
+});
+
+const result = await preflight.checkToken({ tokenId: "0.0.456858" });
+if (result.verdict === "block") throw new Error(result.reasons.join(" "));
+
+await preflight.checkAddress({ address: "0.0.1234", tier: "standard" });
+```
+
+`createPreflight` needs only `preflight-agent`; the kit, `@hiero-ledger/sdk` and `zod` are
+optional peers. A failed check throws `PreflightError` with Preflight's `status`, `code` and
+`message`.
+
+## Money safety
+
+- **Capped per check.** The client signs a payment only in USDC on your network, and only up to
+  `maxPaymentUsd`. A higher price is refused before anything is signed.
+- **You never pay the network fee.** Terms that put the paying account in the transaction ID's
+  fee-payer slot are refused, since anyone holding such a transfer could submit it.
+- **Errors are not charged.** Preflight answers an error (bad input, every LLM down) without
+  settling, so the payment is not taken.
+- **Network is fixed by the client.** A testnet client never signs a mainnet payment.
+
+## Result
+
+```json
+{
+  "check": "token",
+  "tier": "quick",
+  "verdict": "warn",
+  "score": 40,
+  "confidence": "medium",
+  "reasons": ["The token has an active wipe key, so its issuer can remove it from any holder."],
+  "findings": [{ "code": "wipe_key", "severity": "medium" }],
+  "evidence": ["https://hashscan.io/testnet/token/0.0.456858"],
+  "signature": { "alg": "ed25519", "publicKey": "…", "value": "…" },
+  "payment": { "transaction": "0.0.9185802@1764786300.123456789", "network": "hedera:testnet" }
+}
+```
+
+`score` runs from 0 (no evidence of risk) to 100. The signature covers the result without its
+`signature` and `payment` fields; Preflight's agent card publishes the key.
+
+## License
+
+MIT

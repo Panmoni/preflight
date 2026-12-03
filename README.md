@@ -70,6 +70,17 @@ Each value is filled in as it goes live. "Pending" names what produces it.
 - Pre-event plan: [`docs/planning/`](docs/planning/)
 - AI usage: documented per file in `AI_USAGE.md` (added during the build)
 
+## Integrate it
+
+```ts
+import { preflightAgentPlugin } from "preflight-agent";
+const toolkit = new HederaLangchainToolkit({ client, configuration: { plugins: [preflightAgentPlugin] } });
+```
+
+The npm package [`preflight-agent`](packages/preflight-agent/) is a Hedera Agent Kit plugin
+(`check_token`, `check_address`) plus a plain fetch client for teams without the kit. Each check
+is paid over x402 from the caller's own account.
+
 ## Run it
 
 Node 24 and pnpm.
