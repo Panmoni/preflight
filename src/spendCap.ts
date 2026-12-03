@@ -71,9 +71,15 @@ export function createSpendCap(db: Db, capUsdMicro: number, now: () => Date = ()
       if (!Number.isSafeInteger(costUsdMicro) || costUsdMicro <= 0) {
         throw new Error(`spend cap debit must be a positive integer micro-USD, got ${costUsdMicro}`);
       }
+      // Inside a caller's transaction, a later rollback would refund a debit whose money
+      // already moved. The debit must commit on its own, before the spend.
+      if (db.isTransaction) throw new Error("spend cap debit must not run inside an open transaction");
       const windowStart = hourWindow(now());
       ensureWindow.run(windowStart, capUsdMicro);
-      if (debit.run(costUsdMicro, windowStart, costUsdMicro).changes === 1) return;
+      if (debit.run(costUsdMicro, windowStart, costUsdMicro).changes === 1) {
+        console.log(JSON.stringify({ at: new Date().toISOString(), level: "info", event: "spend_cap_debited", windowStart, costUsdMicro, purpose }));
+        return;
+      }
       const remaining = statusFor(windowStart).remainingUsdMicro;
       console.error(
         JSON.stringify({

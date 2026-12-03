@@ -38,6 +38,16 @@ describe("spend cap", () => {
     expect(cap.status().spentUsdMicro).toBe(0);
   });
 
+  it("refuses to debit inside an open transaction, where a rollback would refund it", () => {
+    const db = openDb(":memory:");
+    const cap = createSpendCap(db, 1000, () => AT);
+    db.exec("BEGIN");
+    expect(() => cap.debit(1, "x")).toThrow(/open transaction/);
+    db.exec("ROLLBACK");
+    cap.debit(1, "x");
+    expect(cap.status().spentUsdMicro).toBe(1);
+  });
+
   it("starts a fresh window each UTC hour", () => {
     let now = AT;
     const cap = createSpendCap(openDb(":memory:"), 1000, () => now);
