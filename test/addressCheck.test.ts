@@ -30,6 +30,7 @@ function writer(outcome: WriteOutcome): ReasonWriter & { calls: number; last: Re
   const w = {
     provider: "deepinfra",
     model: "deepseek-ai/DeepSeek-V4.1-Flash",
+    maxOutputTokens: 1000,
     calls: 0,
     last: null as ReasonRequest | null,
     write: async (req: ReasonRequest) => (w.calls++, (w.last = req), outcome),
@@ -141,6 +142,11 @@ describe("address check", () => {
     const r = result(await check(reading, { writers: [w] })({ address: "0.0.7001", tier: "standard" }));
     expect(r.llm).toBe("unavailable");
     expect(r.reasons[0]).toBe("The account was created less than a day ago.");
+  });
+
+  it("returns llm_down with the spend-cap cause when the cap refused the call", async () => {
+    const capped = writer({ status: "down", detail: "spend cap reached", cause: "spend_cap" });
+    expect(await check(reading, { writers: [capped] })({ address: "0.0.7001", tier: "standard" })).toEqual({ kind: "llm_down", cause: "spend_cap" });
   });
 
   it("returns llm_down when every provider is down", async () => {

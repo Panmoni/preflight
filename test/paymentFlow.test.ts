@@ -735,6 +735,7 @@ describe("paid address check", () => {
       signer,
       tokenCheck: async (input) => fakeOutcome("t1", input),
       addressCheck: (i) => addressCheck(i),
+      spendCap: createSpendCap(db, baseConfig.spendCapUsdMicroPerHour),
     });
 
   beforeEach(() => {
@@ -787,6 +788,17 @@ describe("paid address check", () => {
     expect(again.body.checkId).toBe(first.body.checkId);
     expect(runs).toHaveLength(1);
     expect(facilitator.settleCalls).toBe(1);
+  });
+
+  it("names the spend cap when it stopped a Standard address check, and does not settle", async () => {
+    addressCheck = async () => ({ kind: "llm_down", cause: "spend_cap" });
+    const app = make();
+    const body = { ...ADDRESS, tier: "standard" };
+    const header = await payFor(app, { path: PATH, body });
+    const res = await request(app).post(PATH).set("PAYMENT-SIGNATURE", header).send(body);
+    expect(res.status).toBe(503);
+    expect(res.body).toMatchObject({ error: "llm_unavailable", cause: "spend_cap" });
+    expect(facilitator.settleCalls).toBe(0);
   });
 
   it("answers 503 without settling when every LLM is down, offering Quick on the address route", async () => {

@@ -4,7 +4,8 @@
 // Quick: mirror-node data, label-set hits and past verdicts through the rules. No LLM.
 // Standard: the same rules and score, with reasons written by an LLM that also
 // sums up recent transactions. An unparseable answer serves the rules' reasons,
-// marked llm: unavailable; every provider down returns llm_down (503, no settle).
+// marked llm: unavailable; every provider down returns llm_down (503, no settle),
+// with cause "spend_cap" when the hourly spend cap refused the call.
 
 import { randomUUID } from "node:crypto";
 import type { HederaNetwork } from "../config.js";
@@ -65,7 +66,7 @@ export interface AddressCheckResult {
   checkedAt: string;
 }
 
-export type AddressCheckOutcome = { kind: "result"; result: AddressCheckResult } | { kind: "llm_down" };
+export type AddressCheckOutcome = { kind: "result"; result: AddressCheckResult } | { kind: "llm_down"; cause?: "spend_cap" };
 
 export type AddressCheck = (input: AddressCheckInput) => Promise<AddressCheckOutcome>;
 
@@ -163,7 +164,7 @@ export function createAddressCheck(deps: AddressCheckDeps): AddressCheck {
         deps.onUsage,
         deps.onLlmFailure,
       );
-      if (written.status === "down") return { kind: "llm_down" };
+      if (written.status === "down") return { kind: "llm_down", ...(written.cause && { cause: written.cause }) };
       if (written.status === "ok") {
         // The model writes the reasons; pinned findings and gaps in what the rules could read are stated regardless.
         const pinned = rules.findings.filter(isPinned).map((f) => f.reason);
