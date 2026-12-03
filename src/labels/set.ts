@@ -113,7 +113,7 @@ export function parseCsv(text: string): LabelRow[] {
 }
 
 /** The lookup keys a row answers to on a network: a bare 0x address, or the 0.0.N of a same-network account. */
-function keyOn(address: string, network: HederaNetwork): string | null {
+export function keyOn(address: string, network: HederaNetwork): string | null {
   if (address.startsWith("0x")) return address;
   const prefix = `${network}:`;
   return address.startsWith(prefix) ? address.slice(prefix.length) : null;
