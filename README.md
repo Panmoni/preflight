@@ -16,7 +16,8 @@ import { x402Client, x402HTTPClient } from "@x402/core/client";
 import { createClientHederaSigner, PrivateKey } from "@x402/hedera";
 import { ExactHederaScheme } from "@x402/hedera/exact/client";
 
-const signer = createClientHederaSigner(process.env.PAYER_ACCOUNT_ID!, PrivateKey.fromStringDer(process.env.PAYER_KEY!), { network: "testnet" });
+// PAYER_KEY is DER-encoded. For a raw hex ECDSA key, use PrivateKey.fromStringECDSA instead.
+const signer = createClientHederaSigner(process.env.PAYER_ACCOUNT_ID!, PrivateKey.fromStringDer(process.env.PAYER_KEY!), { network: "hedera:testnet" });
 const http = new x402HTTPClient(new x402Client().register("hedera:testnet", new ExactHederaScheme(signer)));
 
 async function preflightToken(tokenId: string, tier: "quick" | "standard" = "quick") {
@@ -58,7 +59,7 @@ Each value is filled in as it goes live. "Pending" names what produces it.
 | Agent account, mainnet | Pending: `PREFLIGHT_MAINNET_ACCOUNT_ID` once funded |
 | Service | Pending: `PUBLIC_BASE_URL` once deployed |
 | Ledger | Pending: `<service>/v1/ledger` once deployed |
-| HCS topic | Pending: `HCS_TOPIC_ID`, the public topic for receipts, ledger rows and policy changes |
+| HCS topic | Pending: `HCS_TOPIC_ID`, the public topic for policy changes, ledger rows and receipts once HCS posting is live |
 | ERC-8004 identity (testnet) | Pending: the agent ID `pnpm identity:register --send` prints |
 | HCS-14 UAID (mainnet) | Pending: the UAID `pnpm identity:uaid` prints |
 | Directory listing | Pending: the HOL link `pnpm directory:register --send` prints |
@@ -111,7 +112,7 @@ flowchart LR
   alert["Balance monitor"] -->|"below one day of costs"| ntfy["ntfy alert"]
   policy["Adaptive policy<br/>runway mode, demand price"] -->|"USDC balance"| mirror
   policy -->|"mode and live price"| pay
-  policy -->|"each change, via outbox"| hcs["HCS topic"]
+  policy -->|"each change"| db
 ```
 
 - **Payment before work.** The paywall verifies the payment, claims its transaction ID, runs the
@@ -160,8 +161,8 @@ holds testnet USDC, separate from the agent's account.
 
 ## The books
 
-`GET /v1/ledger` is free. It returns every ledger row, totals by kind, and the current hour's
-spend cap. Each row has a timestamp, direction, counterparty, amount, asset, USD value,
+`GET /v1/ledger` is free. It returns the latest 5,000 ledger rows, totals by kind over every
+row, and the current hour's spend cap. Each row has a timestamp, direction, counterparty, amount, asset, USD value,
 purpose and evidence.
 
 - **Four kinds, kept apart:** outside revenue, builder-controlled revenue (shown, never
@@ -218,8 +219,8 @@ burn is zero or negative, runway is unlimited. The runway sets the mode:
 - **Refused work is never charged.** A request the mode does not take gets a 503 before the
   402. A paid replay of finished work is still answered from the payment record.
 - **On HCS.** Each mode or price change writes a `policy_events` row and an HCS outbox message
-  in one transaction. Entering Hibernate carries a shutdown notice. The outbox worker posts the
-  message to `HCS_TOPIC_ID`.
+  in one transaction. Entering Hibernate carries a shutdown notice. The message waits in the
+  outbox until HCS posting to `HCS_TOPIC_ID` is live.
 
 `GET /v1/policy` is free. It returns the mode, runway, balance, net burn, demand rate and
 current prices. The agent card lists base prices; each 402 and `/v1/policy` carry the live one.
@@ -240,8 +241,8 @@ Every HCS message carries `instance`, so the demo's changes are labelled as the 
 ## Economic model
 
 Preflight earns on every paid check and pays its own costs. Most checks need no model call, so
-most of the price is margin. The figures below are estimates from list prices; the ledger holds
-the measured ones, and each `llm_usage` log line gives a Standard check's real token counts.
+most of the price is margin. The figures below are estimates from list prices. Each
+`llm_usage` log line gives a Standard check's real token counts to measure them against.
 
 ### Revenue
 
@@ -264,15 +265,15 @@ Payments settle to the agent's own account through x402. A check paid by a build
 | Quick | None. The rules run in process on free mirror-node data | 100% |
 | Standard | One model call of about 3,000 tokens in and 400 out: about $0.00084 on DeepSeek V4.1 Flash ($0.20 / $0.60 per million), or $0.0005 on Claude Haiku 5.5 ($0.10 / $0.50) | about 96% |
 
-The worst Standard case is two DeepSeek calls that each hit the 1,000-token output cap: about
-$0.0024, which still leaves a margin of 88%.
+The worst Standard case is two Claude Haiku calls that each hit its 2,000-token output cap:
+about $0.0026, which still leaves a margin of 87%.
 
 ### Fixed cost per day
 
 | Item | Per day | Basis |
 | --- | --- | --- |
 | VPS | $0.20 | Budgeted at $6 a month. `HOSTING_USD_PER_MONTH` books the real invoice as one row per UTC day |
-| HCS receipts | up to $0.115 | At most one batch message ($0.0008) per 10 minutes, and none while idle. Policy changes add a message each, held 15 minutes apart |
+| HCS messages | up to $0.115 | Once HCS posting is live: at most one receipt batch ($0.0008) per 10 minutes, none while idle, plus one per policy change. Counted now so the break-even stays conservative |
 | **Total** | **up to $0.32** | |
 
 Data purchases ($0.003–0.005 each from hbar402, see [docs/sellers.md](docs/sellers.md)) are
@@ -296,6 +297,8 @@ spend cap (`SPEND_CAP_USD_PER_HOUR`, default $0.50), a cap on one data purchase
 costs (`DAILY_FIXED_COST_USD`, default $0.50, set above the $0.32 estimate on purpose).
 
 ## Label set
+
+The address check and label set v1 are being built. This is the method they follow.
 
 The address check flags an account only on evidence Preflight holds itself. A third-party score
 can point at an address; it becomes a label only once a source below backs it. Every label cites
