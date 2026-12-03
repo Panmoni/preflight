@@ -51,15 +51,16 @@ const books = (network: string, peers: string[] = []) => ({
   recentChecks: [
     {
       at: "2026-12-03T10:00:00.000Z",
+      check: "token",
       tier: "quick",
-      tokenId: "0.0.456858",
+      subject: "0.0.456858",
       verdict: "allow",
       score: 3,
       priceUsd: "0.005000",
       payer: "Team Alpha",
       hashscanUrl: "https://hashscan.io/testnet/transaction/0.0.7002-1796292000-000000005",
     },
-    { at: "2026-12-03T09:00:00.000Z", tier: "quick", tokenId: "0.0.1", verdict: "warn", score: 40, priceUsd: null, payer: "x", hashscanUrl: "javascript:alert(1)" },
+    { at: "2026-12-03T09:00:00.000Z", check: "address", tier: "quick", subject: null, verdict: null, score: null, priceUsd: null, payer: "outside agent", hashscanUrl: "javascript:alert(1)" },
   ],
   policyHistory: [{ at: "2026-12-03T10:00:00.000Z", mode: "healthy", reason: "first reading", balanceUsd: "5.000000", runwayDays: "unlimited" }],
   policy: { mode: "lean", runwayDays: 12.5, balanceUsd: "5.000000", netBurn24hUsd: "0.400000" },
@@ -111,7 +112,8 @@ describe("books page script", () => {
     // A name is shown as given, never parsed as markup.
     expect(text).toContain("Team <b>Alpha</b>0.0.80011$0.005000");
     expect(text).toContain("1 not named (no permission given)");
-    expect(text).toContain("allow (3)$0.005000Team Alpha");
+    expect(text).toContain("token · quick0.0.456858allow (3)$0.005000Team Alpha");
+    expect(text).toContain("address · quickprivate——outside agent");
     expect(text).toContain("unlimited (earning more than it spends)");
     expect(text).toContain("2 message(s) waiting since 2026-12-03 10:00 UTC; the oldest has failed 3 time(s).");
     expect(text).toContain("4 check receipt(s) waiting for the next batch.");

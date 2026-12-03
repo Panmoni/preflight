@@ -313,7 +313,9 @@ describe("paid token check", () => {
       peers: ["https://mainnet.preflight.example"],
     });
     expect(res.body.recentChecks.map((c: { payer: string }) => c.payer).sort()).toEqual(["Team Alpha", "builder", "outside agent"]);
-    expect(res.body.recentChecks[0]).toMatchObject({ tier: "quick", tokenId: "0.0.456858", verdict: "allow", priceUsd: "0.005000" });
+    const byPayer = (p: string) => res.body.recentChecks.find((c: { payer: string }) => c.payer === p);
+    expect(byPayer("Team Alpha")).toMatchObject({ check: "token", tier: "quick", subject: "0.0.456858", verdict: "allow", priceUsd: "0.005000" });
+    expect(byPayer("outside agent")).toMatchObject({ check: "token", tier: "quick", subject: null, verdict: null, priceUsd: "0.005000" });
     expect(JSON.stringify(res.body.payers) + JSON.stringify(res.body.recentChecks)).not.toMatch(/0\.0\.800[23]/);
   });
 

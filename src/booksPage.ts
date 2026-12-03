@@ -93,8 +93,8 @@ function render(b, origin) {
 
   s.append(el("h3", "Recent checks"));
   s.append(b.recentChecks.length === 0 ? el("p", "No paid checks yet.", "muted") : table(
-    ["When", "Tier", "Token", "Verdict", "Paid", "By", ""],
-    b.recentChecks.map((c) => [when(c.at), c.tier, c.tokenId, c.verdict === null ? null : c.verdict + (c.score === null ? "" : " (" + c.score + ")"), usd(c.priceUsd), c.payer, txLink(c)]),
+    ["When", "Check", "Subject", "Verdict", "Paid", "By", ""],
+    b.recentChecks.map((c) => [when(c.at), [c.check, c.tier].filter(Boolean).join(" · ") || null, c.subject === null ? "private" : c.subject, c.verdict === null ? null : c.verdict + (c.score === null ? "" : " (" + c.score + ")"), usd(c.priceUsd), c.payer, txLink(c)]),
     [4],
   ));
 

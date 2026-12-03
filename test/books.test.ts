@@ -43,7 +43,7 @@ function settle(db: Db, id: string, payer: string, updatedAt: string, result: un
      VALUES (?, 'p', 'r', ?, 'POST /v1/check/token', 'hedera:testnet', '0.0.429274', '5000', 'settled', ?, ?, ?)`,
   ).run(id, payer, JSON.stringify(result), `0.0.7002@${Date.parse(updatedAt) / 1000}.5`, updatedAt);
 }
-const tokenResult = () => ({ tier: "quick", token: { id: "0.0.456858" }, verdict: "allow", score: 3, signature: {} });
+const tokenResult = () => ({ check: "token", tier: "quick", token: { id: "0.0.456858" }, verdict: "allow", score: 3, signature: {} });
 
 describe("readBooks", () => {
   it("is empty on a fresh database", () => {
@@ -105,8 +105,9 @@ describe("readBooks", () => {
     expect(checks[2]).toEqual({
       at: "2026-12-03T10:00:00.000Z",
       route: "POST /v1/check/token",
+      check: "token",
       tier: "quick",
-      tokenId: "0.0.456858",
+      subject: "0.0.456858",
       verdict: "allow",
       score: 3,
       priceUsd: "0.005000",
@@ -114,6 +115,9 @@ describe("readBooks", () => {
       txId: "0.0.7002@1796292000.5",
       hashscanUrl: "https://hashscan.io/testnet/transaction/0.0.7002-1796292000-000000005",
     });
+    // An unnamed payer's check shows what it cost, never what was checked or the verdict bought.
+    expect(checks[1]).toMatchObject({ check: "token", tier: "quick", subject: null, verdict: null, score: null });
+    expect(checks[0]).toMatchObject({ subject: "0.0.456858", verdict: "allow" });
     // No revenue row yet: the price is unknown, not zero.
     expect(checks[1]?.priceUsd).toBeNull();
     expect(JSON.stringify(checks)).not.toMatch(/0\.0\.800[2]|0\.0\.9001/);
@@ -130,7 +134,34 @@ describe("readBooks", () => {
   it("tolerates a stored result it cannot read", () => {
     const db = openDb(":memory:");
     settle(db, "pay-1", "0.0.8001", "2026-12-03T10:00:00.000Z", "not an object");
-    expect(readBooks(db, opts).recentChecks[0]).toMatchObject({ tier: null, tokenId: null, verdict: null, score: null });
+    expect(readBooks(db, opts).recentChecks[0]).toMatchObject({ check: null, tier: null, subject: null, verdict: null, score: null });
+  });
+
+  it("names an address check's subject by account ID, else EVM address", () => {
+    const db = openDb(":memory:");
+    const address = (account: object) => ({ check: "address", tier: "quick", account, verdict: "warn", score: 40 });
+    settle(db, "pay-1", "0.0.8001", "2026-12-03T10:00:00.000Z", address({ id: "0.0.1234", evmAddress: "0xabc" }));
+    settle(db, "pay-2", "0.0.8001", "2026-12-03T11:00:00.000Z", address({ id: null, evmAddress: "0xdef" }));
+    expect(readBooks(db, opts).recentChecks.map((c) => [c.check, c.subject])).toEqual([
+      ["address", "0xdef"],
+      ["address", "0.0.1234"],
+    ]);
+  });
+
+  it("labels a check by how its payment was booked, as the totals do", () => {
+    const db = openDb(":memory:");
+    // 0.0.9001 paid as an outside agent, and was listed as a builder only later.
+    settle(db, "pay-1", "0.0.9001", "2026-12-03T10:00:00.000Z");
+    recordLedgerRow(db, row({ dedupeKey: "payment:pay-1", counterparty: "0.0.9001" }));
+    // 0.0.8001 is named but its payment was booked as builder revenue.
+    settle(db, "pay-2", "0.0.8001", "2026-12-03T11:00:00.000Z");
+    recordLedgerRow(db, row({ dedupeKey: "payment:pay-2", kind: "revenue_builder" }));
+    const books = readBooks(db, opts);
+    expect(books.recentChecks.map((c) => [c.payer, c.subject])).toEqual([
+      ["builder", "0.0.456858"],
+      ["outside agent", null],
+    ]);
+    expect(books.payers.unnamed.count).toBe(1);
   });
 
 

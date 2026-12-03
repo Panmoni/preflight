@@ -40,8 +40,15 @@ export interface BooksPayer {
 export interface BooksCheck {
   at: string;
   route: string;
+  /** "token" or "address". */
+  check: string | null;
   tier: string | null;
-  tokenId: string | null;
+  /**
+   * What was checked, and the verdict and score bought. Null unless the payer is named or a
+   * builder: the settlement links each row to the payer's account in /v1/ledger, so showing
+   * them for anyone else would tell the world what that payer looked into.
+   */
+  subject: string | null;
   verdict: string | null;
   score: number | null;
   /** The booked USD value, or null when the revenue row is not written yet. */
@@ -84,6 +91,7 @@ export const POLICY_HISTORY = 50;
 // A field of a stored check result, or null when it is missing or the wrong type.
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
+const obj = (v: unknown): Record<string, unknown> => (typeof v === "object" && v !== null ? (v as Record<string, unknown>) : {});
 
 function parseObject(json: string | null): Record<string, unknown> {
   if (json === null) return {};
@@ -147,7 +155,7 @@ export function readBooks(db: Db, opts: BooksOptions): BooksView {
   // A settled payment's revenue row carries dedupe key "payment:<id>" (app.ts).
   const checkRows = db
     .prepare(
-      `SELECT c.updated_at, c.route, c.payer, c.settle_tx, c.result_json, l.usd_micro
+      `SELECT c.updated_at, c.route, c.payer, c.settle_tx, c.result_json, l.usd_micro, l.kind
        FROM consumed_payments c LEFT JOIN ledger l ON l.dedupe_key = 'payment:' || c.payment_id
        WHERE c.status = 'settled' ORDER BY c.updated_at DESC, c.payment_id DESC LIMIT ?`,
     )
@@ -158,19 +166,26 @@ export function readBooks(db: Db, opts: BooksOptions): BooksView {
     settle_tx: string | null;
     result_json: string | null;
     usd_micro: number | null;
+    kind: string | null;
   }[];
   const recentChecks = checkRows.map((r): BooksCheck => {
     const result = parseObject(r.result_json);
-    const token = (typeof result.token === "object" && result.token !== null ? result.token : {}) as Record<string, unknown>;
+    // The booked row's kind decides, as it does for the totals; the config only covers a row not booked yet.
+    const builder = r.kind === null ? builders.has(r.payer) : r.kind === "revenue_builder";
+    const name = builder ? "builder" : opts.publicPayers.get(r.payer);
+    const shown = name !== undefined;
+    const token = obj(result.token);
+    const account = obj(result.account);
     return {
       at: r.updated_at,
       route: r.route,
+      check: str(result.check),
       tier: str(result.tier),
-      tokenId: str(token.id),
-      verdict: str(result.verdict),
-      score: num(result.score),
+      subject: shown ? (str(token.id) ?? str(account.id) ?? str(account.evmAddress)) : null,
+      verdict: shown ? str(result.verdict) : null,
+      score: shown ? num(result.score) : null,
       priceUsd: r.usd_micro === null ? null : formatUsd(r.usd_micro),
-      payer: builders.has(r.payer) ? "builder" : (opts.publicPayers.get(r.payer) ?? "outside agent"),
+      payer: name ?? "outside agent",
       txId: r.settle_tx,
       hashscanUrl: r.settle_tx === null ? null : hashscanUrl(opts.network, r.settle_tx),
     };

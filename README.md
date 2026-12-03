@@ -253,8 +253,10 @@ the other network's instance, and the page shows both side by side, mainnet firs
 - **Paying agents:** a payer is named only if it is listed in `BOOKS_PUBLIC_PAYERS`
   (`0.0.8001=Team Alpha,...`), which means it gave permission. Every other outside payer is
   counted, never named. The same rule holds in the recent checks.
-- **Recent checks:** the last 20 settled checks, with tier, token, verdict, price and a
-  HashScan link.
+- **Recent checks:** the last 20 settled checks, with check type, tier, price and a HashScan
+  link. What was checked, and the verdict bought, show only for named payers and builder
+  accounts. The settlement ties each row to the payer's account in `/v1/ledger`, so anyone
+  else's would reveal what they looked into.
 - **Runway over time:** the last 50 mode or price changes, each with the balance and runway
   it was decided on.
 - **HCS posts pending:** the same `hcs` block as `/v1/ledger`: how many messages have not
