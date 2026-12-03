@@ -67,6 +67,8 @@ export interface Config {
 export interface PolicyConfig {
   /** "demo" is the separate instance whose float is drained on stage; it may never use the main agent's account. */
   instance: "main" | "demo";
+  /** MAIN_AGENT_ACCOUNT_ID on a demo instance, null on main: the boot refuses demo keys that are this account's paying key. */
+  mainAgentAccountId: string | null;
   /** DAILY_FIXED_COST_USD, shared with the balance alert; Hibernate is judged against it. */
   fixedCostUsdMicroPerDay: number;
   /** Settled paid checks per minute above which demand pricing switches on. */
@@ -280,12 +282,14 @@ function dailyFixedCost(env: NodeJS.ProcessEnv): number {
 function policy(env: NodeJS.ProcessEnv, payTo: string): PolicyConfig {
   const instance = env.PREFLIGHT_INSTANCE || "main";
   if (instance !== "main" && instance !== "demo") throw new Error(`PREFLIGHT_INSTANCE must be main or demo, got "${instance}"`);
+  let mainAgentAccountId: string | null = null;
   if (instance === "demo") {
     // The demo drains its float on stage; pointing it at the real agent's account would drain the real agent.
     const main = env.MAIN_AGENT_ACCOUNT_ID ?? "";
     if (!ACCOUNT_ID.test(main)) throw new Error("MAIN_AGENT_ACCOUNT_ID must name the real agent's account when PREFLIGHT_INSTANCE=demo");
     // Compared as numbers: 0.0.0123 and 0.0.123 are the same account.
     if (Number(main.slice(4)) === Number(payTo.slice(4))) throw new Error("The demo instance must use its own account: PREFLIGHT_ACCOUNT_ID equals MAIN_AGENT_ACCOUNT_ID");
+    mainAgentAccountId = main;
   }
   const demandRpmThreshold = int(env, "DEMAND_RPM_THRESHOLD", 30);
   if (demandRpmThreshold < 2 || demandRpmThreshold > 100_000) throw new Error("DEMAND_RPM_THRESHOLD must be from 2 to 100000");
@@ -294,6 +298,7 @@ function policy(env: NodeJS.ProcessEnv, payTo: string): PolicyConfig {
   if (demandPriceUpPct > 500) throw new Error("DEMAND_PRICE_UP_PCT must be from 0 to 500");
   return {
     instance,
+    mainAgentAccountId,
     fixedCostUsdMicroPerDay: dailyFixedCost(env),
     demandRpmThreshold,
     demandPriceUpPct,

@@ -216,7 +216,7 @@ describe("loadConfig", () => {
 describe("policy config", () => {
   it("defaults to the main instance, $0.50 a day fixed, demand pricing +50% over 30 rpm, no topic", () => {
     const c = loadConfig(base);
-    expect(c.policy).toEqual({ instance: "main", fixedCostUsdMicroPerDay: 500_000, demandRpmThreshold: 30, demandPriceUpPct: 50 });
+    expect(c.policy).toEqual({ instance: "main", mainAgentAccountId: null, fixedCostUsdMicroPerDay: 500_000, demandRpmThreshold: 30, demandPriceUpPct: 50 });
     expect(c.hcs).toBeNull();
   });
 
@@ -224,7 +224,12 @@ describe("policy config", () => {
     expect(() => loadConfig({ ...base, PREFLIGHT_INSTANCE: "demo" })).toThrow(/MAIN_AGENT_ACCOUNT_ID/);
     expect(() => loadConfig({ ...base, PREFLIGHT_INSTANCE: "demo", MAIN_AGENT_ACCOUNT_ID: "0.0.7001" })).toThrow(/its own account/);
     expect(() => loadConfig({ ...base, PREFLIGHT_INSTANCE: "demo", MAIN_AGENT_ACCOUNT_ID: "0.0.07001" })).toThrow(/its own account/);
-    expect(loadConfig({ ...base, PREFLIGHT_INSTANCE: "demo", MAIN_AGENT_ACCOUNT_ID: "0.0.9" }).policy.instance).toBe("demo");
+    const demo = loadConfig({ ...base, PREFLIGHT_INSTANCE: "demo", MAIN_AGENT_ACCOUNT_ID: "0.0.9" }).policy;
+    expect(demo.instance).toBe("demo");
+    // Kept so the boot can check the demo's keys against the main agent's paying key too (PAN-586).
+    expect(demo.mainAgentAccountId).toBe("0.0.9");
+    // The main instance ignores it.
+    expect(loadConfig({ ...base, MAIN_AGENT_ACCOUNT_ID: "0.0.9" }).policy.mainAgentAccountId).toBeNull();
   });
 
   it("refuses an unknown instance, a malformed topic and a threshold too low to fall back from", () => {
