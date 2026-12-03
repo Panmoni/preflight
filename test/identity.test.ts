@@ -123,6 +123,10 @@ describe("agent card", () => {
         payTo: "0.0.7001",
       },
     });
+    expect(card.endpoints[1]).toMatchObject({
+      url: "https://preflight.example/v1/check/address",
+      payment: { tiers: { quick: { amount: "0.002" }, standard: { amount: "0.008" } } },
+    });
     expect(card.signingKey?.publicKey).toBe("02" + "ab".repeat(32));
     expect(card.services).toContainEqual({ name: "DID", endpoint: config.hcs14Uaid, version: "hcs-14" });
     expect(card.services).toContainEqual({ name: "ENS", endpoint: "preflight.eth", version: "v1" });

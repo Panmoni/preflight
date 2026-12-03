@@ -17,9 +17,10 @@ export const ERC8004_REGISTRATION_TYPE = "https://eips.ethereum.org/EIPS/eip-800
 
 export const AGENT_CARD_PATH = "/.well-known/agent-card.json";
 export const AGENT_NAME = "Preflight";
+const TIER_INPUT = '"quick" (default, rules only) or "standard" (rules plus LLM-written reasons)';
 const AGENT_DESCRIPTION =
   "The check agents run before they pay. Preflight sells x402-paid risk checks on Hedera: " +
-  "send a token, get a verdict (allow, warn or block) with plain-language reasons and evidence links.";
+  "send a token or an address, get a verdict (allow, warn or block) with plain-language reasons and evidence links.";
 
 export interface AgentIdentity {
   /** Absolute URL of the agent card. */
@@ -64,6 +65,18 @@ export function buildAgentCard(config: Config) {
   // The ENS service entry follows the ERC-8004 registration-file example.
   if (identity.ens) services.push({ name: "ENS", endpoint: identity.ens, version: "v1" });
 
+  // Every check is priced the same per tier.
+  const payment = {
+    protocol: "x402",
+    scheme: "exact",
+    network: config.network,
+    price: { amount: config.priceQuickUsd, currency: "USD", settlesIn: "USDC" },
+    tiers: {
+      quick: { amount: config.priceQuickUsd, currency: "USD" },
+      standard: { amount: config.priceStandardUsd, currency: "USD" },
+    },
+    payTo: config.payTo,
+  };
   return {
     type: ERC8004_REGISTRATION_TYPE,
     name: AGENT_NAME,
@@ -81,18 +94,15 @@ export function buildAgentCard(config: Config) {
         method: "POST",
         url: config.publicBaseUrl + "/v1/check/token",
         description: "Token risk check",
-        input: { tokenId: "Hedera token ID, e.g. 0.0.456858", tier: '"quick" (default, rules only) or "standard" (rules plus LLM-written reasons)' },
-        payment: {
-          protocol: "x402",
-          scheme: "exact",
-          network: config.network,
-          price: { amount: config.priceQuickUsd, currency: "USD", settlesIn: "USDC" },
-          tiers: {
-            quick: { amount: config.priceQuickUsd, currency: "USD" },
-            standard: { amount: config.priceStandardUsd, currency: "USD" },
-          },
-          payTo: config.payTo,
-        },
+        input: { tokenId: "Hedera token ID, e.g. 0.0.456858", tier: TIER_INPUT },
+        payment,
+      },
+      {
+        method: "POST",
+        url: config.publicBaseUrl + "/v1/check/address",
+        description: "Address risk check",
+        input: { address: "Hedera account ID (e.g. 0.0.1234) or 0x EVM address", tier: TIER_INPUT },
+        payment,
       },
     ],
     signingKey: config.signingPublicKey

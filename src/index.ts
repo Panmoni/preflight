@@ -3,11 +3,12 @@
 import { HTTPFacilitatorClient } from "@x402/core/server";
 import { createApp, createDefaultPolicy } from "./app.js";
 import { createBalanceMonitor, loadBalanceAlertConfig, ntfyNotifier } from "./balanceAlert.js";
+import { createAddressCheck, pastVerdictsFromDb } from "./checks/address.js";
 import { createTokenCheck } from "./checks/token.js";
 import { loadConfig } from "./config.js";
 import { openDb } from "./db.js";
 import { accrueHosting } from "./hosting.js";
-import { anthropicWriter, capWriter, deepInfraWriter, type ReasonWriter } from "./llm.js";
+import { anthropicWriter, capWriter, deepInfraWriter, type LlmUsage, type ReasonWriter, type WriteOutcome } from "./llm.js";
 import { createMirrorNode } from "./mirrorNode.js";
 import { createSigner } from "./signing.js";
 import { createSpendCap } from "./spendCap.js";
@@ -63,16 +64,17 @@ if (config.anthropicApiKey) {
 }
 if (writers.length === 0) log("warn", { event: "llm_unconfigured", message: "No LLM keys set; Standard checks will answer 503" });
 
-const tokenCheck = createTokenCheck({
-  network: config.network,
-  mirror: createMirrorNode(config.mirrorNodeUrl),
-  writers,
-  labelSetVersion: config.labelSetVersion,
+const mirror = createMirrorNode(config.mirrorNodeUrl);
+const llmHooks = {
   // Measured token counts per call: the input to the Standard price and the cost ledger.
-  onUsage: (usage, outcome) => log("info", { event: "llm_usage", outcome, ...usage }),
-  onLlmFailure: (writer, outcome) =>
+  onUsage: (usage: LlmUsage, outcome: WriteOutcome["status"]) => log("info", { event: "llm_usage", outcome, ...usage }),
+  onLlmFailure: (writer: ReasonWriter, outcome: Exclude<WriteOutcome, { status: "ok" }>) =>
     log("warn", { event: "llm_failed", provider: writer.provider, model: writer.model, status: outcome.status, detail: outcome.detail }),
-});
+};
+
+const tokenCheck = createTokenCheck({ network: config.network, mirror, writers, labelSetVersion: config.labelSetVersion, ...llmHooks });
+// No label set is loaded yet (PAN-551), so address results say "none" and note that no lists were checked.
+const addressCheck = createAddressCheck({ network: config.network, mirror, writers, labels: null, pastVerdicts: pastVerdictsFromDb(db), ...llmHooks });
 
 // The adaptive policy re-reads the balance and the books every minute, starting now. Until the
 // first read lands, prices are the base prices. Not awaited, so the signal handlers below
@@ -85,7 +87,7 @@ const evaluatePolicy = () =>
 void evaluatePolicy();
 setInterval(evaluatePolicy, 60_000).unref();
 
-const server = createApp({ config, db, facilitators, tokenCheck, signer, policy, spendCap }).listen(config.port, () => {
+const server = createApp({ config, db, facilitators, tokenCheck, addressCheck, signer, policy, spendCap }).listen(config.port, () => {
   console.log(`preflight listening on :${config.port} (${config.network}, pay to ${config.payTo}, signing key ${signer.publicKey})`);
 });
 

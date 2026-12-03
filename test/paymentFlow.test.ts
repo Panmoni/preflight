@@ -12,6 +12,7 @@ import type { Config } from "../src/config.js";
 import { openDb, type Db } from "../src/db.js";
 import { recordLedgerRow } from "../src/ledger.js";
 import type { TokenCheckInput, TokenCheckOutcome } from "../src/checks/token.js";
+import type { AddressCheckInput, AddressCheckOutcome } from "../src/checks/address.js";
 import { createSigner, verifySignedResult } from "../src/signing.js";
 import { createSpendCap } from "../src/spendCap.js";
 
@@ -107,7 +108,34 @@ class FakeFacilitator implements FacilitatorClient {
 
 const TOKEN = { tokenId: "0.0.456858" };
 
+const noAddress = async (): Promise<AddressCheckOutcome> => {
+  throw new Error("address check not expected in this test");
+};
+
+function fakeAddressOutcome(checkId: string, input: AddressCheckInput): AddressCheckOutcome {
+  return {
+    kind: "result",
+    result: {
+      checkId,
+      check: "address",
+      tier: input.tier,
+      network: "hedera:testnet",
+      account: { id: input.address, evmAddress: null },
+      verdict: "allow",
+      score: 0,
+      confidence: "medium",
+      reasons: ["No evidence of risk found."],
+      findings: [],
+      evidence: [],
+      llm: "not_used",
+      labelSetVersion: "none",
+      checkedAt: "2026-12-03T00:00:00.000Z",
+    },
+  };
+}
+
 interface PayOptions {
+  path?: string;
   payer?: string;
   txId?: TransactionId;
   tinybars?: number;
@@ -117,7 +145,7 @@ interface PayOptions {
 /** Ask for the 402, then build a signed-shape payment for it from a Hedera transaction. */
 async function payFor(app: Parameters<typeof request>[0], opts: PayOptions = {}): Promise<string> {
   const payer = opts.payer ?? "0.0.8001";
-  const res = await request(app).post("/v1/check/token").send(opts.body ?? TOKEN);
+  const res = await request(app).post(opts.path ?? "/v1/check/token").send(opts.body ?? TOKEN);
   expect(res.status).toBe(402);
   const required = decodePaymentRequiredHeader(res.headers["payment-required"] ?? "");
   const accepted = required.accepts[0]!;
@@ -150,6 +178,7 @@ describe("paid token check", () => {
       facilitators: facilitator,
       signer,
       tokenCheck: (i) => tokenCheck(i),
+      addressCheck: noAddress,
       spendCap: createSpendCap(db, baseConfig.spendCapUsdMicroPerHour),
     });
 
@@ -470,6 +499,7 @@ describe("agent identity in responses", () => {
       signer,
       tokenCheck: async (input) => fakeOutcome("c1", input),
       spendCap: createSpendCap(db, config.spendCapUsdMicroPerHour),
+      addressCheck: noAddress,
     });
   };
   const ERC8004 = "eip155:296:0x8004A818BFB912233c491871b3d84c89A494BD9e#42";
@@ -543,6 +573,7 @@ describe("adaptive policy at the paid route", () => {
         return fakeOutcome(`c${checkRuns}`, input);
       },
       spendCap: createSpendCap(db, baseConfig.spendCapUsdMicroPerHour),
+      addressCheck: noAddress,
     });
   const amountAsked = async (app: Parameters<typeof request>[0], body: object) => {
     const res = await request(app).post("/v1/check/token").send(body);
@@ -685,5 +716,67 @@ describe("adaptive policy at the paid route", () => {
       balanceUsd: "100.000000",
       prices: { quick: "0.005000", standard: "0.020000" },
     });
+  });
+});
+
+describe("paid address check", () => {
+  const ADDRESS = { address: "0.0.9001" };
+  const PATH = "/v1/check/address";
+  let db: Db;
+  let facilitator: FakeFacilitator;
+  let runs: AddressCheckInput[];
+  let addressCheck: (input: AddressCheckInput) => Promise<AddressCheckOutcome>;
+
+  const make = () =>
+    createApp({
+      config: baseConfig,
+      db,
+      facilitators: facilitator,
+      signer,
+      tokenCheck: async () => {
+        throw new Error("token check not expected in this test");
+      },
+      addressCheck: (i) => addressCheck(i),
+    });
+
+  beforeEach(() => {
+    db = openDb(":memory:");
+    facilitator = new FakeFacilitator();
+    runs = [];
+    addressCheck = async (input) => (runs.push(input), fakeAddressOutcome(`a${runs.length}`, input));
+  });
+
+  it("asks for payment for an account ID or an EVM address, and rejects anything else with 400", async () => {
+    const app = make();
+    expect((await request(app).post(PATH).send(ADDRESS)).status).toBe(402);
+    expect((await request(app).post(PATH).send({ address: "0x" + "ab".repeat(20), tier: "standard" })).status).toBe(402);
+    for (const body of [{ address: "alice.eth" }, { address: "0.0.9001", tier: "deep" }, { tokenId: "0.0.9001" }, {}]) {
+      const res = await request(app).post(PATH).send(body);
+      expect(res.status).toBe(400);
+      expect(res.headers["payment-required"]).toBeUndefined();
+    }
+    expect(runs).toHaveLength(0);
+  });
+
+  it("verifies, claims, runs, settles and responds with a signed address result", async () => {
+    const app = make();
+    const header = await payFor(app, { path: PATH, body: ADDRESS });
+    const res = await request(app).post(PATH).set("PAYMENT-SIGNATURE", header).send(ADDRESS);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ checkId: "a1", check: "address", account: { id: "0.0.9001" } });
+    expect(verifySignedResult(res.body, signer.publicKey)).toBe(true);
+    expect(runs).toEqual([{ address: "0.0.9001", tier: "quick" }]);
+    expect(facilitator.settleCalls).toBe(1);
+  });
+
+  it("answers 503 without settling when every LLM is down, offering Quick on the address route", async () => {
+    addressCheck = async () => ({ kind: "llm_down" });
+    const app = make();
+    const body = { ...ADDRESS, tier: "standard" };
+    const header = await payFor(app, { path: PATH, body });
+    const res = await request(app).post(PATH).set("PAYMENT-SIGNATURE", header).send(body);
+    expect(res.status).toBe(503);
+    expect(res.body.offer).toEqual({ tier: "quick", price: "$0.005", retry: 'POST /v1/check/address with tier "quick"' });
+    expect(facilitator.settleCalls).toBe(0);
   });
 });
