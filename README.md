@@ -69,6 +69,37 @@ Paid flow: verify → claim the payment's transaction ID → run the check → s
 replayed payment gets the cached result and does no new work. Rate limits run per IP before
 the 402 and per payer after it.
 
+## Architecture
+
+One TypeScript service (Node 24, Express) holds the agent's account and runs everything. Its
+only outside dependencies are the x402 facilitators, the Hedera mirror node, the LLM providers
+and the data sellers it pays.
+
+```mermaid
+flowchart LR
+  buyer["Buyer agent"] -->|"POST /v1/check/token"| rl["Per-IP rate limit"]
+  rl --> pay["x402 paywall<br/>verify · claim · settle"]
+  pay <-->|"verify, settle"| fac["x402 facilitator<br/>x402.org, Blocky402"]
+  pay --> engine["Token check<br/>rules set verdict and score"]
+  engine -->|"token, keys, fees, holders"| mirror["Hedera mirror node"]
+  engine -->|"Standard: reasons only"| llm["DeepSeek on DeepInfra<br/>Claude Haiku fallback"]
+  engine --> sign["Ed25519 signer<br/>holds no funds"]
+  sign -->|"signed result"| buyer
+  pay -->|"revenue row, same transaction"| db[("SQLite<br/>ledger · consumed payments<br/>spend cap · HCS outbox")]
+  host["Hosting accrual"] -->|"one cost row per day"| db
+  spend["pnpm buy: x402 data"] -->|"debit cap first"| db
+  spend -->|"USDC on Hedera"| seller["Data seller<br/>hbar402"]
+  db -->|"GET /v1/ledger"| public["Anyone"]
+  alert["Balance monitor"] -->|"below one day of costs"| ntfy["ntfy alert"]
+```
+
+- **Payment before work.** The paywall verifies the payment, claims its transaction ID, runs the
+  check, settles, then responds. A failed settle means no answer and no revenue row.
+- **Rules decide; the model explains.** The LLM never sets the verdict or the score.
+- **Every spend debits the hourly cap first,** in one conditional `UPDATE`.
+- **Identity is static.** The agent card, ERC-8004 entry, HOL listing and ENS name all point at
+  the same service and payee (see [Identity](#identity)).
+
 ## Token check
 
 Ask it before you buy or accept an HTS token. Send `{"tokenId": "0.0.x", "tier": "quick"}`
