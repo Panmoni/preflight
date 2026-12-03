@@ -42,14 +42,12 @@ function readHcsKeys(env: NodeJS.ProcessEnv): { operatorKey: PrivateKey; submitK
 
 /** Hex public keys the key's 32 secret bytes give as Ed25519 and as ECDSA (compressed), the mirror node's forms. */
 function publicKeysOfSecret(key: PrivateKey): string[] {
+  // An Ed25519 seed outside the secp256k1 range (odds about 2^-128) throws here, and the boot
+  // stops: that fails closed, where skipping the ECDSA form would not.
   const secret = key.toBytesRaw();
-  const keys = [PrivateKey.fromBytesED25519(secret)];
-  try {
-    keys.push(PrivateKey.fromBytesECDSA(secret));
-  } catch {
-    // Not a valid secp256k1 scalar, so no ECDSA key can share this secret.
-  }
-  return keys.map((k) => Buffer.from(k.publicKey.toBytesRaw()).toString("hex"));
+  return [PrivateKey.fromBytesED25519(secret), PrivateKey.fromBytesECDSA(secret)].map((k) =>
+    Buffer.from(k.publicKey.toBytesRaw()).toString("hex"),
+  );
 }
 
 export type PayingKeyCheck = { checked: true } | { checked: false; reason: string };
@@ -73,7 +71,7 @@ export async function checkHcsKeysNotPayingKey(
   const url = `${mirrorUrl.replace(/\/+$/, "")}/api/v1/accounts/${payTo}`;
   let body: { account?: unknown; key?: { key?: unknown } | null };
   try {
-    const res = await fetchImpl(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetchImpl(url, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) return { checked: false, reason: `mirror node returned ${res.status} for ${payTo}` };
     body = (await res.json()) as typeof body;
   } catch (err) {

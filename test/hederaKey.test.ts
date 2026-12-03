@@ -51,6 +51,12 @@ describe("assertHcsKeysNotPayingKey", () => {
     }
   });
 
+  it("refuses an Ed25519 DER HCS key built from an ECDSA paying key's seed", () => {
+    const ecdsaPaying = PrivateKey.generateECDSA();
+    const env = { HCS_OPERATOR_KEY: PrivateKey.fromBytesED25519(ecdsaPaying.toBytesRaw()).toStringDer() };
+    expect(() => assertHcsKeysNotPayingKey(ecdsaPaying, env)).toThrow(/HCS_OPERATOR_KEY is the paying key/);
+  });
+
   it("passes distinct HCS keys, and no HCS keys at all", () => {
     const env = { HCS_OPERATOR_KEY: PrivateKey.generateECDSA().toStringDer(), HCS_SUBMIT_KEY: PrivateKey.generateED25519().toStringDer() };
     expect(() => assertHcsKeysNotPayingKey(paying, env)).not.toThrow();

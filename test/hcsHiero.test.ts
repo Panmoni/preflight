@@ -76,6 +76,8 @@ describe("checkHcsKeysNotPayingKey", () => {
       [{ ...other, HCS_SUBMIT_KEY: ed.toStringDer() }, accountKey("ED25519", ed.publicKey.toStringRaw()), "HCS_SUBMIT_KEY"],
       // The paying key is Ed25519; the same seed given as raw hex parses as ECDSA, and is still refused.
       [{ HCS_OPERATOR_KEY: ed.toStringRaw() }, accountKey("ED25519", ed.publicKey.toStringRaw()), "HCS_OPERATOR_KEY"],
+      // The reverse: an ECDSA paying key whose seed is given as an Ed25519 DER key.
+      [{ HCS_OPERATOR_KEY: PrivateKey.fromBytesED25519(ecdsa.toBytesRaw()).toStringDer() }, accountKey("ECDSA_SECP256K1", ecdsa.publicKey.toStringRaw()), "HCS_OPERATOR_KEY"],
       // A key list or threshold key arrives protobuf-encoded, with each member's raw bytes inside.
       [{ HCS_OPERATOR_KEY: ecdsa.toStringRaw() }, accountKey("ProtobufEncoded", `32250a233a21${ecdsa.publicKey.toStringRaw().toUpperCase()}`), "HCS_OPERATOR_KEY"],
     ];
