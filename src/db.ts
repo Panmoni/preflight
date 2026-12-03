@@ -18,7 +18,9 @@ CREATE TABLE IF NOT EXISTS ledger (
   usd_micro       INTEGER NOT NULL,
   purpose         TEXT    NOT NULL,
   tx_id           TEXT,
-  evidence_json   TEXT    NOT NULL DEFAULT '{}'
+  evidence_json   TEXT    NOT NULL DEFAULT '{}',
+  -- Set on rows that must be written once only (one per settled payment, one per hosting day).
+  dedupe_key      TEXT    UNIQUE
 );
 
 -- One row per x402 payment. The primary key is the payment's Hedera transaction ID,
@@ -91,7 +93,7 @@ CREATE TABLE IF NOT EXISTS verdict_cache (
 export type Db = DatabaseSync;
 
 /** Bump on any schema change. There are no migrations yet, so a mismatch refuses to boot. */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export function openDb(path: string): Db {
   if (path === "") throw new Error("Database path is empty; give a file path or :memory:");
