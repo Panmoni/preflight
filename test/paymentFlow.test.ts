@@ -15,6 +15,7 @@ import { recordLedgerRow } from "../src/ledger.js";
 import type { TxOutcome, TxReader } from "../src/mirrorNode.js";
 import type { TokenCheckInput, TokenCheckOutcome } from "../src/checks/token.js";
 import type { AddressCheckInput, AddressCheckOutcome } from "../src/checks/address.js";
+import type { AgentCheckInput, AgentCheckOutcome } from "../src/checks/agent.js";
 import { createSigner, verifySignedResult } from "../src/signing.js";
 import { createHcsWorker } from "../src/hcs.js";
 import { rootFromProof } from "../src/merkle.js";
@@ -173,6 +174,35 @@ async function payFor(app: Parameters<typeof request>[0], opts: PayOptions = {})
   return encodePaymentSignatureHeader(payload);
 }
 
+/** The agent route's check in every app below; the agent block swaps it per test. */
+let agentCheckFor: (input: AgentCheckInput) => Promise<AgentCheckOutcome> = async () => {
+  throw new Error("agent check not expected in this test");
+};
+
+function fakeAgentOutcome(checkId: string, input: AgentCheckInput): AgentCheckOutcome {
+  return {
+    kind: "result",
+    result: {
+      checkId,
+      check: "agent",
+      tier: input.tier,
+      network: "hedera:testnet",
+      subject:
+        "agentId" in input
+          ? { kind: "erc8004", agentRegistry: "eip155:296:0x8004A818BFB912233c491871b3d84c89A494BD9e", agentId: input.agentId, owner: null, wallet: null, registrationUri: null, name: null }
+          : { kind: "hcs14", uaid: input.uaid, registry: "x", name: null },
+      verdict: "allow",
+      score: 0,
+      confidence: "medium",
+      reasons: ["No evidence of risk found in what was checked."],
+      findings: [],
+      evidence: [],
+      llm: "not_used",
+      checkedAt: "2026-12-03T00:00:00.000Z",
+    },
+  };
+}
+
 describe("paid token check", () => {
   let db: Db;
   let facilitator: FakeFacilitator;
@@ -187,6 +217,7 @@ describe("paid token check", () => {
       signer,
       tokenCheck: (i) => tokenCheck(i),
       addressCheck: noAddress,
+      agentCheck: (i) => agentCheckFor(i),
       spendCap: createSpendCap(db, baseConfig.spendCapUsdMicroPerHour),
     });
 
@@ -904,6 +935,7 @@ describe("agent identity in responses", () => {
       tokenCheck: async (input) => fakeOutcome("c1", input),
       spendCap: createSpendCap(db, config.spendCapUsdMicroPerHour),
       addressCheck: noAddress,
+      agentCheck: (i) => agentCheckFor(i),
     });
   };
   const ERC8004 = "eip155:296:0x8004A818BFB912233c491871b3d84c89A494BD9e#42";
@@ -978,6 +1010,7 @@ describe("adaptive policy at the paid route", () => {
       },
       spendCap: createSpendCap(db, baseConfig.spendCapUsdMicroPerHour),
       addressCheck: noAddress,
+      agentCheck: (i) => agentCheckFor(i),
     });
   const amountAsked = async (app: Parameters<typeof request>[0], body: object) => {
     const res = await request(app).post("/v1/check/token").send(body);
@@ -1142,6 +1175,7 @@ describe("paid address check", () => {
       signer,
       tokenCheck: async (input) => fakeOutcome("t1", input),
       addressCheck: (i) => addressCheck(i),
+      agentCheck: (i) => agentCheckFor(i),
       spendCap: createSpendCap(db, baseConfig.spendCapUsdMicroPerHour),
     });
 
@@ -1216,6 +1250,73 @@ describe("paid address check", () => {
     const res = await request(app).post(PATH).set("PAYMENT-SIGNATURE", header).send(body);
     expect(res.status).toBe(503);
     expect(res.body.offer).toEqual({ tier: "quick", price: "$0.005", retry: 'POST /v1/check/address with tier "quick"' });
+    expect(facilitator.settleCalls).toBe(0);
+  });
+});
+
+describe("paid agent check", () => {
+  const PATH = "/v1/check/agent";
+  const UAID = "uaid:aid:4ZaiV9Me2MBhuAUuPfunREMMs1J7KwoetzmSpdCyj4zY";
+  let db: Db;
+  let facilitator: FakeFacilitator;
+  let runs: AgentCheckInput[];
+
+  const make = () =>
+    createApp({
+      config: baseConfig,
+      db,
+      facilitators: facilitator,
+      signer,
+      tokenCheck: async (input) => fakeOutcome("t1", input),
+      addressCheck: noAddress,
+      agentCheck: (i) => agentCheckFor(i),
+      spendCap: createSpendCap(db, baseConfig.spendCapUsdMicroPerHour),
+    });
+
+  beforeEach(() => {
+    db = openDb(":memory:");
+    facilitator = new FakeFacilitator();
+    runs = [];
+    agentCheckFor = async (input) => (runs.push(input), fakeAgentOutcome(`g${runs.length}`, input));
+  });
+
+  it("asks for payment for an agent ID or a UAID, and rejects anything else with 400", async () => {
+    const app = make();
+    expect((await request(app).post(PATH).send({ agentId: 0 })).status).toBe(402);
+    expect((await request(app).post(PATH).send({ uaid: UAID, tier: "standard" })).status).toBe(402);
+    for (const body of [{ agentId: "7" }, { agentId: -1 }, { agentId: 1.5 }, { agentId: 7, uaid: UAID }, { uaid: "did:hedera:1" }, { agentId: 7, tier: "deep" }, {}]) {
+      const res = await request(app).post(PATH).send(body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      expect(res.headers["payment-required"]).toBeUndefined();
+    }
+    expect(runs).toHaveLength(0);
+  });
+
+  it("verifies, claims, runs, settles and responds with a signed agent result", async () => {
+    const app = make();
+    const body = { agentId: 7, tier: "standard" };
+    const header = await payFor(app, { path: PATH, body });
+    const res = await request(app).post(PATH).set("PAYMENT-SIGNATURE", header).send(body);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ checkId: "g1", check: "agent", subject: { kind: "erc8004", agentId: 7 } });
+    // The signed body still names Preflight itself under "agent".
+    expect(res.body.agent).toHaveProperty("card");
+    expect(verifySignedResult(res.body, signer.publicKey)).toBe(true);
+    expect(runs).toEqual([{ agentId: 7, tier: "standard" }]);
+    expect(facilitator.settleCalls).toBe(1);
+  });
+
+  it("passes a UAID through and does not settle when the registry read fails", async () => {
+    agentCheckFor = async (input) => {
+      runs.push(input);
+      throw new Error("mirror down");
+    };
+    const app = make();
+    const body = { uaid: UAID };
+    const header = await payFor(app, { path: PATH, body });
+    const res = await request(app).post(PATH).set("PAYMENT-SIGNATURE", header).send(body);
+    expect(res.status).toBe(500);
+    expect(runs).toEqual([{ uaid: UAID, tier: "quick" }]);
     expect(facilitator.settleCalls).toBe(0);
   });
 });

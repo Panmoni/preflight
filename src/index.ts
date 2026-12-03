@@ -2,9 +2,12 @@
 // the HTTP server.
 
 import { HTTPFacilitatorClient } from "@x402/core/server";
+import { getDefaultAsset } from "@x402/hedera";
+import { createAgentRegistry } from "./agentRegistry.js";
 import { createApp, createDefaultPolicy } from "./app.js";
 import { createBalanceMonitor, loadBalanceAlertConfig, ntfyNotifier } from "./balanceAlert.js";
 import { createAddressCheck, pastVerdictsFromDb } from "./checks/address.js";
+import { createAgentCheck } from "./checks/agent.js";
 import { createTokenCheck } from "./checks/token.js";
 import { loadConfig } from "./config.js";
 import { assertDbNetwork, openDb } from "./db.js";
@@ -12,7 +15,7 @@ import { createHcsWorker } from "./hcs.js";
 import { createHieroPublisher } from "./hcsHiero.js";
 import { accrueHosting } from "./hosting.js";
 import { anthropicWriter, capWriter, deepInfraWriter, type LlmUsage, type ReasonWriter, type WriteOutcome } from "./llm.js";
-import { createMirrorNode, createTxReader } from "./mirrorNode.js";
+import { createMirrorNode, createTxReader, DEFAULT_MIRROR_URLS } from "./mirrorNode.js";
 import { createSigner } from "./signing.js";
 import { createSpendCap } from "./spendCap.js";
 
@@ -83,6 +86,13 @@ const tokenCheck = createTokenCheck({ network: config.network, mirror, writers, 
 // No label set is loaded yet (PAN-551), so address results say "none" and note that no lists were checked.
 const addressCheck = createAddressCheck({ network: config.network, mirror, writers, labels: null, pastVerdicts: pastVerdictsFromDb(db, config.network), ...llmHooks });
 
+// ERC-8004 lives on Hedera testnet only, so agent identities are read there whichever network Preflight serves.
+const agentRegistry = createAgentRegistry({
+  mirrorUrl: config.network === "hedera:testnet" ? config.mirrorNodeUrl : DEFAULT_MIRROR_URLS["hedera:testnet"],
+  usdcTokenId: getDefaultAsset("hedera:testnet").asset,
+});
+const agentCheck = createAgentCheck({ network: config.network, registry: agentRegistry });
+
 // The adaptive policy re-reads the balance and the books every minute, starting now. Until the
 // first read lands, prices are the base prices. Not awaited, so the signal handlers below
 // register at once.
@@ -105,7 +115,7 @@ const hcsWorker = createHcsWorker(db, config.hcs ? createHieroPublisher(config.n
 hcsWorker.start();
 
 const txReader = createTxReader(config.mirrorNodeUrl);
-const server = createApp({ config, db, facilitators, tokenCheck, addressCheck, signer, policy, spendCap, txReader }).listen(config.port, () => {
+const server = createApp({ config, db, facilitators, tokenCheck, addressCheck, agentCheck, signer, policy, spendCap, txReader }).listen(config.port, () => {
   console.log(`preflight listening on :${config.port} (${config.network}, pay to ${config.payTo}, signing key ${signer.publicKey})`);
 });
 

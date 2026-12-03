@@ -24,6 +24,7 @@ import type { Signer } from "./signing.js";
 import { TIERS, TOKEN_ID, type Tier, type TokenCheck } from "./checks/token.js";
 import { isAddress, type AddressCheck } from "./checks/address.js";
 import { createGuardStatusReader, type TreasuryGuardView } from "./guard/status.js";
+import { isAgentId, isUaid, type AgentCheck } from "./checks/agent.js";
 
 export interface AppDeps {
   config: Config;
@@ -31,6 +32,7 @@ export interface AppDeps {
   facilitators: FacilitatorClient | FacilitatorClient[];
   tokenCheck: TokenCheck;
   addressCheck: AddressCheck;
+  agentCheck: AgentCheck;
   signer: Signer;
   /** The adaptive policy; built from config with a mirror-node balance when omitted. */
   policy?: Policy;
@@ -42,7 +44,7 @@ export interface AppDeps {
   guardStatus?: () => Promise<TreasuryGuardView>;
 }
 
-type CheckOutcome = Awaited<ReturnType<TokenCheck>> | Awaited<ReturnType<AddressCheck>>;
+type CheckOutcome = Awaited<ReturnType<TokenCheck>> | Awaited<ReturnType<AddressCheck>> | Awaited<ReturnType<AgentCheck>>;
 
 /** One paid check route: how to validate its body, describe it to buyers and run it. */
 interface CheckRoute {
@@ -91,7 +93,7 @@ const validateBody =
   };
 
 export function createApp(deps: AppDeps): Express {
-  const { config, db, tokenCheck, addressCheck, signer, spendCap } = deps;
+  const { config, db, tokenCheck, addressCheck, agentCheck, signer, spendCap } = deps;
   const policy = deps.policy ?? createDefaultPolicy(config, db);
   // Read per request, so a mode or demand change reprices the next 402.
   const priceOf = (tier: Tier) => policy.price(tier);
@@ -276,6 +278,15 @@ export function createApp(deps: AppDeps): Express {
       description: "Preflight address risk check (Quick: rules only; Standard: rules plus LLM-written reasons)",
       run: (b, tier) => addressCheck({ address: b.address as string, tier }),
     },
+    {
+      path: "/v1/check/agent",
+      // Exactly one identity: an ERC-8004 agent ID or an HCS-14 UAID.
+      isValid: (b) => (b.agentId === undefined ? isUaid(b.uaid) : isAgentId(b.agentId) && b.uaid === undefined),
+      invalidMessage:
+        'Body must be JSON with either agentId (an ERC-8004 agent ID on Hedera testnet, a non-negative integer) or uaid (an HCS-14 UAID), and an optional tier of "quick" (default) or "standard"',
+      description: "Preflight agent check (Quick: the identity resolves; Standard: adds ERC-8004 reputation and settled payments)",
+      run: (b, tier) => agentCheck(b.agentId === undefined ? { uaid: b.uaid as string, tier } : { agentId: b.agentId as number, tier }),
+    },
   ];
 
   // Validate before the paywall, so a malformed request is never asked to pay, and gate on
@@ -360,7 +371,7 @@ const jsonErrors: ErrorRequestHandler = (err, req, res, _next) => {
   const fromBodyParser = typeof err?.type === "string" && /^(entity|charset|encoding)\./.test(err.type);
   const status = fromBodyParser && typeof err.status === "number" && err.status >= 400 && err.status < 500 ? err.status : 500;
   if (status === 500) {
-    const body = req.body as { tokenId?: unknown; address?: unknown; tier?: unknown } | undefined;
+    const body = req.body as { tokenId?: unknown; address?: unknown; agentId?: unknown; uaid?: unknown; tier?: unknown } | undefined;
     console.error(
       JSON.stringify({
         at: new Date().toISOString(),
@@ -370,6 +381,8 @@ const jsonErrors: ErrorRequestHandler = (err, req, res, _next) => {
         path: req.path,
         tokenId: typeof body?.tokenId === "string" ? body.tokenId : null,
         address: typeof body?.address === "string" ? body.address : null,
+        agentId: typeof body?.agentId === "number" ? body.agentId : null,
+        uaid: typeof body?.uaid === "string" ? body.uaid.slice(0, 200) : null,
         tier: typeof body?.tier === "string" ? body.tier : null,
         error: String(err),
         stack: err instanceof Error ? err.stack : undefined,

@@ -20,7 +20,7 @@ export const AGENT_NAME = "Preflight";
 const TIER_INPUT = '"quick" (default, rules only) or "standard" (rules plus LLM-written reasons)';
 const AGENT_DESCRIPTION =
   "The check agents run before they pay. Preflight sells x402-paid risk checks on Hedera: " +
-  "send a token or an address, get a verdict (allow, warn or block) with plain-language reasons and evidence links.";
+  "send a token, an address or an agent identity, get a verdict (allow, warn or block) with plain-language reasons and evidence links.";
 
 export interface AgentIdentity {
   /** Absolute URL of the agent card. */
@@ -102,6 +102,17 @@ export function buildAgentCard(config: Config) {
         url: config.publicBaseUrl + "/v1/check/address",
         description: "Address risk check",
         input: { address: "Hedera account ID (e.g. 0.0.1234) or 0x EVM address", tier: TIER_INPUT },
+        payment,
+      },
+      {
+        method: "POST",
+        url: config.publicBaseUrl + "/v1/check/agent",
+        description: "Agent check: does this agent's identity resolve, and does it deliver",
+        input: {
+          agentId: "ERC-8004 agent ID in the Hedera testnet IdentityRegistry; or, instead, uaid",
+          uaid: "HCS-14 UAID, resolved through the HOL Registry Broker",
+          tier: '"quick" (default, identity only) or "standard" (adds reputation feedback and settled payments)',
+        },
         payment,
       },
     ],
