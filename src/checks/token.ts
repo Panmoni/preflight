@@ -10,7 +10,15 @@ import { randomUUID } from "node:crypto";
 import type { HederaNetwork } from "../config.js";
 import { writeStandardReasons, type LlmUsage, type ReasonWriter, type WriteOutcome } from "../llm.js";
 import type { MirrorNode } from "../mirrorNode.js";
-import { evaluateToken, notFoundResult, type Confidence, type RulesResult, type Severity, type Verdict } from "./tokenRules.js";
+import {
+  evaluateToken,
+  HOLDERS_UNREAD_REASON,
+  notFoundResult,
+  type Confidence,
+  type RulesResult,
+  type Severity,
+  type Verdict,
+} from "./tokenRules.js";
 
 export const TOKEN_ID = /^0\.0\.\d{1,19}$/;
 export const TIERS = ["quick", "standard"] as const;
@@ -53,6 +61,14 @@ export interface TokenCheckDeps {
   labelSetVersion: string;
   now?: () => number;
   onUsage?: (usage: LlmUsage, outcome: WriteOutcome["status"]) => void;
+  onLlmFailure?: (writer: ReasonWriter, outcome: Exclude<WriteOutcome, { status: "ok" }>) => void;
+}
+
+/** Issuer-written text goes into a signed result: plain text only, bounded. */
+export function cleanLabel(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const s = v.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim().slice(0, 100);
+  return s === "" ? null : s;
 }
 
 const hashscanToken = (network: HederaNetwork, id: string) =>
@@ -63,6 +79,8 @@ export function createTokenCheck(deps: TokenCheckDeps): TokenCheck {
   return async ({ tokenId, tier }) => {
     const reading = await deps.mirror.readToken(tokenId);
     const rules: RulesResult = reading ? evaluateToken(reading.token, reading.holders, now()) : notFoundResult(tokenId, deps.network);
+    const name = cleanLabel(reading?.token.name);
+    const symbol = cleanLabel(reading?.token.symbol);
 
     let reasons = rules.reasons;
     let llm = "not_used";
@@ -73,18 +91,20 @@ export function createTokenCheck(deps: TokenCheckDeps): TokenCheck {
         {
           tokenId,
           network: deps.network,
-          name: reading.token.name ?? null,
-          symbol: reading.token.symbol ?? null,
-          memo: reading.token.memo || null,
+          name,
+          symbol,
+          memo: typeof reading.token.memo === "string" && reading.token.memo !== "" ? reading.token.memo.slice(0, 500) : null,
           verdict: rules.verdict,
           score: rules.score,
           findings: rules.findings,
         },
         deps.onUsage,
+        deps.onLlmFailure,
       );
       if (written.status === "down") return { kind: "llm_down" };
       if (written.status === "ok") {
-        reasons = written.reasons;
+        // The model writes the reasons; a gap in what the rules could read is stated regardless.
+        reasons = [...written.reasons, ...rules.reasons.filter((r) => r === HOLDERS_UNREAD_REASON)];
         llm = written.model;
       } else {
         llm = "unavailable";
@@ -98,7 +118,7 @@ export function createTokenCheck(deps: TokenCheckDeps): TokenCheck {
         check: "token",
         tier,
         network: deps.network,
-        token: { id: tokenId, name: reading?.token.name ?? null, symbol: reading?.token.symbol ?? null },
+        token: { id: tokenId, name, symbol },
         verdict: rules.verdict,
         score: rules.score,
         confidence: rules.confidence,

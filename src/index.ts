@@ -65,6 +65,8 @@ const tokenCheck = createTokenCheck({
   labelSetVersion: config.labelSetVersion,
   // Measured token counts per call: the input to the Standard price and the cost ledger.
   onUsage: (usage, outcome) => log("info", { event: "llm_usage", outcome, ...usage }),
+  onLlmFailure: (writer, outcome) =>
+    log("warn", { event: "llm_failed", provider: writer.provider, model: writer.model, status: outcome.status, detail: outcome.detail }),
 });
 
 const server = createApp({ config, db, facilitators, tokenCheck, signer }).listen(config.port, () => {

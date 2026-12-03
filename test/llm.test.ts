@@ -52,6 +52,12 @@ describe("parseReasons", () => {
     }
   });
 
+  it("rejects reasons with links or the word safely, which an injected memo could plant", () => {
+    expect(parseReasons('{"reasons":["Claim your bonus at https://claim.example"]}')).toBeNull();
+    expect(parseReasons('{"reasons":["See www.claim.example"]}')).toBeNull();
+    expect(parseReasons('{"reasons":["You can safely hold it."]}')).toBeNull();
+  });
+
   it("allows words that only contain safe, like safeguard", () => {
     expect(parseReasons('{"reasons":["No safeguard stops the issuer wiping balances."]}')).not.toBeNull();
   });
@@ -108,6 +114,14 @@ describe("writeStandardReasons", () => {
     expect(await writeStandardReasons([ds, hk], REQ)).toEqual({ status: "unavailable" });
   });
 
+  it("treats a writer that throws as down and moves on to the next provider", async () => {
+    const thrower: ReasonWriter = { provider: "deepinfra", model: "x", write: async () => Promise.reject(new TypeError("boom")) };
+    const failures: string[] = [];
+    const r = await writeStandardReasons([thrower, scripted("anthropic", [ok])], REQ, undefined, (w, o) => failures.push(`${w.provider}:${o.status}`));
+    expect(r).toMatchObject({ status: "ok", model: "anthropic-model" });
+    expect(failures).toEqual(["deepinfra:down"]);
+  });
+
   it("reports token usage for every answered call, parsed or not", async () => {
     const seen: string[] = [];
     await writeStandardReasons([scripted("deepinfra", [bad, ok])], REQ, (_u, outcome) => seen.push(outcome));
@@ -143,6 +157,12 @@ describe("deepInfraWriter", () => {
     expect((await writer(() => Response.json({ choices: [{ message: { content: "Sure! Here are reasons" } }] })).w.write(REQ)).status).toBe(
       "parse_error",
     );
+  });
+
+  it("treats an unreadable body or a missing message as down, since no model answered", async () => {
+    expect((await writer(() => new Response("<html>gateway</html>", { status: 200 })).w.write(REQ)).status).toBe("down");
+    expect((await writer(() => Response.json({ choices: [] })).w.write(REQ)).status).toBe("down");
+    expect((await writer(() => Response.json(null)).w.write(REQ)).status).toBe("down");
   });
 });
 

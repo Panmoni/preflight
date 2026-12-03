@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createTokenCheck, type TokenCheckOutcome } from "../src/checks/token.js";
+import { cleanLabel, createTokenCheck, type TokenCheckOutcome } from "../src/checks/token.js";
 import type { ReasonWriter, WriteOutcome } from "../src/llm.js";
 import type { MirrorNode, TokenReading } from "../src/mirrorNode.js";
 
@@ -63,6 +63,20 @@ describe("token check", () => {
   it("uses LLM-written reasons on Standard but keeps the rules' verdict and score", async () => {
     const r = result(await check(reading, [writer({ status: "ok", reasons: ["The issuer can claw back your tokens."], usage })])({ tokenId: "0.0.5001", tier: "standard" }));
     expect(r).toMatchObject({ reasons: ["The issuer can claw back your tokens."], llm: "deepseek-ai/DeepSeek-V4.1-Flash", verdict: "warn", score: 25 });
+  });
+
+  it("keeps the holders-unread note after LLM reasons", async () => {
+    const partial: TokenReading = { ...reading, holders: null };
+    const r = result(await check(partial, [writer({ status: "ok", reasons: ["Wipe key."], usage })])({ tokenId: "0.0.5001", tier: "standard" }));
+    expect(r.reasons).toEqual(["Wipe key.", "Holder balances could not be read, so holder concentration was not checked."]);
+    expect(r.confidence).toBe("medium");
+  });
+
+  it("cleans issuer-written labels before signing them", async () => {
+    expect(cleanLabel("Fake\u0000USD\n")).toBe("FakeUSD");
+    expect(cleanLabel("x".repeat(300))).toHaveLength(100);
+    expect(cleanLabel({ evil: true })).toBeNull();
+    expect(cleanLabel("   ")).toBeNull();
   });
 
   it("serves the rules' reasons marked llm: unavailable after two parse failures", async () => {

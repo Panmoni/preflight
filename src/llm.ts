@@ -90,7 +90,8 @@ export function parseReasons(text: string): string[] | null {
   for (const r of reasons) {
     if (typeof r !== "string") return null;
     const s = r.trim();
-    if (s === "" || s.length > MAX_REASON_CHARS || /\bsafe\b/i.test(s)) return null;
+    // Reasons are signed and reach the buyer's agent, and the memo can steer the model: no links, never "safe".
+    if (s === "" || s.length > MAX_REASON_CHARS || /\bsafe(ly)?\b/i.test(s) || /https?:|www\./i.test(s)) return null;
     out.push(s);
   }
   return out;
@@ -116,7 +117,7 @@ export function deepInfraWriter(opts: { apiKey: string; model: string; timeoutMs
               { role: "user", content: userPrompt(req) },
             ],
             response_format: { type: "json_object" },
-            max_tokens: 600,
+            max_tokens: 1000,
             temperature: 0.2,
           }),
           signal: AbortSignal.timeout(opts.timeoutMs),
@@ -129,8 +130,11 @@ export function deepInfraWriter(opts: { apiKey: string; model: string; timeoutMs
       try {
         body = (await res.json()) as typeof body;
       } catch (err) {
-        return { status: "parse_error", detail: `response body: ${String(err)}`, usage: null };
+        // No model answer reached us (a cut-off body, a gateway page): that is an outage, not a parse failure.
+        return { status: "down", detail: `response body: ${String(err)}` };
       }
+      const content = body?.choices?.[0]?.message?.content;
+      if (typeof content !== "string" || content.trim() === "") return { status: "down", detail: "no message content in response" };
       const usage: LlmUsage = {
         provider,
         model: opts.model,
@@ -138,7 +142,7 @@ export function deepInfraWriter(opts: { apiKey: string; model: string; timeoutMs
         outputTokens: body.usage?.completion_tokens ?? 0,
         requestId: body.id ?? res.headers.get("x-request-id"),
       };
-      const reasons = parseReasons(body.choices?.[0]?.message?.content ?? "");
+      const reasons = parseReasons(content);
       return reasons ? { status: "ok", reasons, usage } : { status: "parse_error", detail: "reasons did not parse", usage };
     },
   };
@@ -146,7 +150,9 @@ export function deepInfraWriter(opts: { apiKey: string; model: string; timeoutMs
 
 export function anthropicWriter(opts: { apiKey: string; model: string; timeoutMs: number; client?: Anthropic }): ReasonWriter {
   // The fallback chain is the retry policy, so the SDK does not retry on its own.
-  const client = opts.client ?? new Anthropic({ apiKey: opts.apiKey, maxRetries: 0, timeout: opts.timeoutMs });
+  // baseURL is pinned so an ANTHROPIC_BASE_URL in the environment cannot redirect the key.
+  const client =
+    opts.client ?? new Anthropic({ apiKey: opts.apiKey, baseURL: "https://api.anthropic.com", maxRetries: 0, timeout: opts.timeoutMs });
   const provider = "anthropic";
   return {
     provider,
@@ -184,12 +190,16 @@ export async function writeStandardReasons(
   writers: ReasonWriter[],
   req: ReasonRequest,
   onUsage: (usage: LlmUsage, outcome: WriteOutcome["status"]) => void = () => {},
+  onFailure: (writer: ReasonWriter, outcome: Exclude<WriteOutcome, { status: "ok" }>) => void = () => {},
 ): Promise<StandardReasons> {
   let parseFailures = 0;
   for (const writer of writers) {
     for (let attempt = 0; attempt < MAX_PARSE_FAILURES; attempt++) {
-      const out = await writer.write(req);
+      // A writer that throws is treated as down, so the next provider still gets its turn.
+      const out: WriteOutcome = await writer.write(req).catch((err: unknown) => ({ status: "down" as const, detail: `writer threw: ${String(err)}` }));
       if (out.status !== "down" && out.usage) onUsage(out.usage, out.status);
+      // A 401 or a bad model name also reads as down (no settle), so every failure is reported for the operator.
+      if (out.status !== "ok") onFailure(writer, out);
       if (out.status === "ok") return { status: "ok", reasons: out.reasons, model: writer.model };
       if (out.status === "down") break;
       if (++parseFailures >= MAX_PARSE_FAILURES) return { status: "unavailable" };
