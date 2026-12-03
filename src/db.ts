@@ -5,6 +5,16 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+/**
+ * The topic message for one ledger row, as SQL over the row alias. `key` is the row's
+ * dedupe key: unique for good, unlike `id`, which restarts if the database is rebuilt.
+ */
+const ledgerMessage = (row: string) => `json_object(
+    'type', 'preflight.ledger', 'v', 1, 'key', ${row}.dedupe_key, 'id', ${row}.id, 'at', ${row}.created_at,
+    'kind', ${row}.kind, 'direction', ${row}.direction, 'counterparty', ${row}.counterparty,
+    'amount', ${row}.amount_atomic, 'asset', ${row}.asset, 'usdMicro', ${row}.usd_micro, 'purpose', ${row}.purpose,
+    'txId', ${row}.tx_id, 'evidence', json(${row}.evidence_json))`;
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS ledger (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -85,11 +95,7 @@ CREATE INDEX IF NOT EXISTS hcs_outbox_unposted ON hcs_outbox (id) WHERE hcs_post
 -- Every ledger row goes to the public topic. A trigger queues it in the same
 -- transaction as the insert, so no write path can book a row and skip the topic.
 CREATE TRIGGER IF NOT EXISTS ledger_to_hcs AFTER INSERT ON ledger BEGIN
-  INSERT INTO hcs_outbox (kind, message_json) VALUES ('ledger_row', json_object(
-    'type', 'preflight.ledger', 'v', 1, 'id', NEW.id, 'at', NEW.created_at, 'kind', NEW.kind,
-    'direction', NEW.direction, 'counterparty', NEW.counterparty, 'amount', NEW.amount_atomic,
-    'asset', NEW.asset, 'usdMicro', NEW.usd_micro, 'purpose', NEW.purpose, 'txId', NEW.tx_id,
-    'evidence', json(NEW.evidence_json)));
+  INSERT INTO hcs_outbox (kind, message_json) VALUES ('ledger_row', ${ledgerMessage("NEW")});
 END;
 
 -- One Merkle batch of check receipts. Its root goes out as one outbox message.
@@ -163,6 +169,14 @@ export function openDb(path: string): Db {
     db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
     const version = (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
     const hasTables = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").get() !== undefined;
+    if (hasTables && version === 2) {
+      // Version 3 only adds tables. Its unused version-2 outbox is replaced, and every
+      // existing ledger row is queued for the topic in id order, in one transaction.
+      db.exec(`BEGIN IMMEDIATE; DROP TABLE hcs_outbox; ${SCHEMA}
+        INSERT INTO hcs_outbox (kind, message_json) SELECT 'ledger_row', ${ledgerMessage("l")} FROM ledger l ORDER BY l.id;
+        PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
+      return db;
+    }
     if (hasTables && version !== SCHEMA_VERSION) {
       throw new Error(`Database ${path} has schema version ${version}, this build needs ${SCHEMA_VERSION}`);
     }

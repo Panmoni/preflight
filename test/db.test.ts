@@ -2,6 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { DatabaseSync } from "node:sqlite";
 import { openDb } from "../src/db.js";
 
 describe("openDb", () => {
@@ -35,6 +36,7 @@ describe("openDb", () => {
     expect(JSON.parse(row.message_json as string)).toEqual({
       type: "preflight.ledger",
       v: 1,
+      key: "k1",
       id: 1,
       at: "2026-12-03T18:00:00.000Z",
       kind: "revenue_external",
@@ -53,6 +55,26 @@ describe("openDb", () => {
        VALUES ('cost', 'out', 'x', '1', 'USD', 1, 'p', 'k1') ON CONFLICT (dedupe_key) DO NOTHING`,
     ).run();
     expect(db.prepare("SELECT COUNT(*) AS n FROM hcs_outbox").get()).toEqual({ n: 1 });
+  });
+
+  it("upgrades a version-2 database in place and queues its ledger rows for HCS", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "preflight-db-")), "p.sqlite");
+    const v2 = new DatabaseSync(path);
+    v2.exec(`CREATE TABLE ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, kind TEXT NOT NULL,
+      direction TEXT NOT NULL, counterparty TEXT NOT NULL, amount_atomic TEXT NOT NULL, asset TEXT NOT NULL,
+      usd_micro INTEGER NOT NULL, purpose TEXT NOT NULL, tx_id TEXT, evidence_json TEXT NOT NULL DEFAULT '{}', dedupe_key TEXT UNIQUE);
+      CREATE TABLE hcs_outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, topic_id TEXT NOT NULL, message_json TEXT NOT NULL);
+      INSERT INTO ledger (created_at, kind, direction, counterparty, amount_atomic, asset, usd_micro, purpose, dedupe_key)
+        VALUES ('2026-12-03T18:00:00.000Z', 'cost', 'out', 'hetzner', '200000', 'USD', 200000, 'hosting', 'hosting:2026-12-03');
+      PRAGMA user_version = 2;`);
+    v2.close();
+    const db = openDb(path);
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 3 });
+    const rows = db.prepare("SELECT kind, message_json, hcs_posted FROM hcs_outbox").all() as Record<string, unknown>[];
+    expect(rows).toHaveLength(1);
+    expect(JSON.parse(rows[0]!.message_json as string)).toMatchObject({ type: "preflight.ledger", key: "hosting:2026-12-03", id: 1 });
+    db.close();
+    expect(() => openDb(path).close()).not.toThrow();
   });
 
   it("refuses an outbox row marked posted without its topic and sequence number", () => {
