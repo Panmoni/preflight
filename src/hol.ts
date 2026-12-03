@@ -22,6 +22,10 @@ const PROGRESS_TIMEOUT_MS = 300_000;
 const MAX_POLL_ERRORS = 3;
 const SEARCH_LIMIT = 100;
 const MAX_CHALLENGE_LENGTH = 512;
+/** Longest login validity the key will sign for. */
+const MAX_CHALLENGE_TTL_MS = 60 * 60_000;
+/** Answers that mean the broker refused /register before doing any work. Any other failure is an unknown outcome. */
+const CLEAN_REFUSALS = new Set([400, 401, 402, 403, 422]);
 
 // HCS-11 profile codes, from the standards SDK's AIAgentType and AIAgentCapability.
 const PROFILE_TYPE_AI_AGENT = 1;
@@ -165,18 +169,22 @@ function authHeaders(session: HolSession): Record<string, string> {
 
 /**
  * True only for the broker's login message for this account and network, line for line:
- * header, Account, Network, Secret, Expires. Anything else is refused unsigned.
+ * header, Account, Network, Secret, Expires, and expiring within the hour. Anything else is
+ * refused unsigned.
  */
-export function isLoginChallenge(message: string, accountId: string, network: HederaNetwork): boolean {
+export function isLoginChallenge(message: string, accountId: string, network: HederaNetwork, now = Date.now()): boolean {
   if (message.length > MAX_CHALLENGE_LENGTH) return false;
   const lines = message.split("\n");
+  const expires = /^Expires: (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z)$/.exec(lines[4] ?? "");
+  const expiresAt = expires ? Date.parse(expires[1] as string) : NaN;
   return (
     lines.length === 5 &&
     lines[0] === "Registry Broker Ledger Authorization" &&
     lines[1] === `Account: ${accountId}` &&
     lines[2] === `Network: hedera:${network}` &&
     /^Secret: [0-9a-f]{16,128}$/.test(lines[3] ?? "") &&
-    /^Expires: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(lines[4] ?? "")
+    expiresAt > now &&
+    expiresAt <= now + MAX_CHALLENGE_TTL_MS
   );
 }
 
@@ -187,7 +195,7 @@ export function isLoginChallenge(message: string, accountId: string, network: He
  */
 export async function holLogin(
   account: { accountId: string; network: HederaNetwork; publicKey: string; sign: (message: Uint8Array) => Uint8Array },
-  opts: HolClientOptions = {},
+  opts: HolClientOptions & { now?: number } = {},
 ): Promise<HolSession> {
   if (!/^0\.0\.\d+$/.test(account.accountId)) throw new Error(`Account must look like 0.0.1234567, got ${account.accountId}`);
   const challenge = await call(opts, "/auth/ledger/challenge", {
@@ -196,7 +204,7 @@ export async function holLogin(
   });
   const { challengeId, message } = challenge;
   if (typeof challengeId !== "string" || typeof message !== "string") throw new Error("HOL challenge has no challengeId or message");
-  if (!isLoginChallenge(message, account.accountId, account.network)) {
+  if (!isLoginChallenge(message, account.accountId, account.network, opts.now)) {
     throw new Error(`HOL challenge is not a login message for ${account.accountId} on ${account.network}; refusing to sign it`);
   }
 
@@ -267,8 +275,9 @@ export async function holFindListing(body: HolRegistration, opts: HolClientOptio
     );
   };
   return {
-    uaids: hits.filter(matches).map((h) => String(h.uaid)),
-    complete: total === null || total <= hits.length,
+    uaids: hits.filter(matches).map((h) => (typeof h.uaid === "string" ? h.uaid : "(broker gave no UAID)")),
+    // A full page with no total may have been cut short.
+    complete: hits.length < SEARCH_LIMIT && (total === null || total <= hits.length),
   };
 }
 
@@ -278,7 +287,15 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * The register call reached the broker, or may have, and did not end cleanly. Credits may be
  * spent and the listing may still appear, so the caller must check before trying again.
  */
-export class HolOutcomeUnknown extends Error {}
+export class HolOutcomeUnknown extends Error {
+  constructor(
+    message: string,
+    readonly attemptId: string | null = null,
+    readonly uaid: string | null = null,
+  ) {
+    super(message);
+  }
+}
 
 const SUCCESS = new Set(["created", "duplicate", "updated"]);
 
@@ -297,8 +314,7 @@ export async function holRegister(
   try {
     res = await call(opts, "/register", { method: "POST", body, headers: authHeaders(session), timeoutMs: REGISTER_TIMEOUT_MS });
   } catch (err) {
-    // A 4xx is a refusal before any work; anything else may have run on the broker's side.
-    if (err instanceof HolError && err.status >= 400 && err.status < 500) throw err;
+    if (err instanceof HolError && CLEAN_REFUSALS.has(err.status)) throw err;
     throw new HolOutcomeUnknown(`HOL register did not answer cleanly: ${err instanceof Error ? err.message : String(err)}`);
   }
   const uaid = typeof res.uaid === "string" ? res.uaid : null;
@@ -306,14 +322,16 @@ export async function holRegister(
   const status = typeof res.status === "string" ? res.status : null;
   const where = `attemptId ${attemptId ?? "none"}, uaid ${uaid ?? "none"}`;
 
+  const unknown = (message: string, u = uaid) => new HolOutcomeUnknown(message, attemptId, u);
+
   if (res.success === true && (status === null || SUCCESS.has(status))) {
-    if (!uaid) throw new HolOutcomeUnknown(`HOL registration succeeded with no UAID (${where})`);
+    if (!uaid) throw unknown(`HOL registration succeeded with no UAID (${where})`);
     return { uaid, status: status ?? "created" };
   }
   if (res.success !== true || status !== "pending") {
-    throw new HolOutcomeUnknown(`HOL registration ${status ?? "failed"} (${where}): ${JSON.stringify(res.errors ?? res).slice(0, 500)}`);
+    throw unknown(`HOL registration ${status ?? "failed"} (${where}): ${JSON.stringify(res.errors ?? res).slice(0, 500)}`);
   }
-  if (!attemptId) throw new HolOutcomeUnknown("HOL registration is pending with no attemptId");
+  if (!attemptId) throw unknown("HOL registration is pending with no attemptId");
 
   const deadline = Date.now() + (opts.timeoutMs ?? PROGRESS_TIMEOUT_MS);
   let last = "pending";
@@ -326,7 +344,10 @@ export async function holRegister(
         method: "GET",
         headers: authHeaders(session),
       });
-      progress = (raw.progress ?? {}) as Record<string, unknown>;
+      if (typeof raw.progress !== "object" || raw.progress === null) {
+        throw new Error(`HOL progress answer has no progress object: ${JSON.stringify(raw).slice(0, 300)}`);
+      }
+      progress = raw.progress as Record<string, unknown>;
       errors = 0;
     } catch (err) {
       // The broker answers 404 until it has recorded the attempt.
@@ -335,19 +356,24 @@ export async function holRegister(
         continue;
       }
       if (++errors < MAX_POLL_ERRORS) continue;
-      throw new HolOutcomeUnknown(`HOL progress for ${where} failed ${errors} times: ${err instanceof Error ? err.message : String(err)}`);
+      throw unknown(`HOL progress for ${where} failed ${errors} times: ${err instanceof Error ? err.message : String(err)}`);
     }
     last = typeof progress.status === "string" ? progress.status : "no status";
     const finalUaid = typeof progress.uaid === "string" ? progress.uaid : uaid;
     if (last === "completed") {
-      if (!finalUaid) throw new HolOutcomeUnknown(`HOL registration completed with no UAID (${where})`);
+      if (!finalUaid) throw unknown(`HOL registration completed with no UAID (${where})`);
       return { uaid: finalUaid, status: "created" };
     }
     if (last === "partial" || last === "failed") {
-      throw new HolOutcomeUnknown(`HOL registration ${last} (${where}): ${JSON.stringify(progress.errors ?? progress).slice(0, 500)}`);
+      throw unknown(`HOL registration ${last} (${where}): ${JSON.stringify(progress.errors ?? progress).slice(0, 500)}`, finalUaid);
     }
   }
-  throw new HolOutcomeUnknown(`HOL registration still ${last} after the timeout (${where}); it may yet complete`);
+  throw unknown(`HOL registration still ${last} after the timeout (${where}); it may yet complete`);
+}
+
+/** Where to watch an attempt the broker has not finished. */
+export function holProgressUrl(attemptId: string): string {
+  return `${HOL_API}/register/progress/${encodeURIComponent(attemptId)}`;
 }
 
 /** Public link that resolves the listing, for the submission checklist. */

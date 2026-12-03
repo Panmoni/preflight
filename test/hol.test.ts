@@ -48,10 +48,11 @@ function broker(routes: Record<string, [number, unknown][]>) {
   return { calls, opts: { fetch: fetchFn, api: "https://hol.test" } };
 }
 
-const challenge = (account = "0.0.5005", network = "testnet") => ({
+const inFive = () => new Date(Date.now() + 5 * 60_000).toISOString();
+const challenge = (account = "0.0.5005", network = "testnet", expires = inFive()) => ({
   challengeId: "c-1",
-  message: `Registry Broker Ledger Authorization\nAccount: ${account}\nNetwork: hedera:${network}\nSecret: 533e40195e7ec6dfb4f09220b6d9ab7471a4854ce07533f4\nExpires: 2026-12-03T19:17:48.032Z`,
-  expiresAt: "2026-12-03T19:17:48.032Z",
+  message: `Registry Broker Ledger Authorization\nAccount: ${account}\nNetwork: hedera:${network}\nSecret: 533e40195e7ec6dfb4f09220b6d9ab7471a4854ce07533f4\nExpires: ${expires}`,
+  expiresAt: expires,
 });
 const account = {
   accountId: "0.0.5005",
@@ -97,8 +98,9 @@ describe("holRegistration", () => {
 describe("holLogin", () => {
   it("signs with a real key that never leaves the process", async () => {
     const key = PrivateKey.generateECDSA();
+    const issued = challenge();
     const { calls, opts } = broker({
-      "/auth/ledger/challenge": [[200, challenge()]],
+      "/auth/ledger/challenge": [[200, issued]],
       "/auth/ledger/verify": [[200, { key: "k-1" }]],
     });
     await holLogin({ ...account, publicKey: key.publicKey.toString(), sign: (m) => key.sign(m) }, opts);
@@ -106,7 +108,7 @@ describe("holLogin", () => {
     expect(sent).not.toContain(key.toStringRaw().toLowerCase());
     expect(sent).not.toContain(key.toStringDer().toLowerCase());
     const body = calls[1]!.body as { signature: string; publicKey: string };
-    expect(key.publicKey.verify(new TextEncoder().encode(challenge().message), Buffer.from(body.signature, "base64"))).toBe(true);
+    expect(key.publicKey.verify(new TextEncoder().encode(issued.message), Buffer.from(body.signature, "base64"))).toBe(true);
   });
 
   it("signs the challenge locally and returns the broker's API key", async () => {
@@ -134,6 +136,8 @@ describe("holLogin", () => {
     const good = challenge().message;
     const bad = [
       challenge("0.0.9"),
+      challenge("0.0.5005", "testnet", new Date(Date.now() - 1000).toISOString()),
+      challenge("0.0.5005", "testnet", new Date(Date.now() + 365 * 86_400_000).toISOString()),
       challenge("0.0.5005", "mainnet"),
       { challengeId: "c", message: "transfer 100 HBAR" },
       { challengeId: "c", message: good + "\nAccount: 0.0.9" },
@@ -157,8 +161,11 @@ describe("holLogin", () => {
     expect(String(err)).not.toContain("leaked-api-key");
   });
 
-  it("accepts exactly the broker's login message", () => {
+  it("accepts exactly the broker's login message, live for under an hour", () => {
     expect(isLoginChallenge(challenge().message, "0.0.5005", "testnet")).toBe(true);
+    const fixed = challenge("0.0.5005", "testnet", "2026-12-03T19:17:48.032Z").message;
+    expect(isLoginChallenge(fixed, "0.0.5005", "testnet", Date.parse("2026-12-03T19:12:48Z"))).toBe(true);
+    expect(isLoginChallenge(fixed, "0.0.5005", "testnet", Date.parse("2026-12-03T19:20:00Z"))).toBe(false);
     expect(isLoginChallenge(challenge().message + "x".repeat(600), "0.0.5005", "testnet")).toBe(false);
   });
 });
@@ -214,6 +221,9 @@ describe("holFindListing", () => {
   it("flags a partial result and refuses an answer with no hit list", async () => {
     const partial = broker({ "/search": [[200, { total: 500, hits: [] }]] });
     expect(await holFindListing(body, partial.opts)).toEqual({ uaids: [], complete: false });
+    const fullPage = Array.from({ length: 100 }, (_, i) => ({ uaid: `x-${i}`, endpoints: { primary: "https://other" } }));
+    const noTotal = broker({ "/search": [[200, { hits: fullPage }]] });
+    expect(await holFindListing(body, noTotal.opts)).toEqual({ uaids: [], complete: false });
     const odd = broker({ "/search": [[200, { results: [] }]] });
     await expect(holFindListing(body, odd.opts)).rejects.toThrow(/no hit list/);
   });
@@ -249,10 +259,14 @@ describe("holRegister", () => {
     const e1 = await holRegister(session, body, refused.opts).catch((e: Error) => e);
     expect(e1).not.toBeInstanceOf(HolOutcomeUnknown);
     expect(String(e1)).toMatch(/402/);
-    const down = broker({ "/register": [[502, { error: "bad gateway" }]] });
-    await expect(holRegister(session, body, down.opts)).rejects.toBeInstanceOf(HolOutcomeUnknown);
+    for (const status of [502, 408, 409, 429]) {
+      const down = broker({ "/register": [[status, { error: "x" }]] });
+      await expect(holRegister(session, body, down.opts)).rejects.toBeInstanceOf(HolOutcomeUnknown);
+    }
     const odd = broker({ "/register": [[200, { success: true, status: "partial", uaid: "uaid:aid:z", attemptId: "a-9" }]] });
-    await expect(holRegister(session, body, odd.opts)).rejects.toThrow(/partial \(attemptId a-9, uaid uaid:aid:z\)/);
+    const e2 = await holRegister(session, body, odd.opts).catch((e: HolOutcomeUnknown) => e);
+    expect(String(e2)).toMatch(/partial \(attemptId a-9, uaid uaid:aid:z\)/);
+    expect(e2).toMatchObject({ attemptId: "a-9", uaid: "uaid:aid:z" });
   });
 
   it("rides out two failed polls but not three", async () => {
@@ -274,6 +288,18 @@ describe("holRegister", () => {
       ],
     });
     await expect(holRegister(session, body, { ...down.opts, pollMs: 0 })).rejects.toThrow(/failed 3 times/);
+    const shapeless = broker({
+      "/register": [[200, { success: true, status: "pending", attemptId: "a-6" }]],
+      "/register/progress/a-6": [
+        [200, { status: "completed" }],
+        [200, { status: "completed" }],
+        [200, { status: "completed" }],
+      ],
+    });
+    const e = await holRegister(session, body, { ...shapeless.opts, pollMs: 0 }).catch((x: HolOutcomeUnknown) => x);
+    expect(e).toBeInstanceOf(HolOutcomeUnknown);
+    expect(e).toMatchObject({ attemptId: "a-6" });
+    expect(String(e)).toMatch(/no progress object/);
   });
 
   it("throws on a partial or failed registration", async () => {
