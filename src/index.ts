@@ -116,7 +116,7 @@ let labels: LabelSet | null = null;
 if (config.labelSetVersion !== "none") {
   const loaded = loadLabelSet(resolve("labels"), config.labelSetVersion, config.network);
   labels = loaded.set;
-  const queued = queueLabelSetHash(db, config.hcsTopicId, config.network, loaded.manifest);
+  const queued = queueLabelSetHash(db, config.network, loaded.manifest);
   log("info", { event: "label_set_loaded", version: loaded.manifest.version, sha256: loaded.manifest.sha256, rows: loaded.manifest.rows, hcsQueued: queued });
 }
 const addressCheck = createAddressCheck({ network: config.network, mirror, writers, labels, pastVerdicts: pastVerdictsFromDb(db, config.network), ...llmHooks });

@@ -15,11 +15,11 @@ describe("queueLabelSetHash", () => {
   it("queues the set's hash for HCS once, however often the service starts", () => {
     const db = openDb(":memory:");
     const at = new Date("2026-12-03T21:00:00Z");
-    expect(queueLabelSetHash(db, "0.0.5005", "hedera:mainnet", manifest, at)).toBe(true);
-    expect(queueLabelSetHash(db, "0.0.5005", "hedera:mainnet", manifest, at)).toBe(false);
-    const rows = db.prepare("SELECT topic_id, message_json FROM hcs_outbox").all() as Array<{ topic_id: string; message_json: string }>;
+    expect(queueLabelSetHash(db, "hedera:mainnet", manifest, at)).toBe(true);
+    expect(queueLabelSetHash(db, "hedera:mainnet", manifest, at)).toBe(false);
+    const rows = db.prepare("SELECT kind, hcs_posted, message_json FROM hcs_outbox").all() as Array<{ kind: string; hcs_posted: number; message_json: string }>;
     expect(rows).toHaveLength(1);
-    expect(rows[0]!.topic_id).toBe("0.0.5005");
+    expect(rows[0]).toMatchObject({ kind: "policy_event", hcs_posted: 0 });
     expect(JSON.parse(rows[0]!.message_json)).toEqual({
       type: "preflight.label_set",
       version: 1,
@@ -33,10 +33,10 @@ describe("queueLabelSetHash", () => {
     });
   });
 
-  it("queues with an empty topic until HCS_TOPIC_ID is set, and queues a new version's hash", () => {
+  it("queues a new version's hash alongside the old one", () => {
     const db = openDb(":memory:");
-    queueLabelSetHash(db, null, "hedera:testnet", manifest);
-    expect(queueLabelSetHash(db, null, "hedera:testnet", { ...manifest, version: "v2", sha256: "b".repeat(64) })).toBe(true);
-    expect(db.prepare("SELECT topic_id FROM hcs_outbox").all()).toEqual([{ topic_id: "" }, { topic_id: "" }]);
+    queueLabelSetHash(db, "hedera:testnet", manifest);
+    expect(queueLabelSetHash(db, "hedera:testnet", { ...manifest, version: "v2", sha256: "b".repeat(64) })).toBe(true);
+    expect(db.prepare("SELECT json_extract(message_json, '$.labelSetVersion') AS v FROM hcs_outbox ORDER BY id").all()).toEqual([{ v: "v1" }, { v: "v2" }]);
   });
 });

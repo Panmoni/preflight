@@ -1,12 +1,13 @@
 // Puts a frozen label set's SHA-256 on HCS. The message goes to the HCS outbox
-// once per set hash; the outbox worker posts it when HCS_TOPIC_ID is set. A
-// restart, or a second instance, finds the row and queues nothing more.
+// once per set hash, as a policy_event: the set decides what the service blocks.
+// The outbox worker posts it to the public topic. A restart, or a second
+// instance, finds the row and queues nothing more.
 
 import type { HederaNetwork } from "../config.js";
 import type { Db } from "../db.js";
 import type { SetManifest } from "./set.js";
 
-export function queueLabelSetHash(db: Db, topicId: string | null, network: HederaNetwork, m: SetManifest, at = new Date()): boolean {
+export function queueLabelSetHash(db: Db, network: HederaNetwork, m: SetManifest, at = new Date()): boolean {
   const message = {
     type: "preflight.label_set",
     version: 1,
@@ -21,9 +22,11 @@ export function queueLabelSetHash(db: Db, topicId: string | null, network: Heder
   db.exec("BEGIN IMMEDIATE");
   try {
     const queued = db
-      .prepare("SELECT 1 FROM hcs_outbox WHERE json_extract(message_json, '$.type') = 'preflight.label_set' AND json_extract(message_json, '$.sha256') = ?")
+      .prepare(
+        "SELECT 1 FROM hcs_outbox WHERE kind = 'policy_event' AND json_extract(message_json, '$.type') = 'preflight.label_set' AND json_extract(message_json, '$.sha256') = ?",
+      )
       .get(m.sha256);
-    if (!queued) db.prepare("INSERT INTO hcs_outbox (topic_id, message_json) VALUES (?, ?)").run(topicId ?? "", JSON.stringify(message));
+    if (!queued) db.prepare("INSERT INTO hcs_outbox (kind, message_json) VALUES ('policy_event', ?)").run(JSON.stringify(message));
     db.exec("COMMIT");
     return !queued;
   } catch (err) {
