@@ -56,6 +56,7 @@ const baseConfig: Config = {
   ensLookup: null,
   policy: { instance: "main", fixedCostUsdMicroPerDay: 500_000, demandRpmThreshold: 30, demandPriceUpPct: 50 },
   hcs: null,
+  treasuryGuard: null,
 };
 
 const signer = createSigner(undefined, "hedera:testnet");

@@ -53,6 +53,8 @@ export interface Config {
   policy: PolicyConfig;
   /** Null until a topic exists: ledger rows, receipt roots and policy changes queue in the outbox. */
   hcs: HcsConfig | null;
+  /** Null until the Bloxchain treasury is deployed (R27): the ledger shows no guard. */
+  treasuryGuard: TreasuryGuardConfig | null;
 }
 
 export interface PolicyConfig {
@@ -155,6 +157,14 @@ function publicKey(raw: string | null): string | null {
     );
   }
   return hex;
+}
+
+/** Where the agent's guarded treasury lives: a Bloxchain account and its AgentSpendGuard. */
+export interface TreasuryGuardConfig {
+  rpcUrl: string;
+  chainId: number;
+  account: `0x${string}`;
+  guard: `0x${string}`;
 }
 
 export interface HostingConfig {
@@ -261,6 +271,24 @@ function hcs(env: NodeJS.ProcessEnv, payTo: string): HcsConfig | null {
   return { topicId, operatorId };
 }
 
+const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+
+function treasuryGuard(env: NodeJS.ProcessEnv): TreasuryGuardConfig | null {
+  const keys = ["GUARD_RPC_URL", "GUARD_CHAIN_ID", "GUARD_ACCOUNT_ADDRESS", "GUARD_CONTRACT_ADDRESS"] as const;
+  const read = (k: (typeof keys)[number]) => env[k]?.trim() ?? "";
+  const missing = keys.filter((k) => read(k) === "");
+  if (missing.length === keys.length) return null;
+  if (missing.length > 0) throw new Error(`${missing.join(", ")} must be set when any GUARD_* variable is`);
+  const [rpcUrl, chainId, account, guard] = keys.map(read) as [string, string, string, string];
+  if (!/^https?:\/\//.test(rpcUrl)) throw new Error(`GUARD_RPC_URL must be an http(s) URL, got "${rpcUrl}"`);
+  const id = Number(chainId);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error(`GUARD_CHAIN_ID must be a positive integer, got "${chainId}"`);
+  for (const [key, value] of [["GUARD_ACCOUNT_ADDRESS", account], ["GUARD_CONTRACT_ADDRESS", guard]] as const) {
+    if (!EVM_ADDRESS.test(value)) throw new Error(`${key} must be a 0x-prefixed 20-byte address, got "${value}"`);
+  }
+  return { rpcUrl, chainId: id, account: account as `0x${string}`, guard: guard as `0x${string}` };
+}
+
 function int(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
   const raw = env[key];
   if (raw === undefined || raw === "") return fallback;
@@ -358,5 +386,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ensLookup: ensLookup(env),
     policy: policy(env, payTo),
     hcs: hcs(env, payTo),
+    treasuryGuard: treasuryGuard(env),
   };
 }

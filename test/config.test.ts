@@ -112,6 +112,40 @@ describe("HCS config", () => {
   });
 });
 
+describe("treasury guard config", () => {
+  const guard = {
+    GUARD_RPC_URL: "https://ethereum-sepolia-rpc.publicnode.com",
+    GUARD_CHAIN_ID: "11155111",
+    GUARD_ACCOUNT_ADDRESS: "0x00000000000000000000000000000000000000aa",
+    GUARD_CONTRACT_ADDRESS: "0x00000000000000000000000000000000000000bb",
+  };
+
+  it("is off when no GUARD_* variable is set", () => {
+    expect(loadConfig(base).treasuryGuard).toBeNull();
+  });
+
+  it("parses a full guard block", () => {
+    expect(loadConfig({ ...base, ...guard }).treasuryGuard).toEqual({
+      rpcUrl: guard.GUARD_RPC_URL,
+      chainId: 11155111,
+      account: guard.GUARD_ACCOUNT_ADDRESS,
+      guard: guard.GUARD_CONTRACT_ADDRESS,
+    });
+  });
+
+  it("refuses a half-set guard block and names what is missing", () => {
+    expect(() => loadConfig({ ...base, GUARD_RPC_URL: guard.GUARD_RPC_URL })).toThrow(
+      /GUARD_CHAIN_ID, GUARD_ACCOUNT_ADDRESS, GUARD_CONTRACT_ADDRESS must be set/,
+    );
+  });
+
+  it("refuses a malformed address, chain id or URL", () => {
+    expect(() => loadConfig({ ...base, ...guard, GUARD_CONTRACT_ADDRESS: "0.0.123" })).toThrow(/GUARD_CONTRACT_ADDRESS/);
+    expect(() => loadConfig({ ...base, ...guard, GUARD_CHAIN_ID: "sepolia" })).toThrow(/GUARD_CHAIN_ID/);
+    expect(() => loadConfig({ ...base, ...guard, GUARD_RPC_URL: "ws://x" })).toThrow(/GUARD_RPC_URL/);
+  });
+});
+
 describe("usdToMicro", () => {
   it("converts exactly", () => {
     expect(usdToMicro("K", "0.5")).toBe(500_000);
