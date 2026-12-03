@@ -12,3 +12,7 @@ coverage/
 .claude/settings.local.json
 .claude/worktrees/
 data/
+
+# Claude Code session files (per-checkout logs and local settings)
+.claude/command-log.txt
+.claude/settings.local.json
