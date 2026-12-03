@@ -232,8 +232,8 @@ purpose and evidence.
   fallback order: [docs/sellers.md](docs/sellers.md).
 
 - **Treasury guard:** the agent's treasury is a Bloxchain account on Sepolia. The agent can
-  pay only listed vendors, up to a daily cap enforced on-chain. Only the owner's offline key
-  can withdraw or change the limits, behind a timelock. The `treasuryGuard` block shows the cap, today's spend and the
+  pay only listed vendors, up to a daily cap enforced on-chain. Only the owner's offline key,
+  or the recovery key after a timelock, can withdraw or change the limits. The `treasuryGuard` block shows the cap, today's spend and the
   balance, read live; it is `null` until the `GUARD_*` variables are set. `pnpm guard local`
   demos it with no keys. See [docs/bloxchain-guard.md](docs/bloxchain-guard.md).
 

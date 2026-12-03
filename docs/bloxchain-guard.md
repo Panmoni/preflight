@@ -5,9 +5,10 @@ treasury guard (R27, PAN-572) means **the agent can't drain its own treasury**:
 
 - **Vendor allowlist.** The agent can only pay listed vendors.
 - **Daily cap.** It can pay at most a set amount per UTC day.
-- **Owner only, behind a timelock.** Only the owner's offline key can withdraw or change the
-  allowlist or the cap. Its withdrawals and limit changes wait out the treasury's timelock
-  (one day by default).
+- **Owner or recovery, behind a timelock.** The owner's offline key withdraws and changes
+  the allowlist or the cap. Its withdrawals and limit changes wait out the treasury's timelock
+  (one day by default). The recovery key can take over ownership, but only after that same
+  timelock.
 
 All three are enforced on-chain. The app-level hourly spend cap in the ledger (R25) sits in
 front of them and stays.
@@ -35,6 +36,9 @@ front of them and stays.
 - **The timelock binds the agent, not the owner.** The owner's key can also sign a Bloxchain
   config batch, which takes effect at once. So the owner key stays offline, in a separate
   `.env.guard`. The service refuses to start if `GUARD_OWNER_PRIVATE_KEY` is in its env.
+- **Recovery can take over, after the timelock.** Bloxchain's `transferOwnershipRequest` lets
+  the recovery key become owner once the timelock passes. Keep it cold and apart from the owner
+  key; `pnpm guard deploy` refuses to run if any two of owner, agent and recovery match.
 - **The broadcaster can delay, never forge.** It submits what the agent and owner sign. If the
   agent key is stolen and also broadcasts, the thief can hold back owner requests but can
   still pay only listed vendors inside the cap. `GUARD_BROADCASTER_PRIVATE_KEY` splits the two.

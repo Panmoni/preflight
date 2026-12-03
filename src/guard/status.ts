@@ -9,7 +9,7 @@ import type { TreasuryGuardConfig } from "../config.js";
 import { GUARD_ABI, readGuardStatus, type GuardStatus } from "./bloxchain.js";
 
 export const GUARD_CLAIM =
-  "The agent can't drain its own treasury: its key can pay only listed vendors, up to a daily cap enforced on-chain. Only the owner's offline key can withdraw or change the limits, and its withdrawals wait on a timelock.";
+  "The agent can't drain its own treasury: its key can pay only listed vendors, up to a daily cap enforced on-chain. Only the owner's offline key, or the recovery key after a timelock, can withdraw or change the limits, and the owner's withdrawals wait on that timelock too.";
 
 const EXPLORERS: Record<number, string> = { 11155111: "https://sepolia.etherscan.io/address/" };
 /** Native coin of each chain, so amounts are never read as USD. */

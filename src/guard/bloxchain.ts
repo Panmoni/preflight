@@ -1,5 +1,5 @@
 // Bloxchain-governed treasury (R27, PAN-572). The agent's money sits in a Bloxchain
-// BasicAccount, not in a key the agent holds. Three keys touch it:
+// BasicAccount, not in a key the agent holds. Four keys touch it:
 //
 //   owner        cold key. Signs every configuration change; withdraws through the
 //                account's timelock (executeWithTimeLock, then approveTimeLockExecution
@@ -9,6 +9,8 @@
 //                the agent key unless GUARD_BROADCASTER_PRIVATE_KEY names another.
 //   agent        the hot key. Holds one runtime role, AGENT, whose only grant is "sign a
 //                request-and-approve for AgentSpendGuard.pay(address)".
+//   recovery     cold key, apart from the owner. Can take ownership through
+//                transferOwnershipRequest, approved only after the timelock.
 //
 // Bloxchain whitelists (target, selector) pairs but never reads amounts or payees, so
 // contracts/AgentSpendGuard.sol does that: the account calls guard.pay{value}(vendor) and
