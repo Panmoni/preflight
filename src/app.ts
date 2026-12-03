@@ -1,5 +1,5 @@
-// The Express app: per-IP rate limit, input validation, then the x402 paywall
-// in front of the paid check routes.
+// The Express app: per-IP rate limit, the free ledger route, input validation,
+// then the x402 paywall in front of the paid check routes.
 
 import express, { type ErrorRequestHandler, type Express, type RequestHandler } from "express";
 import type { FacilitatorClient } from "@x402/core/server";
@@ -8,9 +8,10 @@ import { paymentMiddleware, x402ResourceServer } from "@x402/express";
 import { ExactHederaScheme } from "@x402/hedera/exact/server";
 import type { Config } from "./config.js";
 import type { Db } from "./db.js";
-import { recordLedgerRow } from "./ledger.js";
+import { formatUsd, readLedger, recordLedgerRow } from "./ledger.js";
 import { paymentIdOf, registerPaymentHooks, type SettledPayment } from "./payments.js";
 import { createRateLimiter, ipRateLimit } from "./rateLimit.js";
+import { createSpendCap } from "./spendCap.js";
 import { runTokenCheck, TOKEN_ID, type CheckResult, type TokenCheckInput } from "./checks/token.js";
 
 export interface AppDeps {
@@ -66,6 +67,22 @@ export function createApp(deps: AppDeps): Express {
   });
 
   app.use(ipRateLimit(createRateLimiter(config.rateLimitIpPerMin)));
+
+  // The public books: every ledger row, the totals, and this hour's spend cap.
+  const spendCap = createSpendCap(db, config.spendCapUsdMicroPerHour);
+  app.get("/v1/ledger", (_req, res) => {
+    const cap = spendCap.status();
+    res.json({
+      network: config.network,
+      ...readLedger(db, config.network),
+      spendCap: {
+        windowStart: cap.windowStart,
+        capUsd: formatUsd(cap.capUsdMicro),
+        spentUsd: formatUsd(cap.spentUsdMicro),
+        remainingUsd: formatUsd(cap.remainingUsdMicro),
+      },
+    });
+  });
   app.use(express.json({ limit: "16kb" }));
 
   // Validate before the paywall, so a malformed request is never asked to pay.

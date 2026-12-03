@@ -157,6 +157,20 @@ describe("paid token check", () => {
     expect(db.prepare("SELECT kind FROM ledger").all()).toEqual([{ kind: "revenue_builder" }]);
   });
 
+  it("serves the ledger, totals and spend cap at GET /v1/ledger without payment", async () => {
+    const app = make({ builderAccountIds: ["0.0.8002"] });
+    await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", await payFor(app)).send(TOKEN);
+    await request(app).post("/v1/check/token").set("PAYMENT-SIGNATURE", await payFor(app, { payer: "0.0.8002" })).send(TOKEN);
+    const res = await request(app).get("/v1/ledger");
+    expect(res.status).toBe(200);
+    expect(res.headers["payment-required"]).toBeUndefined();
+    expect(res.body.network).toBe("hedera:testnet");
+    expect(res.body.rowCount).toBe(2);
+    expect(res.body.totals).toMatchObject({ outsideRevenueUsd: "0.001000", builderRevenueUsd: "0.001000", netUsd: "0.001000" });
+    expect(res.body.rows[0].hashscanUrl).toMatch(/^https:\/\/hashscan\.io\/testnet\/transaction\/0\.0\.8001-/);
+    expect(res.body.spendCap).toMatchObject({ capUsd: "0.500000", spentUsd: "0.000000", remainingUsd: "0.500000" });
+  });
+
   it("writes no revenue row when settlement fails", async () => {
     const app = make();
     facilitator.settleFails = true;
