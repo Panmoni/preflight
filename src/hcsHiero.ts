@@ -74,15 +74,14 @@ export async function checkHcsKeysNotPayingKey(
 ): Promise<PayingKeyCheck> {
   const { operatorKey, submitKey } = readHcsKeys(env);
   const url = `${mirrorUrl.replace(/\/+$/, "")}/api/v1/accounts/${payTo}`;
-  let status: number;
-  let body: { account?: unknown; key?: { key?: unknown } | null } | null = null;
+  let answer: { status: number; body: { account?: unknown; key?: { key?: unknown } | null } | null };
   try {
     const res = await fetchImpl(url, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
-    status = res.status;
-    if (res.ok) body = (await res.json()) as typeof body;
+    answer = { status: res.status, body: res.ok ? ((await res.json()) as typeof answer.body) : null };
   } catch (err) {
     return { checked: false, reason: `mirror node could not be read for ${payTo}: ${err instanceof Error ? err.message : String(err)}` };
   }
+  const { status, body } = answer;
   // Only an outage skips. Any other answer is definite about this account, so it stops the boot.
   if (status >= 500 || status === 429) return { checked: false, reason: `mirror node returned ${status} for ${payTo}` };
   if (!body) throw new Error(`mirror node returned ${status} for PREFLIGHT_ACCOUNT_ID ${payTo}; check MIRROR_NODE_URL and PREFLIGHT_ACCOUNT_ID`);
