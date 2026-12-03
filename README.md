@@ -48,7 +48,8 @@ purpose and evidence.
   counted), costs, and internal transfers such as top-ups. Net is outside revenue minus costs.
 - **On-chain rows** link to HashScan. Each settled payment writes its revenue row in the same
   transaction that marks it settled. Payers listed in `BUILDER_ACCOUNT_IDS` count as builder
-  revenue.
+  revenue. If that row cannot be written, the payment still records as settled, the ledger
+  shows it under `unbookedPayments`, and the next start writes the row.
 - **Off-chain rows** carry their own evidence: token counts and a request ID for inference, or
   the invoice line for hosting. Hosting is pro-rated to one row per UTC day.
 - **Hourly spend cap:** every outbound spend must debit the hour first with one conditional

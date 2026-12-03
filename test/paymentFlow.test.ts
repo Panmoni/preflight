@@ -173,7 +173,7 @@ describe("paid token check", () => {
 
   it("still records a settled payment when its revenue row cannot be written, and says so", async () => {
     const app = make();
-    db.exec("DROP TABLE ledger");
+    db.exec("CREATE TRIGGER fail_ledger BEFORE INSERT ON ledger BEGIN SELECT RAISE(ABORT, 'ledger down'); END");
     const errors: string[] = [];
     const orig = console.error;
     console.error = (l: string) => errors.push(l);
@@ -187,6 +187,16 @@ describe("paid token check", () => {
     const last = db.prepare("SELECT from_status, to_status, reason FROM payment_events ORDER BY id DESC LIMIT 1").get();
     expect(last).toEqual({ from_status: "settled", to_status: "settled", reason: "ledger_write_failed" });
     expect(errors.some((l) => JSON.parse(l).event === "ledger_write_failed")).toBe(true);
+    expect((await request(app).get("/v1/ledger")).body.unbookedPayments).toBe(1);
+
+    // The next start books it.
+    db.exec("DROP TRIGGER fail_ledger");
+    const restarted = make();
+    const ledger = (await request(restarted).get("/v1/ledger")).body;
+    expect(ledger.unbookedPayments).toBe(0);
+    expect(ledger.totals.outsideRevenueUsd).toBe("0.001000");
+    const last2 = db.prepare("SELECT reason FROM payment_events ORDER BY id DESC LIMIT 1").get();
+    expect(last2).toEqual({ reason: "ledger_backfilled" });
   });
 
   it("writes no revenue row when settlement fails", async () => {

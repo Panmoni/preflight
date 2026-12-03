@@ -63,6 +63,8 @@ export function createApp(deps: AppDeps): Express {
 
   const server = new x402ResourceServer(deps.facilitators).register(config.network, scheme);
   const payments = registerPaymentHooks(server, db, createRateLimiter(config.rateLimitPayerPerMin), recordRevenue);
+  // Settled payments whose revenue row failed earlier get another try at each start.
+  payments.backfillRevenue();
 
   const app = express();
   app.disable("x-powered-by");
@@ -81,6 +83,8 @@ export function createApp(deps: AppDeps): Express {
     res.json({
       network: config.network,
       ...readLedger(db, config.network),
+      // Settled payments whose revenue row could not be written: revenue is understated by these.
+      unbookedPayments: payments.unbookedCount(),
       spendCap: {
         windowStart: cap.windowStart,
         capUsd: formatUsd(cap.capUsdMicro),

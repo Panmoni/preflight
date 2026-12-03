@@ -113,6 +113,10 @@ function log(level: "info" | "error", fields: Record<string, unknown>): void {
 export interface PaymentStore {
   /** Store the handler's result against a claimed payment. Throws if the payment is not claimed. */
   recordResult(paymentId: string, result: unknown): void;
+  /** Retry the revenue row for every settled payment that has none. Returns how many it wrote. */
+  backfillRevenue(): number;
+  /** Settled payments with no revenue row yet. */
+  unbookedCount(): number;
 }
 
 /**
@@ -305,6 +309,9 @@ export function registerPaymentHooks(
             });
             db.exec("RELEASE revenue");
           } catch (err) {
+            // Some SQLite faults (full disk, I/O) roll back the whole transaction; then
+            // there is no savepoint to return to, and the real error must surface.
+            if (!db.isTransaction) throw err;
             db.exec("ROLLBACK TO revenue");
             db.exec("RELEASE revenue");
             insertEvent.run(id, "settled", "settled", "ledger_write_failed", JSON.stringify({ error: String(err) }));
@@ -313,7 +320,18 @@ export function registerPaymentHooks(
         },
       );
     } catch (err) {
-      log("error", { event: "payment_settle_record_failed", transaction: ctx.result.transaction, error: String(err) });
+      log("error", {
+        event: "payment_settle_record_failed",
+        paymentId: (() => {
+          try {
+            return paymentIdOf(ctx.paymentPayload);
+          } catch {
+            return null;
+          }
+        })(),
+        transaction: ctx.result.transaction,
+        error: String(err),
+      });
     }
   });
 
@@ -352,11 +370,44 @@ export function registerPaymentHooks(
     }
   });
 
+  const unbookedSql = `FROM consumed_payments c WHERE c.status = 'settled'
+     AND NOT EXISTS (SELECT 1 FROM ledger l WHERE l.dedupe_key = 'payment:' || c.payment_id)`;
+  const unbooked = db.prepare(`SELECT payment_id, payer, route, network, asset, amount_atomic, settle_tx ${unbookedSql}`);
+  const countUnbooked = db.prepare(`SELECT COUNT(*) AS n ${unbookedSql}`);
+
   return {
     recordResult(paymentId, result) {
       if (!transition(paymentId, ["claimed"], "worked", "check_completed", { result_json: JSON.stringify(result) })) {
         throw new Error(`payment ${paymentId} is not in the claimed state`);
       }
+    },
+    backfillRevenue() {
+      let written = 0;
+      for (const r of unbooked.all() as Record<string, string>[]) {
+        const id = r.payment_id!;
+        try {
+          inTransaction(() => {
+            onSettled({
+              paymentId: id,
+              payer: r.payer!,
+              route: r.route!,
+              network: r.network!,
+              asset: r.asset!,
+              amountAtomic: r.amount_atomic!,
+              settleTx: r.settle_tx!,
+            });
+            insertEvent.run(id, "settled", "settled", "ledger_backfilled", "{}");
+          });
+          written++;
+          log("info", { event: "ledger_backfilled", paymentId: id });
+        } catch (err) {
+          log("error", { event: "ledger_backfill_failed", paymentId: id, error: String(err) });
+        }
+      }
+      return written;
+    },
+    unbookedCount() {
+      return (countUnbooked.get() as { n: number }).n;
     },
   };
 }
