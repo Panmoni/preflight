@@ -274,13 +274,18 @@ function hcs(env: NodeJS.ProcessEnv, payTo: string): HcsConfig | null {
 const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 
 function treasuryGuard(env: NodeJS.ProcessEnv): TreasuryGuardConfig | null {
+  // The owner key can reconfigure the treasury at once; the service must never hold it.
+  if (env.GUARD_OWNER_PRIVATE_KEY?.trim()) {
+    throw new Error("GUARD_OWNER_PRIVATE_KEY must not be in the service's env; it belongs in .env.guard, offline");
+  }
   const keys = ["GUARD_RPC_URL", "GUARD_CHAIN_ID", "GUARD_ACCOUNT_ADDRESS", "GUARD_CONTRACT_ADDRESS"] as const;
   const read = (k: (typeof keys)[number]) => env[k]?.trim() ?? "";
   const missing = keys.filter((k) => read(k) === "");
   if (missing.length === keys.length) return null;
   if (missing.length > 0) throw new Error(`${missing.join(", ")} must be set when any GUARD_* variable is`);
   const [rpcUrl, chainId, account, guard] = keys.map(read) as [string, string, string, string];
-  if (!/^https?:\/\//.test(rpcUrl)) throw new Error(`GUARD_RPC_URL must be an http(s) URL, got "${rpcUrl}"`);
+  // The shown value omits the URL: an RPC URL often carries a provider key.
+  httpsUrl("GUARD_RPC_URL", rpcUrl, "a URL that is not https");
   const id = Number(chainId);
   if (!Number.isSafeInteger(id) || id <= 0) throw new Error(`GUARD_CHAIN_ID must be a positive integer, got "${chainId}"`);
   for (const [key, value] of [["GUARD_ACCOUNT_ADDRESS", account], ["GUARD_CONTRACT_ADDRESS", guard]] as const) {

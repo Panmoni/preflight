@@ -139,10 +139,15 @@ describe("treasury guard config", () => {
     );
   });
 
+  it("refuses to start with the treasury owner's key in its env", () => {
+    expect(() => loadConfig({ ...base, GUARD_OWNER_PRIVATE_KEY: "0xabc" })).toThrow(/GUARD_OWNER_PRIVATE_KEY must not be/);
+  });
+
   it("refuses a malformed address, chain id or URL", () => {
     expect(() => loadConfig({ ...base, ...guard, GUARD_CONTRACT_ADDRESS: "0.0.123" })).toThrow(/GUARD_CONTRACT_ADDRESS/);
     expect(() => loadConfig({ ...base, ...guard, GUARD_CHAIN_ID: "sepolia" })).toThrow(/GUARD_CHAIN_ID/);
     expect(() => loadConfig({ ...base, ...guard, GUARD_RPC_URL: "ws://x" })).toThrow(/GUARD_RPC_URL/);
+    expect(() => loadConfig({ ...base, ...guard, GUARD_RPC_URL: "http://rpc.example" })).toThrow(/GUARD_RPC_URL/);
   });
 });
 
