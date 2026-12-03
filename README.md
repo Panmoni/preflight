@@ -528,8 +528,42 @@ signals decide, and the answer says "no evidence of risk", never "safe".
 | SHA-256 of `set.csv` | `ad65c2e7fde886ea837cacac0003637c47065508a9678d7beaac1cb743dc270a` |
 | HCS message holding the hash | Queued on startup; the sequence number follows once the topic is live |
 | Counts per tier (1 / 2 / 3 / 4 / 5) | 134 / 0 / 0 / 9 / 0 |
+| Self-benchmark | Tiers 1–3: 129 of 129 caught. Tier 4: 0 false alerts on 9 ([details](#self-benchmark)) |
 
 Sources, the must-pass list and how to rebuild or cut a version: [`labels/README.md`](labels/README.md).
+
+### Self-benchmark
+
+Preflight grades its address check against its own frozen set. Every address in v1 goes through
+the Quick check on Hedera mainnet. A tier 1–3 address is caught when the verdict is `block`. A
+tier 4 address raises a false alert when the verdict is anything but `allow`. Each share carries
+a 95% lower bound (Wilson score), which on a perfect score of *n* is n ÷ (n + 3.84). A group under
+30 addresses is reported but too small to judge.
+
+Run on 2026-12-03 against v1 (`ad65c2e7…`), public mainnet mirror node:
+
+| Group | Pass means | Addresses | Passed | Share | 95% lower bound | Judged |
+| --- | --- | --- | --- | --- | --- | --- |
+| tier 1 | block | 129 | 129 | 100.0% | 97.1% | yes |
+| tier 2 | block | 0 | 0 | – | – | no addresses |
+| tier 3 | block | 0 | 0 | – | – | no addresses |
+| tiers 1-3 | block | 129 | 129 | 100.0% | 97.1% | yes |
+| tier 4 | allow | 9 | 9 | 100.0% | 70.1% | too small to judge |
+
+- **Tiers 1–3: 129 of 129 caught.** The 134 tier 1 rows hold 129 distinct addresses; 5 are listed
+  by both OFAC and the UK. None has a Hedera account today, so each answer is "no account", blocked
+  on the label.
+- **Tier 4: no false alerts, too few to judge.** With 9 addresses, even a perfect score only shows
+  the pass rate is above 70%.
+- **What it shows.** The check applies the evidence it holds, including to an EVM address that has
+  no Hedera account yet. It says nothing about risk the set does not list. The Hedera set is small,
+  and tiers 2 and 3 are empty in v1.
+- **One slow read.** A cold mirror-node read of `0.0.98` took 6.5 s, past the service's 4 s
+  timeout; the same read took 0.03 s warm. The benchmark allows 30 s, since it grades verdicts,
+  not latency.
+
+Rerun it with `pnpm labels:benchmark [version]`. It writes `labels/benchmarks/<version>.json` and
+prints the table above.
 
 ## Identity
 
