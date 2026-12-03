@@ -60,6 +60,22 @@ purpose and evidence.
 Schema version 2 added the ledger's dedupe key. A local database from an earlier build refuses
 to open: delete `./data/preflight.sqlite` and restart.
 
+## Identity
+
+`GET /.well-known/agent-card.json` is free. It is an ERC-8004 registration file that also lists
+the paid endpoints, prices, networks and the response-signing public key. Every response
+carries `X-Agent-Card`, plus `X-Agent-ERC8004` and `X-Agent-UAID` once set, and a paid result
+carries the same identity in its `agent` field.
+
+```sh
+pnpm identity:register          # dry run: checks the live card, simulates on testnet
+pnpm identity:register --send   # registers in the ERC-8004 IdentityRegistry on Hedera testnet
+pnpm identity:uaid              # prints the HCS-14 UAID for the mainnet agent (no transaction)
+```
+
+Set the printed `ERC8004_AGENT_ID` and `HCS14_UAID` in the service's environment. With
+`ERC8004_AGENT_ID` already set, `identity:register` updates the agentURI instead.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
