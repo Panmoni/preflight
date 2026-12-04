@@ -345,6 +345,24 @@ the other network's instance, and the page shows both side by side, mainnet firs
 - **HCS posts pending:** the same `hcs` block as `/v1/ledger`: how many messages have not
   posted, the oldest one and its failed attempts, receipts waiting for a batch, and the topic.
 
+### Try a check, no wallet needed
+
+Above the books, the **Try a check** form runs a real paid check for a visitor with no
+wallet. Pick a token or an account, Quick or Standard, and enter its ID. Server side, the demo
+customer agent (`DEMO_ACCOUNT_ID`) pays this instance over x402 in USDC on testnet, through
+the same paywall as any buyer. The page then shows the verdict, its reasons and evidence, the
+payment on HashScan, and the HCS receipt once its batch posts (within about 10 minutes).
+
+- **Testnet only, never the main agent's money.** The boot refuses a demo account that is not
+  in `BUILDER_ACCOUNT_IDS`, that is this instance's or the main agent's account, or whose key is
+  either one's paying key. Its payments are builder revenue: shown, never counted.
+- **Abuse limits.** `TRY_PER_IP_PER_HOUR` checks per visitor (default 10) and a daily budget,
+  `TRY_DAILY_CAP_USD` (default 1), debited before anything is signed. Once the budget is spent,
+  the button says so until 00:00 UTC.
+- `GET /v1/try` reports whether the form is on and what the budget has left; `POST /v1/try`
+  takes `{ "kind": "token" | "address", "subject": "0.0.429274", "tier": "quick" | "standard" }`.
+  Unset `DEMO_ACCOUNT_ID` and `DEMO_PRIVATE_KEY` and the form says it is off.
+
 ## Published on HCS
 
 Ledger rows and check receipts go to one public HCS topic (`HCS_TOPIC_ID`), so anyone can

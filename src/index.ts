@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { HTTPFacilitatorClient } from "@x402/core/server";
 import { getDefaultAsset } from "@x402/hedera";
 import { createAgentRegistry } from "./agentRegistry.js";
+import { createAgentPaymentClient } from "./buyer.js";
 import { createApp, createDefaultPolicy } from "./app.js";
 import { createBalanceMonitor, loadBalanceAlertConfig, ntfyNotifier } from "./balanceAlert.js";
 import { createAddressCheck, pastVerdictsFromDb, type LabelSet } from "./checks/address.js";
@@ -24,6 +25,7 @@ import { createSigner } from "./signing.js";
 import { createSpendCap } from "./spendCap.js";
 import { queueLabelSetHash } from "./labels/publish.js";
 import { loadLabelSet } from "./labels/set.js";
+import { createTryBuyer, loadTryConfig, MAX_TRY_PRICE_USD_MICRO } from "./tryCheck.js";
 
 const log = (level: "info" | "warn", fields: Record<string, unknown>) =>
   console.log(JSON.stringify({ at: new Date().toISOString(), level, ...fields }));
@@ -41,7 +43,14 @@ if (payingKey) {
   if (config.hcs) assertHcsKeysNotPayingKey(payingKey);
   assertSigningKeyNotPayingKey(payingKey);
 }
-const serverKeys = [...(config.hcs ? hcsKeyList() : []), ...(config.signingPrivateKey ? [signingKeyForCheck(config.signingPrivateKey)] : [])];
+// Try a check's demo buyer (PAN-588) pays from DEMO_PRIVATE_KEY on this server, so its key gets the
+// same check: it may never be this instance's or the main agent's paying key.
+const tryConfig = loadTryConfig(process.env, config);
+const serverKeys = [
+  ...(config.hcs ? hcsKeyList() : []),
+  ...(config.signingPrivateKey ? [signingKeyForCheck(config.signingPrivateKey)] : []),
+  ...(tryConfig ? [["DEMO_PRIVATE_KEY", tryConfig.key] as const] : []),
+];
 // A demo instance checks the same keys, plus PREFLIGHT_PRIVATE_KEY when present, against MAIN_AGENT_ACCOUNT_ID (PAN-586).
 const keyChecks = await checkServerKeysNotPayingKeys(
   config.mirrorNodeUrl,
@@ -188,8 +197,20 @@ const hcsWorker = createHcsWorker(db, config.hcs ? createHieroPublisher(config.n
 });
 hcsWorker.start();
 
+// The demo buyer pays this same process over loopback, through the same paywall as any buyer.
+const tryBuyer = tryConfig
+  ? createTryBuyer({
+      db,
+      config,
+      tryConfig,
+      http: createAgentPaymentClient(config.network, tryConfig.accountId, tryConfig.key, MAX_TRY_PRICE_USD_MICRO),
+      targetUrl: `http://127.0.0.1:${config.port}`,
+    })
+  : null;
+log("info", { event: tryBuyer ? "try_enabled" : "try_disabled", ...(tryConfig ? { payer: tryConfig.accountId, dailyCapUsdMicro: tryConfig.dailyCapUsdMicro } : {}) });
+
 const txReader = createTxReader(config.mirrorNodeUrl);
-const server = createApp({ config, db, facilitators, tokenCheck, addressCheck, agentCheck, txCheck, signer, policy, spendCap, txReader }).listen(config.port, () => {
+const server = createApp({ config, db, facilitators, tokenCheck, addressCheck, agentCheck, txCheck, signer, policy, spendCap, txReader, tryBuyer }).listen(config.port, () => {
   console.log(`preflight listening on :${config.port} (${config.network}, pay to ${config.payTo}, signing key ${signer.publicKey})`);
 });
 
