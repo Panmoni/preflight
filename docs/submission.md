@@ -286,3 +286,69 @@ contract, changing the cap or the vendors) is refused by the treasury before it 
    wallet with one allowed call" example would save every agent team that time.
 7. **`AccountBlox` naming.** The talk and older material say `AccountBlox`, but the shipped
    contract is `BasicAccount`, and the changelog renamed the old example to `TestAccount`.
+
+## How it's made
+
+Preflight is one TypeScript service (Node 24, Express) that holds the agent's account and runs
+everything, with SQLite (`node:sqlite`) for the ledger, the consumed payments, the spend cap
+and the HCS outbox. It entered the "Building from Scratch" track: no starter kit, and every
+line after the first README stub was written during the event.
+
+**Stack.** `@x402/core`, `@x402/express` and `@x402/hedera` for the paywall and for paying
+sellers; `@hiero-ledger/sdk` for keys, transaction decoding and HCS; the Hedera mirror node for
+every check's evidence; `@hashgraph/hedera-agent-kit` for the plugin; `viem` for ERC-8004 and
+the treasury guard; `@bloxchain/contracts` and `@bloxchain/sdk` for the governed account;
+DeepSeek V4.1 Flash on DeepInfra, with Claude Haiku 5.5 as fallback, for Standard reasons.
+
+**Parts worth a look.**
+
+- **Payment before work, exactly once.** The paywall verifies the payment, claims its
+  transaction ID, runs the check, settles, then responds. A replayed payment gets the cached
+  result. Revenue is booked only when the settle names the payment's own transaction, in the
+  same database transaction that marks it settled; anything unsure is read back from the
+  mirror node by a sweep (`src/payments.ts`).
+- **A spend cap no code path can skip.** Every outbound spend (model calls, data purchases,
+  HCS posts) debits the hour first with one conditional `UPDATE ... WHERE remaining >= cost`.
+  Zero rows updated means the spend is refused (`src/spendCap.ts`, `src/spend.ts`).
+- **Books that publish themselves.** A database trigger queues every new ledger row for HCS
+  in the same transaction as the insert. Check receipts are batched into Merkle trees, and only
+  the root goes on chain; `pnpm verify-receipt` proves a verdict against the topic without
+  trusting the service (`src/hcs.ts`, `src/merkle.ts`, `scripts/verifyReceipt.ts`).
+- **Rules decide, the model explains.** Verdicts and scores come from deterministic rules in
+  `src/checks/`. The model only writes reasons; its answer is rejected if it links anywhere or
+  calls a token "safe".
+- **A label set anyone can rebuild.** Each version is a frozen CSV built from saved source
+  snapshots (OFAC, UK sanctions, mirror node) with their SHA-256, so it rebuilds to the same
+  hash. The current set, v2, holds 150 rows (SHA-256 `830f28cb…a5938d8`). Preflight grades its
+  own address check against it: 134 of 134 tier 1–3 addresses blocked on their label, and no
+  false alerts on the 9 tier 4 addresses, too few to judge (`labels/benchmarks/v2.json`).
+- **An agent that adapts to its runway.** Runway modes with hysteresis and a 15-minute hold,
+  demand pricing, and a fail-closed drop to Survival when the balance can't be read
+  (`src/runway.ts`, `src/policy.ts`).
+
+**How it was built.** George Donnelly designed the product and made the architecture, pricing
+and prize decisions, set up the accounts, keys and server, and tested by hand. Claude Code
+(Claude Opus 5.5) wrote nearly all of the code, tests and docs, one Linear issue at a time, in
+up to eight parallel lanes, each in its own git worktree. Every diff had a Claude review and a
+cross-model review before it landed, and every commit names what the AI wrote in its last
+paragraph.
+
+- AI usage, per area and per tool:
+  [AI_USAGE.md](https://github.com/Panmoni/preflight/blob/main/AI_USAGE.md)
+- Plan, issue specs and lane prompts:
+  [docs/planning/](https://github.com/Panmoni/preflight/tree/main/docs/planning)
+- New work and reused libraries:
+  [README, "New work and reused parts"](https://github.com/Panmoni/preflight#new-work-and-reused-parts)
+
+## Screenshots
+
+Save each to the path given, then upload it to the form. Each names what must be on screen.
+
+| Shot | Path | What it shows |
+| --- | --- | --- |
+| Books dashboard | `docs/submission/screenshots/books-dashboard.png` | `/books` with mainnet and testnet side by side: outside revenue, cost, net, runway, paying agents |
+| Try a check | `docs/submission/screenshots/try-a-check.png` | The no-wallet "Try a check" button and its result. ⟨PENDING: the button is not built yet; cut this shot if it is not live by freeze⟩ |
+| HashScan payment | `docs/submission/screenshots/hashscan-payment.png` | An outside agent's x402 USDC payment to the agent account on HashScan |
+| HCS topic | `docs/submission/screenshots/hcs-topic.png` | The HCS topic on HashScan, with a `preflight.ledger` and a `preflight.receipts` message |
+| ENS name | `docs/submission/screenshots/ens-records.png` | `preflight.eth` in the Sepolia ENS app with its text records. ⟨PENDING: registration⟩ |
+| Treasury guard refusal | `docs/submission/screenshots/guard-refusal.png` | A refused over-cap or unlisted-vendor payment on the Sepolia explorer, or `pnpm guard local` output if not deployed |
