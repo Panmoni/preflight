@@ -326,9 +326,11 @@ export function createApp(deps: AppDeps): Express {
         return;
       }
       if (err instanceof TryFailed) {
+        if (err.status === 429) res.set("Retry-After", "60");
         res.status(err.status).json({ error: "try_failed", message: err.message, ...(err.payment ? { payment: err.payment } : {}) });
         return;
       }
+      console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "try_failed", kind, subject, tier, error: String(err) }));
       next(err);
     }
   });

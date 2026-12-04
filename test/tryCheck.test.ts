@@ -167,6 +167,23 @@ describe("createTryBuyer", () => {
     expect(err).toMatchObject({ status: 503, message: /Survival mode/, payment: undefined });
   });
 
+  it("says Preflight is busy, without paying, when a global limit answers 429", async () => {
+    const { buyer } = setup([() => json(429, { error: "rate_limited", scope: "ip" })]);
+    const err = await buyer.check("token", "0.0.429274", "quick").catch((e: unknown) => e);
+    expect(err).toMatchObject({ status: 429, message: /busy/, payment: undefined });
+    expect(buyer.remainingTodayUsdMicro()).toBe(1_000_000);
+  });
+
+  it("names the payment when a paid 200 cannot be read", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { buyer } = setup([paymentRequired([term()]), () => new Response("<html>", { status: 200 })]);
+    const err = (await buyer.check("token", "0.0.429274", "quick").catch((e: unknown) => e)) as TryFailed;
+    expect(err).toBeInstanceOf(TryFailed);
+    expect(err.message).toMatch(/could not be read/);
+    expect(err.payment?.hashscanUrl).toMatch(/^https:\/\/hashscan\.io\/testnet\/transaction\//);
+  });
+
   it("names the payment when the paid call fails", async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -175,6 +192,7 @@ describe("createTryBuyer", () => {
     expect(err).toBeInstanceOf(TryFailed);
     expect(err.status).toBe(502);
     expect(err.message).toMatch(/LLM provider is down/);
+    expect(err.payment?.settled).toBe(false);
     expect(err.payment?.hashscanUrl).toMatch(/^https:\/\/hashscan\.io\/testnet\/transaction\//);
   });
 });

@@ -24,7 +24,10 @@ import { createSpendCap, SpendCapExceeded } from "./spendCap.js";
 export type TryKind = "token" | "address";
 export type TryTier = "quick" | "standard";
 
-/** Most one demo check may cost: Standard's $0.02 base with Lean and demand uplifts is $0.0375. */
+/**
+ * Most one demo check may cost. At default settings Standard's $0.02 base with the Lean uplift
+ * (LEAN_UPLIFT_PCT, 25%) and demand pricing (DEMAND_PRICE_UP_PCT, 50%) comes to $0.0375.
+ */
 export const MAX_TRY_PRICE_USD_MICRO = 50_000;
 
 /** Hedera IDs as the SDK prints them: the ledger matches builder accounts by exact string. */
@@ -88,7 +91,8 @@ export class TryFailed extends Error {
   constructor(
     message: string,
     readonly status: number,
-    readonly payment?: { transaction: string; hashscanUrl: string },
+    /** settled false: Preflight cancelled it, nothing was charged. null: it may still settle. */
+    readonly payment?: { transaction: string; hashscanUrl: string; settled: false | null },
   ) {
     super(message);
     this.name = "TryFailed";
@@ -155,13 +159,24 @@ export function createTryBuyer(deps: TryBuyerDeps): TryBuyer {
       const unpaid = await post();
       if (unpaid.status !== 402) {
         // A 400 (bad ID) or a 503 (the mode does not take this tier) is Preflight's own answer.
+        // A 429 is the loopback caller or the demo payer over a global limit: busy, not broken.
+        if (unpaid.status === 429) throw new TryFailed("Preflight is busy with other checks. Try again in a minute.", 429);
         const answer = (await unpaid.json().catch(() => null)) as { message?: unknown } | null;
         const message = typeof answer?.message === "string" ? answer.message : `Preflight answered ${unpaid.status}`;
-        throw new TryFailed(message, unpaid.status === 400 || unpaid.status === 503 ? unpaid.status : 502);
+        const own = unpaid.status === 400 || unpaid.status === 503;
+        if (!own) log("error", "try_check_refused", { kind, tier, stage: "terms", status: unpaid.status, message });
+        throw new TryFailed(message, own ? unpaid.status : 502);
       }
       const unpaidBody = await unpaid.json().catch(() => undefined);
       const required = deps.http.getPaymentRequiredResponse((h) => unpaid.headers.get(h), unpaidBody);
-      const { term, priceUsdMicro } = pickTerm(required.accepts);
+      let picked: ReturnType<typeof pickTerm>;
+      try {
+        picked = pickTerm(required.accepts);
+      } catch (err) {
+        log("error", "try_check_refused", { kind, tier, stage: "terms", error: String(err) });
+        throw err;
+      }
+      const { term, priceUsdMicro } = picked;
 
       try {
         cap.debit(priceUsdMicro, `try a check: ${kind} ${tier}`);
@@ -170,8 +185,16 @@ export function createTryBuyer(deps: TryBuyerDeps): TryBuyer {
         throw err;
       }
 
-      const payload = await deps.http.createPaymentPayload({ ...required, accepts: [term] });
-      const transaction = signedTransfer(payload, term, payer);
+      let payload: Awaited<ReturnType<x402HTTPClient["createPaymentPayload"]>>;
+      let transaction: string;
+      try {
+        payload = await deps.http.createPaymentPayload({ ...required, accepts: [term] });
+        transaction = signedTransfer(payload, term, payer);
+      } catch (err) {
+        // Nothing has left: the payload was never sent. The debit stays spent, as the cap errs low.
+        log("error", "try_check_failed", { kind, tier, stage: "sign", priceUsdMicro, error: String(err) });
+        throw new TryFailed("The demo agent could not sign the payment, so nothing was paid.", 502);
+      }
       const payment = { transaction, hashscanUrl: hashscanUrl(network, transaction) };
       log("info", "try_payment_signed", { kind, tier, priceUsdMicro, payer, ...payment });
 
@@ -180,15 +203,23 @@ export function createTryBuyer(deps: TryBuyerDeps): TryBuyer {
         paid = await post(deps.http.encodePaymentSignatureHeader(payload));
       } catch (err) {
         log("error", "try_check_failed", { kind, tier, ...payment, error: String(err) });
-        throw new TryFailed("The paid call did not answer. Look the payment up on HashScan.", 502, payment);
+        throw new TryFailed("The paid call did not answer. Look the payment up on HashScan.", 502, { ...payment, settled: null });
       }
       if (paid.status !== 200) {
-        const answer = (await paid.json().catch(() => null)) as { message?: unknown } | null;
-        log("error", "try_check_failed", { kind, tier, ...payment, status: paid.status });
+        const answer = (await paid.json().catch(() => null)) as { error?: unknown; message?: unknown } | null;
+        log("error", "try_check_failed", { kind, tier, ...payment, status: paid.status, answerError: answer?.error, answerMessage: answer?.message });
         const message = typeof answer?.message === "string" ? answer.message : `Preflight answered ${paid.status} to the paid call`;
-        throw new TryFailed(message, 502, payment);
+        // Any answer but a 402 makes the x402 middleware cancel instead of settle. A 402 here is a
+        // verify or settle failure, which the reconcile sweep may still find landed.
+        throw new TryFailed(message, 502, { ...payment, settled: paid.status === 402 ? null : false });
       }
-      const result = (await paid.json()) as Record<string, unknown>;
+      let result: Record<string, unknown>;
+      try {
+        result = (await paid.json()) as Record<string, unknown>;
+      } catch (err) {
+        log("error", "try_check_failed", { kind, tier, ...payment, stage: "read", error: String(err) });
+        throw new TryFailed("Preflight's answer could not be read. Look the payment up on HashScan.", 502, { ...payment, settled: null });
+      }
       return { result, payment: { ...payment, priceUsdMicro } };
     },
   };
