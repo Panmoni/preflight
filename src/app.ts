@@ -13,13 +13,14 @@ import type { Db } from "./db.js";
 import { readBooks } from "./books.js";
 import { BOOKS_PAGE_HTML, booksPageCsp } from "./booksPage.js";
 import { outboxStatus } from "./hcs.js";
-import { formatUsd, readLedger, recordLedgerRow } from "./ledger.js";
+import { formatUsd, hashscanUrl, readLedger, recordLedgerRow } from "./ledger.js";
 import type { TxReader } from "./mirrorNode.js";
 import { paymentIdOf, registerPaymentHooks, type SettledPayment } from "./payments.js";
 import { createPolicy, type Policy } from "./policy.js";
 import { createRateLimiter, ipRateLimit } from "./rateLimit.js";
 import { checkHash, pendingReceiptCount, readReceipt, recordReceipt } from "./receipts.js";
 import type { SpendCap } from "./spendCap.js";
+import { TryCapReached, TryFailed, type TryBuyer, type TryKind, type TryTier } from "./tryCheck.js";
 import { AGENT_CARD_PATH, agentIdentity, buildAgentCard, identityHeaders } from "./identity.js";
 import type { Signer } from "./signing.js";
 import { TOKEN_ID, type Tier, type TokenCheck } from "./checks/token.js";
@@ -46,6 +47,8 @@ export interface AppDeps {
   txReader?: TxReader;
   /** Override the treasury guard's status read (tests). Defaults to a live read when configured. */
   guardStatus?: () => Promise<TreasuryGuardView>;
+  /** The Try a check demo buyer (PAN-588). Null or omitted: the site says Try a check is off. */
+  tryBuyer?: TryBuyer | null;
 }
 
 type CheckOutcome =
@@ -257,10 +260,78 @@ export function createApp(deps: AppDeps): Express {
       res.status(404).json({ error: "not_found", message: "No published receipt for that checkId" });
       return;
     }
-    res.json({ network: config.network, ...receipt });
+    const hcsTx = receipt.batch?.transactionId;
+    res.json({ network: config.network, ...receipt, ...(hcsTx ? { hcsHashscanUrl: hashscanUrl(config.network, hcsTx) } : {}) });
+  });
+
+  // Try a check (PAN-588): the demo buyer pays this instance over x402, so a visitor needs no
+  // wallet. Its own per-IP hourly limit sits on top of the global one, and its daily cap is
+  // shown before the button is pressed.
+  const tryBuyer = deps.tryBuyer ?? null;
+  const tryLimiter = createRateLimiter(tryBuyer?.perIpPerHour ?? 0, 3_600_000);
+  app.get("/v1/try", (_req, res) => {
+    if (!tryBuyer) {
+      res.json({ enabled: false });
+      return;
+    }
+    const remaining = tryBuyer.remainingTodayUsdMicro();
+    res.json({
+      enabled: true,
+      network: config.network,
+      prices: { quick: priceOf("quick"), standard: priceOf("standard") },
+      remainingTodayUsd: formatUsd(remaining),
+      // Out of budget once today's remainder no longer covers a Quick check.
+      capReached: remaining < usdToMicro("price", priceOf("quick").replace(/^\$/, "")),
+      perIpPerHour: tryBuyer.perIpPerHour,
+    });
   });
 
   app.use(express.json({ limit: "16kb" }));
+
+  app.post("/v1/try", async (req, res, next) => {
+    if (!tryBuyer) {
+      res.status(404).json({ error: "try_disabled", message: "Try a check is not set up on this instance." });
+      return;
+    }
+    const body = (req.body ?? {}) as { kind?: unknown; subject?: unknown; tier?: unknown };
+    const kind = body.kind as TryKind;
+    const tier = (body.tier ?? "quick") as TryTier;
+    const subject = typeof body.subject === "string" ? body.subject.trim() : "";
+    const valid = (kind === "token" ? TOKEN_ID.test(subject) : kind === "address" && isAddress(subject)) && (tier === "quick" || tier === "standard");
+    if (!valid) {
+      res.status(400).json({
+        error: "invalid_request",
+        message: 'Body must be JSON with kind "token" (subject a token ID like 0.0.429274) or "address" (subject an account ID like 0.0.1234 or a 0x address), and tier "quick" or "standard".',
+      });
+      return;
+    }
+    if (!tryLimiter.hit(req.ip ?? "unknown")) {
+      res
+        .status(429)
+        .set("Retry-After", "3600")
+        .json({ error: "rate_limited", scope: "try", message: `You have used this hour's ${tryBuyer.perIpPerHour} free checks. Try again in an hour.` });
+      return;
+    }
+    try {
+      const r = await tryBuyer.check(kind, subject, tier);
+      const checkId = typeof r.result.checkId === "string" ? r.result.checkId : null;
+      res.json({
+        result: r.result,
+        payment: { transaction: r.payment.transaction, hashscanUrl: r.payment.hashscanUrl, priceUsd: formatUsd(r.payment.priceUsdMicro) },
+        receiptUrl: checkId ? `/v1/receipts/${checkId}` : null,
+      });
+    } catch (err) {
+      if (err instanceof TryCapReached) {
+        res.status(503).json({ error: "try_cap_reached", message: err.message });
+        return;
+      }
+      if (err instanceof TryFailed) {
+        res.status(err.status).json({ error: "try_failed", message: err.message, ...(err.payment ? { payment: err.payment } : {}) });
+        return;
+      }
+      next(err);
+    }
+  });
 
   const settledPayment = db.prepare("SELECT 1 FROM consumed_payments WHERE payment_id = ? AND status = 'settled'");
   // Pinned to the route, so a payment taken at one route's price is never quoted at another's.

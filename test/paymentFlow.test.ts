@@ -1,12 +1,14 @@
 // End-to-end payment flow through the real x402 middleware, against a fake facilitator.
 
 import { createHash } from "node:crypto";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FacilitatorClient } from "@x402/core/server";
 import type { PaymentPayload, PaymentRequirements, SettleResponse, VerifyResponse } from "@x402/core/types";
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from "@x402/core/http";
-import { AccountId, Hbar, TransactionId, TransferTransaction } from "@x402/hedera";
+import { AccountId, Hbar, PrivateKey, TransactionId, TransferTransaction } from "@x402/hedera";
 import { basePrices, createApp } from "../src/app.js";
 import { findMisbookedRevenue, paymentIdOf } from "../src/payments.js";
 import { createPolicy, MODE_HOLD_MS, type Policy } from "../src/policy.js";
@@ -23,6 +25,8 @@ import { createHcsWorker } from "../src/hcs.js";
 import { rootFromProof } from "../src/merkle.js";
 import { BATCH_MAX_AGE_MS, checkHash } from "../src/receipts.js";
 import { createSpendCap } from "../src/spendCap.js";
+import { createAgentPaymentClient } from "../src/buyer.js";
+import { createTryBuyer, MAX_TRY_PRICE_USD_MICRO } from "../src/tryCheck.js";
 
 const PAY_TO = "0.0.7001";
 const FEE_PAYER = "0.0.7002";
@@ -1577,5 +1581,118 @@ describe("paid transaction check", () => {
     expect(res.body).toMatchObject({ error: "llm_unavailable", message: expect.stringContaining("Deep check could not run") });
     expect(res.body.offer).toBeUndefined();
     expect(facilitator.settleCalls).toBe(0);
+  });
+});
+
+describe("try a check (PAN-588)", () => {
+  const DEMO = "0.0.8100";
+  let db: Db;
+  let facilitator: FakeFacilitator;
+  let server: Server | null = null;
+
+  beforeEach(() => {
+    db = openDb(":memory:");
+    facilitator = new FakeFacilitator();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    if (server) await new Promise((r) => server!.close(r));
+    server = null;
+  });
+
+  /** A live app whose demo buyer pays it over loopback, through the real x402 middleware. */
+  async function live(opts: { capUsdMicro?: number; perIpPerHour?: number; withBuyer?: boolean } = {}) {
+    const config = { ...baseConfig, builderAccountIds: [DEMO] };
+    let target = "";
+    const tryBuyer =
+      opts.withBuyer === false
+        ? null
+        : createTryBuyer({
+            db,
+            config,
+            tryConfig: { accountId: DEMO, dailyCapUsdMicro: opts.capUsdMicro ?? 1_000_000, perIpPerHour: opts.perIpPerHour ?? 10 },
+            http: createAgentPaymentClient("hedera:testnet", DEMO, PrivateKey.generateECDSA(), MAX_TRY_PRICE_USD_MICRO),
+            targetUrl: "http://set-below",
+            fetch: (url, init) => fetch(String(url).replace("http://set-below", target), init),
+          });
+    const app = createApp({
+      config,
+      db,
+      facilitators: facilitator,
+      signer,
+      tokenCheck: async (i) => fakeOutcome("try1", i),
+      addressCheck: async (i) => fakeAddressOutcome("try2", i),
+      agentCheck: (i) => agentCheckFor(i),
+      txCheck: noTx,
+      spendCap: createSpendCap(db, baseConfig.spendCapUsdMicroPerHour),
+      tryBuyer,
+    });
+    server = app.listen(0);
+    await new Promise((r) => server!.once("listening", r));
+    target = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    return app;
+  }
+
+  it("says Try a check is off when no demo buyer is set", async () => {
+    const app = await live({ withBuyer: false });
+    expect((await request(app).get("/v1/try")).body).toEqual({ enabled: false });
+    const res = await request(app).post("/v1/try").send({ kind: "token", subject: "0.0.429274" });
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("try_disabled");
+  });
+
+  it("pays for a token check from the demo account and returns the signed verdict, its payment and its receipt", async () => {
+    const app = await live();
+    const res = await request(app).post("/v1/try").send({ kind: "token", subject: "0.0.429274", tier: "quick" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.result).toMatchObject({ checkId: "try1", check: "token", verdict: "allow" });
+    expect(verifySignedResult(res.body.result, signer.publicKey)).toBe(true);
+    expect(res.body.payment.priceUsd).toBe("0.005000");
+    expect(res.body.payment.hashscanUrl).toMatch(/^https:\/\/hashscan\.io\/testnet\/transaction\/0\.0\.7002-\d+-\d{9}$/);
+    expect(res.body.receiptUrl).toBe("/v1/receipts/try1");
+    expect(facilitator.settleCalls).toBe(1);
+
+    const receipt = await request(app).get("/v1/receipts/try1");
+    expect(receipt.status).toBe(200);
+    expect(receipt.body.status).toBe("pending");
+    expect(receipt.body.hcsHashscanUrl).toBeUndefined();
+
+    const state = (await request(app).get("/v1/try")).body;
+    expect(state).toMatchObject({ enabled: true, network: "hedera:testnet", remainingTodayUsd: "0.995000", capReached: false, perIpPerHour: 10 });
+  });
+
+  it("runs an address check", async () => {
+    const app = await live();
+    const res = await request(app).post("/v1/try").send({ kind: "address", subject: "0.0.1234", tier: "standard" });
+    expect(res.status).toBe(200);
+    expect(res.body.result).toMatchObject({ checkId: "try2", check: "address", tier: "standard" });
+  });
+
+  it("rejects a bad subject before spending anything", async () => {
+    const app = await live();
+    const res = await request(app).post("/v1/try").send({ kind: "token", subject: "nope" });
+    expect(res.status).toBe(400);
+    expect(facilitator.verifyCalls).toBe(0);
+  });
+
+  it("limits each IP per hour", async () => {
+    const app = await live({ perIpPerHour: 1 });
+    expect((await request(app).post("/v1/try").send({ kind: "token", subject: "0.0.429274" })).status).toBe(200);
+    const res = await request(app).post("/v1/try").send({ kind: "token", subject: "0.0.429274" });
+    expect(res.status).toBe(429);
+    expect(res.body).toMatchObject({ error: "rate_limited", scope: "try" });
+    expect(facilitator.settleCalls).toBe(1);
+  });
+
+  it("says the daily cap is reached instead of failing", async () => {
+    const app = await live({ capUsdMicro: 4000 });
+    expect((await request(app).get("/v1/try")).body).toMatchObject({ capReached: true, remainingTodayUsd: "0.004000" });
+    const res = await request(app).post("/v1/try").send({ kind: "token", subject: "0.0.429274" });
+    expect(res.status).toBe(503);
+    expect(res.body).toMatchObject({ error: "try_cap_reached", message: expect.stringMatching(/used up/) });
+    expect(facilitator.verifyCalls).toBe(0);
   });
 });
