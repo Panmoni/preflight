@@ -156,3 +156,133 @@ Prize requirements, one line each:
   transfer with the kit's own operator (`signWithOperator`), so it never reads the caller's
   key. `RETURN_BYTES` mode is what made the transaction check possible: an agent can send
   Preflight the exact bytes it is about to sign.
+
+## Partner prize: ENS
+
+Longer notes, with the same claims: [`docs/submission/ENS.md`](submission/ENS.md).
+
+ENS does two jobs in Preflight.
+
+**1. A name for the agent.** `preflight.eth` on Sepolia (ENSv2) carries text records that
+point at everything another agent needs:
+
+- `url`: the service;
+- `agent-card`: the ERC-8004 registration file at `/.well-known/agent-card.json`, with prices,
+  networks and the response-signing key;
+- `x402`: the paid endpoint;
+- `agent-registration[<ERC-7930 registry>][<agentId>] = 1`: an ENSIP-25 record that links the
+  name to Preflight's ERC-8004 entry on Hedera testnet (chain 296). The name lives on Ethereum
+  and the identity on Hedera.
+
+The agent card points back: it lists the name as an `ENS` service, and every response carries
+`X-Agent-ENS`. `pnpm ens:records --check` reads each record back through the Universal
+Resolver and fails if the name and the card disagree.
+
+Registration status: ⟨PENDING: `preflight.eth` registered and records set; link to the name in
+the Sepolia ENS app⟩.
+
+**2. Evidence about a counterparty (not live by freeze).** `lookupPrimaryName` asks the ENS
+Universal Resolver for an address's primary name, and the resolver checks that the name
+resolves back to the same address. `ensEvidence` turns the answer into verdict reasons: a
+verified name is cited with a link, no name is neutral, and a reverse record that claims a
+name it doesn't own is reported as an ignored claim. Names are untrusted text: a name with
+whitespace, control or bidi characters never reaches a verdict. This is built and tested, but
+no paid check calls it yet.
+
+The lookup is about 250 lines of TypeScript with no EVM library: the calls are ABI-encoded by
+hand and tested against vectors from viem.
+
+| What | Files | On-chain artifact |
+| --- | --- | --- |
+| Primary-name lookup, ENSIP-25 key, verdict evidence | `src/ens.ts`, `test/ens.test.ts` | — |
+| Text records built from the agent card; `ENS` service on the card | `src/identity.ts` (`ensTextRecords`) | `preflight.eth`: ⟨PENDING⟩ |
+| Print and check the records | `scripts/ens-records.ts` | — |
+
+### Feedback for ENS
+
+- **The Universal Resolver's `reverse()` is the best part.** One `eth_call` gives a name
+  verified both ways, with a typed error (`ReverseAddressMismatch`) when it isn't. It made a
+  client with no library practical.
+- **Publish the selectors.** ENSIP-23 gives the interface ID but not the 4-byte selector of
+  `reverse(bytes,uint256)` or its errors, so every hand-rolled client computes them.
+- **ENSIP-25 needs a second worked example.** The only example uses chain 1, whose ERC-7930
+  chain reference is one byte. Hedera testnet (296) takes two. An example for a chain ID above
+  255 would save a trip through the ERC-7930 spec and the CAIP-350 eip155 profile.
+- **Sepolia's move to ENSv2 is easy to miss.** The v1 controller still answers on Sepolia, but
+  the apps and the Universal Resolver resolve through v2, so a v1 registration made by mistake
+  doesn't show up. A revert or a warning on the old controller would catch it.
+- **ENSv2 registration pays in ERC-20.** The faucet ETH that Sepolia tutorials assume doesn't
+  cover it. The registrar page could say so, and where to get the mock USDC.
+- **viem's `getEnsName` calls `reverseWithGateways`, not `reverse`.** Worth a line in the docs
+  for anyone matching viem's behaviour, especially which reverts mean "no name" and which mean
+  "lookup failed".
+
+## Partner prize: ParticleCS (Bloxchain governed account)
+
+Longer notes: [`docs/bloxchain-guard.md`](bloxchain-guard.md).
+
+Preflight holds money, so its own hot key is the riskiest thing it owns. The treasury guard
+means **the agent can't drain its own treasury**, enforced on-chain:
+
+- **Vendor allowlist.** The agent can pay only listed vendors.
+- **Daily cap.** It can pay at most a set amount per UTC day.
+- **Owner and recovery behind a timelock.** Only the owner's offline key can withdraw or change
+  the limits, and those requests wait out the treasury's timelock (one day by default). The
+  recovery key can take over ownership after the same timelock.
+
+**How it uses Bloxchain.** The treasury is a Bloxchain `BasicAccount`, cloned from the
+official factory.
+
+- **Agent role.** A `RuntimeRBAC` role, `AGENT`, whose only grant is signing
+  request-and-approve for one function on one whitelisted target: `AgentSpendGuard.pay`.
+- **Allowlist.** `GuardController` registers the guard's functions and whitelists the guard as
+  their only target.
+- **Timelock.** The owner's withdrawals and limit changes go through `executeWithTimeLock`.
+- **Meta-transactions.** The agent signs EIP-712 meta-transactions and broadcasts them itself.
+
+Our contract, `AgentSpendGuard`, adds what Bloxchain doesn't have natively: a payee allowlist
+and a per-day cap. Anything else the agent tries (a plain transfer out, `pay` on another
+contract, changing the cap or the vendors) is refused by the treasury before it runs.
+
+**Honest limits.**
+
+- **It runs on Sepolia, not Hedera.** Creating the account needs about 16.2M gas, and Hedera's
+  JSON-RPC relay caps a transaction at 15M. Bloxchain lists no official deployment on Hedera.
+- **It governs native coin only.** x402 USDC payments use EIP-3009 signatures from the payer,
+  and `BasicAccount` has no ERC-1271 `isValidSignature`. So today the guard governs the
+  treasury's Sepolia ETH, not Preflight's USDC spending on Hedera. The books show the guard as
+  its own section, never mixed into the Hedera totals.
+- **Deployment status:** ⟨PENDING: deployed on Sepolia by `pnpm guard deploy`; if not by
+  freeze, say "runs locally with `pnpm guard local` and in the anvil test, not deployed"⟩.
+
+| What | Files | On-chain artifact (Sepolia) |
+| --- | --- | --- |
+| Vendor allowlist and daily cap, callable only by the treasury | `contracts/AgentSpendGuard.sol` | Guard: ⟨PENDING: address⟩ |
+| Treasury, roles, guard registration, agent payments by meta-transaction | `src/guard/bloxchain.ts`, `scripts/guard.ts` | Treasury: ⟨PENDING: address⟩ |
+| A paid listed vendor, an unlisted vendor refused, an over-cap payment refused | `scripts/guard.ts` (`pnpm guard local`, `pnpm guard deploy`) | ⟨PENDING: one link each⟩ |
+| Both refusals, a direct transfer, a cap change by the agent, a timelocked withdrawal | `test/bloxGuard.test.ts` | — |
+| The guard's cap, today's spend and balance in the public books | `src/guard/status.ts`, `src/app.ts` (`treasuryGuard` in `/v1/ledger`) | — |
+
+### Feedback for Bloxchain
+
+1. **`cloneBlox` needs about 16.2M gas.** That rules out Hedera, with its 15M cap per
+   transaction, and any chain with a similar limit. A lighter `initialize`, for example lazy
+   definition loading, would open those chains.
+2. **No native per-period spend limit or payee allowlist.** Native transfers are not gated,
+   and `ATTACHED_PAYMENT_RECIPIENT_SELECTOR` is disabled in `BasicAccount`. Spend limits are
+   the first thing an agent treasury needs, so a built-in rate-limit guard would cover most
+   agent use cases.
+3. **The hook slots are never called.** `setHook` and `getHooks` exist, but nothing in
+   `BasicAccount` calls a hook, so they can't enforce a limit.
+4. **A failed inner call does not revert the outer transaction.** It is recorded as `FAILED`.
+   That is sensible but easy to miss: `assertInnerSuccess` passes on a receipt with no
+   Bloxchain record at all, which is how an out-of-gas config batch first looked like a
+   success. Throwing on an empty receipt would catch that.
+5. **The SDK's default gas envelope (2M) is too small for multi-action config batches.** Our
+   guard batch (six actions) used about 2.8M gas and our role batch (eight actions) about
+   3.4M on anvil. A per-action estimate would help.
+6. **Grants were easy to get wrong.** Separate sign and execute grants per role, plus a grant
+   on `requestAndApproveExecution` itself, took reading the sanity scripts. A worked "agent
+   wallet with one allowed call" example would save every agent team that time.
+7. **`AccountBlox` naming.** The talk and older material say `AccountBlox`, but the shipped
+   contract is `BasicAccount`, and the changelog renamed the old example to `TestAccount`.
