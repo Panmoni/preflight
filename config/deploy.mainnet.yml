@@ -30,5 +30,8 @@ env:
     # never the testnet topic, which a mainnet client cannot post to.
     HCS_TOPIC_ID: <%= ENV.fetch("MAINNET_HCS_TOPIC_ID", "").to_json %>
     HCS_OPERATOR_ID: <%= ENV.fetch("MAINNET_HCS_OPERATOR_ID", "").to_json %>
+    # Try a check pays on testnet only, and the boot refuses a demo buyer on mainnet, so never
+    # inherit the testnet one. DEMO_PRIVATE_KEY stays empty in .kamal/secrets.mainnet.
+    DEMO_ACCOUNT_ID: ""
     # The balance alert cannot be off on mainnet; the service refuses to boot without it.
     BALANCE_CHECK_INTERVAL_MIN: 15
