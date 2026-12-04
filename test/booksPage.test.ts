@@ -1,7 +1,8 @@
 // Runs the dashboard's inline script against stubbed /v1/books responses in a minimal DOM:
 // only the calls the script makes (createElement, createTextNode, append, textContent).
 import { afterEach, describe, expect, it } from "vitest";
-import { BOOKS_PAGE_HTML } from "../src/booksPage.js";
+import { createHash } from "node:crypto";
+import { BOOKS_PAGE_HTML, booksPageCsp } from "../src/booksPage.js";
 
 class FakeNode {}
 class FakeText extends FakeNode {
@@ -137,5 +138,24 @@ describe("books page script", () => {
       "https://hashscan.io/testnet/transaction/0.0.7002-1796292000-000000005",
       "https://hashscan.io/testnet/topic/0.0.5001",
     ]);
+  });
+});
+
+describe("Try a check on the books page (PAN-588)", () => {
+  const scripts = [...BOOKS_PAGE_HTML.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
+
+  it("has the form: token or account, Quick or Standard", () => {
+    expect(BOOKS_PAGE_HTML).toContain('<form id="try-form">');
+    expect(BOOKS_PAGE_HTML).toMatch(/<option value="token">[\s\S]*<option value="address">/);
+    expect(BOOKS_PAGE_HTML).toMatch(/<option value="quick">Quick<\/option><option value="standard">Standard<\/option>/);
+  });
+
+  it("pins every inline script by hash, and each one parses", () => {
+    expect(scripts).toHaveLength(2);
+    const csp = booksPageCsp([]);
+    for (const s of scripts) {
+      expect(csp).toContain(`'sha256-${createHash("sha256").update(s).digest("base64")}'`);
+      expect(() => new Function(s)).not.toThrow();
+    }
   });
 });
