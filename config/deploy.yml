@@ -71,6 +71,12 @@ env:
     HOSTING_INVOICE_LINE: <%= ENV.fetch("HOSTING_INVOICE_LINE", "").to_json %>
     HCS_TOPIC_ID: <%= ENV.fetch("HCS_TOPIC_ID", "").to_json %>
     HCS_OPERATOR_ID: <%= ENV.fetch("HCS_OPERATOR_ID", "").to_json %>
+    # Try a check (PAN-588): the demo buyer's testnet account. With DEMO_PRIVATE_KEY it turns the
+    # form on; it must also be in BUILDER_ACCOUNT_IDS. Empty, with an empty key, keeps the form off.
+    DEMO_ACCOUNT_ID: <%= ENV.fetch("DEMO_ACCOUNT_ID", "").to_json %>
+    # Empty keeps the service defaults: a $1 daily budget and 10 checks per visitor per hour.
+    TRY_DAILY_CAP_USD: <%= ENV.fetch("TRY_DAILY_CAP_USD", "").to_json %>
+    TRY_PER_IP_PER_HOUR: <%= ENV.fetch("TRY_PER_IP_PER_HOUR", "").to_json %>
     DAILY_FIXED_COST_USD: "0.50"
     MIN_HBAR: 5
     BALANCE_CHECK_INTERVAL_MIN: 15
@@ -90,6 +96,8 @@ env:
     # topic has one. Leave both empty until HCS_TOPIC_ID is set; messages queue meanwhile.
     - HCS_OPERATOR_KEY
     - HCS_SUBMIT_KEY
+    # Try a check's demo buyer pays from this key (testnet only); empty with DEMO_ACCOUNT_ID.
+    - DEMO_PRIVATE_KEY
 
 logging:
   driver: journald
