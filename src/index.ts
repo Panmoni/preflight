@@ -46,6 +46,18 @@ if (payingKey) {
 // Try a check's demo buyer (PAN-588) pays from DEMO_PRIVATE_KEY on this server, so its key gets the
 // same check: it may never be this instance's or the main agent's paying key.
 const tryConfig = loadTryConfig(process.env, config);
+if (tryConfig) {
+  // Compared offline as well, so a mirror outage cannot hide a demo key reused from this server's
+  // paying, HCS or signing key. The messages call the demo key "the paying key": it is the demo's.
+  if (payingKey && Buffer.from(tryConfig.key.toBytesRaw()).equals(Buffer.from(payingKey.toBytesRaw()))) {
+    throw new Error("DEMO_PRIVATE_KEY is PREFLIGHT_PRIVATE_KEY; the demo buyer needs its own key");
+  }
+  assertHcsKeysNotPayingKey(tryConfig.key);
+  assertSigningKeyNotPayingKey(tryConfig.key);
+  if (config.hcs && Number(config.hcs.operatorId.split(".")[2]) === Number(tryConfig.accountId.split(".")[2])) {
+    throw new Error("DEMO_ACCOUNT_ID is HCS_OPERATOR_ID; the demo buyer needs its own account");
+  }
+}
 const serverKeys = [
   ...(config.hcs ? hcsKeyList() : []),
   ...(config.signingPrivateKey ? [signingKeyForCheck(config.signingPrivateKey)] : []),

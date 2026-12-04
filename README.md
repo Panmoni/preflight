@@ -362,6 +362,9 @@ payment on HashScan, and the HCS receipt once its batch posts (within about 10 m
 - `GET /v1/try` reports whether the form is on and what the budget has left; `POST /v1/try`
   takes `{ "kind": "token" | "address", "subject": "0.0.429274", "tier": "quick" | "standard" }`.
   Unset `DEMO_ACCOUNT_ID` and `DEMO_PRIVATE_KEY` and the form says it is off.
+- **What it costs the agent.** A demo check is served like any other, so its LLM call (Standard)
+  and its share of the HCS receipt post are real costs in the books and in the hourly spend cap,
+  against builder revenue that is never counted. The daily budget bounds them.
 
 ## Published on HCS
 
