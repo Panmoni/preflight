@@ -14,6 +14,10 @@
 // The cap is fixed when the hour's row is first written, so a changed
 // SPEND_CAP_USD_PER_HOUR applies from the next hour.
 //
+// A caller may pass its own window instead of the hour. The Try a check demo buyer (PAN-588)
+// keys a daily cap as "try:<UTC day>", a key the hourly windows can never take, so its
+// spending and the agent's own outbound cap never share a row.
+//
 // A debit is never refunded. A purchase that fails after its debit still counts
 // toward the hour, which errs toward spending less.
 
@@ -25,7 +29,7 @@ export class SpendCapExceeded extends Error {
     readonly costUsdMicro: number,
     readonly remainingUsdMicro: number,
   ) {
-    super(`spend cap reached for the hour from ${windowStart}: cost ${costUsdMicro} micro-USD, remaining ${remainingUsdMicro}`);
+    super(`spend cap reached for the window from ${windowStart}: cost ${costUsdMicro} micro-USD, remaining ${remainingUsdMicro}`);
     this.name = "SpendCapExceeded";
   }
 }
@@ -50,7 +54,12 @@ export interface SpendCap {
   status(): SpendCapStatus;
 }
 
-export function createSpendCap(db: Db, capUsdMicro: number, now: () => Date = () => new Date()): SpendCap {
+export function createSpendCap(
+  db: Db,
+  capUsdMicro: number,
+  now: () => Date = () => new Date(),
+  windowOf: (at: Date) => string = hourWindow,
+): SpendCap {
   if (!Number.isSafeInteger(capUsdMicro) || capUsdMicro < 0) throw new Error("spend cap must be a non-negative integer micro-USD");
   const ensureWindow = db.prepare("INSERT OR IGNORE INTO spend_cap (window_start, cap_usd_micro) VALUES (?, ?)");
   const debit = db.prepare(
@@ -75,7 +84,7 @@ export function createSpendCap(db: Db, capUsdMicro: number, now: () => Date = ()
       // Inside a caller's transaction, a later rollback would refund a debit whose money
       // already moved. The debit must commit on its own, before the spend.
       if (db.isTransaction) throw new Error("spend cap debit must not run inside an open transaction");
-      const windowStart = hourWindow(now());
+      const windowStart = windowOf(now());
       ensureWindow.run(windowStart, capUsdMicro);
       if (debit.run(costUsdMicro, windowStart, costUsdMicro).changes === 1) {
         console.log(JSON.stringify({ at: new Date().toISOString(), level: "info", event: "spend_cap_debited", windowStart, costUsdMicro, purpose }));
@@ -95,6 +104,6 @@ export function createSpendCap(db: Db, capUsdMicro: number, now: () => Date = ()
       );
       throw new SpendCapExceeded(windowStart, costUsdMicro, remaining);
     },
-    status: () => statusFor(hourWindow(now())),
+    status: () => statusFor(windowOf(now())),
   };
 }
