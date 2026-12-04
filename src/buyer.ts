@@ -121,7 +121,7 @@ export function createAgentPaymentClient(network: HederaNetwork, payer: string, 
  * The ID of the transaction in a signed payload, after checking it moves exactly the
  * term's amount of the term's asset from the payer to the payee and nothing else.
  */
-function signedTransfer(payload: PaymentPayload, term: PaymentRequirements, payer: string): string {
+export function signedTransfer(payload: PaymentPayload, term: PaymentRequirements, payer: string): string {
   const tx = inspectHederaTransaction(extractTransactionFromPayload(payload.payload as unknown as ExactHederaPayloadV2));
   const legs = tx.tokenTransfers[term.asset] ?? [];
   const amount = BigInt(term.amount);
