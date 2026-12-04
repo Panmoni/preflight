@@ -21,6 +21,7 @@ The secrets manager supplies these when you run Kamal (for example
 | `NTFY_TOKEN` | ntfy access token, if the topic needs one (may be empty) |
 | `HCS_OPERATOR_KEY` | Key of `HCS_OPERATOR_ID`, which pays HCS fees; empty until the topic exists. Never the signing key: the service refuses to boot if it or `HCS_SUBMIT_KEY` is |
 | `HCS_SUBMIT_KEY` | The topic's submit key, if it has one (may be empty) |
+| `DEMO_PRIVATE_KEY` | Key of the demo buyer that pays for Try a check (PAN-588), testnet only; empty keeps the form off |
 | `CLOUDFLARE_ORIGIN_CERT_PEM` | Cloudflare Origin CA certificate for the hostname, full PEM |
 | `CLOUDFLARE_ORIGIN_KEY_PEM` | Its private key, full PEM |
 
@@ -29,6 +30,13 @@ These per-deploy values are public, and each is optional until it exists: `BUILD
 `HOSTING_PROVIDER`, `HOSTING_INVOICE_LINE`, `HCS_TOPIC_ID` and `HCS_OPERATOR_ID` (see
 `env.example`). `PUBLIC_BASE_URL` is set
 from `PREFLIGHT_HOSTNAME`.
+
+Try a check turns on when `DEMO_ACCOUNT_ID` and `DEMO_PRIVATE_KEY` are both set, and
+`DEMO_ACCOUNT_ID` must also be in `BUILDER_ACCOUNT_IDS`, or the service refuses to boot.
+`TRY_DAILY_CAP_USD` (default 1) and `TRY_PER_IP_PER_HOUR` (default 10) are optional. Keep
+the demo account above a day's budget in testnet USDC. After a deploy, `GET /v1/try` reports
+`"enabled": true`. The mainnet service never carries a demo buyer: its config pins both
+values empty.
 
 Set the Cloudflare zone's SSL mode to **Full (strict)**, so Cloudflare checks the origin
 certificate.
