@@ -159,6 +159,8 @@ const TRY_SCRIPT = `
   const link = (url, text) => { if (typeof url !== "string" || !url.startsWith("https://")) return el("span", text); const a = el("a", text); a.href = url; a.rel = "noopener noreferrer"; a.target = "_blank"; return a; };
   const sec = $("try"), form = $("try-form"), kind = $("try-kind"), subject = $("try-subject"), tier = $("try-tier"), go = $("try-go"), note = $("try-note"), out = $("try-out");
   if (!sec) return;
+  // Each submit bumps this, so a receipt poll for an earlier check stops.
+  let gen = 0;
 
   function showState(s) {
     sec.hidden = false;
@@ -177,7 +179,8 @@ const TRY_SCRIPT = `
     try { const r = await fetch("/v1/try", { headers: { accept: "application/json" } }); if (r.ok) showState(await r.json()); } catch (err) { /* the books still load */ }
   }
 
-  function pollReceipt(url, node, tries) {
+  function pollReceipt(url, node, tries, mine) {
+    if (mine !== gen) return;
     if (!/^\\/v1\\/receipts\\/[A-Za-z0-9-]{1,64}$/.test(url || "")) { node.textContent = "No receipt for this check."; return; }
     fetch(url, { headers: { accept: "application/json" } }).then((r) => r.ok ? r.json() : null).then((rc) => {
       const b = rc && rc.batch;
@@ -188,13 +191,17 @@ const TRY_SCRIPT = `
         return;
       }
       node.textContent = rc && rc.status === "sealed" ? "HCS receipt: sealed into a batch, waiting to post…" : "HCS receipt: waiting for the next batch (posted within about 10 minutes)…";
-      if (tries > 0) setTimeout(() => pollReceipt(url, node, tries - 1), 20000);
+      if (tries > 0) setTimeout(() => pollReceipt(url, node, tries - 1, mine), 20000);
       else node.textContent += " Still waiting; check " + url + " later.";
-    }, () => { if (tries > 0) setTimeout(() => pollReceipt(url, node, tries - 1), 20000); });
+    }).catch(() => {
+      if (tries > 0) setTimeout(() => pollReceipt(url, node, tries - 1, mine), 20000);
+      else node.textContent = "HCS receipt: could not be read; check " + url + " later.";
+    });
   }
 
-  function showResult(b) {
-    const r = b.result || {};
+  function showResult(b, mine) {
+    if (!b || !b.result || !b.payment) { out.replaceChildren(el("p", "Preflight's answer could not be read.", "neg")); return; }
+    const r = b.result;
     const subj = r.token ? [r.token.symbol, r.token.name, r.token.id].filter(Boolean).join(" · ") : r.account ? (r.account.id || r.account.evmAddress) : "";
     const v = el("p", null);
     v.append(el("span", String(r.verdict).toUpperCase(), "verdict " + (r.verdict === "allow" ? "pos" : r.verdict === "block" ? "neg" : "")),
@@ -206,28 +213,34 @@ const TRY_SCRIPT = `
     const receipt = el("p", "HCS receipt: waiting for the next batch…", "muted");
     out.replaceChildren(v, el("h3", "Reasons"), reasons, el("h3", "Evidence"), evidence.children.length ? evidence : el("p", "None listed.", "muted"), pay, receipt,
       el("p", "Check " + r.checkId + ", signed by Preflight's key " + (r.signature ? r.signature.publicKey : "—") + ".", "muted"));
-    pollReceipt(b.receiptUrl, receipt, 45);
+    pollReceipt(b.receiptUrl, receipt, 45, mine);
   }
 
   kind.addEventListener("change", () => { subject.placeholder = kind.value === "token" ? "token ID, like 0.0.429274" : "account ID like 0.0.1234, or a 0x address"; });
 
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    const mine = ++gen;
     go.disabled = true; go.textContent = "Paying and checking…";
     out.replaceChildren(el("p", "The demo agent is paying Preflight over x402 on testnet. This takes a few seconds.", "muted"));
     try {
       const res = await fetch("/v1/try", { method: "POST", headers: { "content-type": "application/json", accept: "application/json" },
         body: JSON.stringify({ kind: kind.value, subject: subject.value.trim(), tier: tier.value }) });
       const body = await res.json().catch(() => ({}));
-      if (res.ok) { showResult(body); }
+      if (res.ok) { showResult(body, mine); }
       else {
-        const p = el("p", body.message || "The check failed (HTTP " + res.status + ").", "neg");
-        if (body.payment) { p.append(el("span", " The payment was signed: ")); p.append(link(body.payment.hashscanUrl, "look it up on HashScan")); }
+        // A 5xx with no JSON is a proxy that gave up waiting: the check may still have run and been paid.
+        const lost = !body.error && res.status >= 500;
+        const p = el("p", body.message || (lost ? "The answer was lost on the way back (HTTP " + res.status + "). The check may still have run and been paid; today's budget below shows it." : "The check failed (HTTP " + res.status + ")."), "neg");
+        if (body.payment && body.payment.settled === false) p.append(el("span", " Nothing was charged: Preflight cancelled the signed payment."));
+        else if (body.payment) { p.append(el("span", " The payment was signed and may still settle: ")); p.append(link(body.payment.hashscanUrl, "look it up on HashScan")); }
         out.replaceChildren(p);
       }
     } catch (err) {
       out.replaceChildren(el("p", "Could not reach Preflight: " + err.message, "neg"));
     }
+    // Re-enabled here, so a failed refresh never leaves it stuck; refresh disables it again at the cap.
+    go.disabled = false; go.textContent = "Try a check";
     await refresh();
   });
 
