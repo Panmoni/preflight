@@ -32,6 +32,9 @@ proxy:
   # Keep Cloudflare's X-Forwarded-For. kamal-proxy drops it by default under TLS, which
   # would make every request look like it came from a Cloudflare edge IP.
   forward_headers: true
+  # Try a check (PAN-588) makes two loopback calls of up to 60s each; kamal-proxy's 30s default
+  # would cut the visitor off while the demo agent still pays.
+  response_timeout: 130
   ssl:
     certificate_pem: CLOUDFLARE_ORIGIN_CERT_PEM
     private_key_pem: CLOUDFLARE_ORIGIN_KEY_PEM
