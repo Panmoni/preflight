@@ -60,6 +60,29 @@ Dec 3, 2026, with `@bloxchain/contracts` 2.0.0:
 
 So the treasury runs on Sepolia, where Bloxchain's official factory is already deployed.
 
+### Gas on Sepolia
+
+Sepolia's gas repricing (Glamsterdam) makes storage writes several times dearer, so the
+anvil numbers don't carry over. Measured on Dec 5, 2026 by simulating the whole
+`pnpm guard deploy` flow against Sepolia (`eth_simulateV1`, nothing sent):
+
+| Step | Gas used on Sepolia | Limit we send |
+|---|---|---|
+| Clone the account | 76.74M (matches other teams' clones on-chain) | 100M |
+| Deploy the guard | 3.24M | 8M |
+| Guard config batch | 12.46M | 30M |
+| Role config batch | 15.00M | 30M |
+| `agentPay`, paid / refused | 1.82M / 1.52M | 4M |
+
+The first live run failed here: it sent the clone at the 16.7M cap, `initialize` ran out of
+gas, and the factory reverted `OperationFailed` (`0x0364eed2`) in simulation, before any
+transaction. `src/guard/bloxchain.ts` now takes the clone limit from Bloxchain's
+per-network declaration and switches every other limit to a Sepolia profile.
+
+Some public RPC backends still run Sepolia's clone with old gas prices or cap `eth_call`
+gas; they answer `OperationFailed` too. `pnpm guard deploy` says so, and nothing is spent:
+retry, or set `GUARD_RPC_URL` to another Sepolia RPC.
+
 ## Run it
 
 - **`pnpm guard local`** runs the whole story on a local anvil chain, with no keys:
@@ -99,9 +122,11 @@ The guard adds what Bloxchain doesn't have natively: a payee allowlist and a per
 
 **Feedback for the Bloxchain team:**
 
-1. **`cloneBlox` needs about 16.2M gas.** That rules out Hedera, with its 15M cap per
-   transaction, and any chain with a similar limit. A lighter `initialize`, for example lazy
-   definition loading, would open those chains.
+1. **`cloneBlox` needs about 16.2M gas, and 76.7M on Sepolia since its repricing.** That
+   rules out Hedera, with its 15M cap per transaction, and any chain with a similar limit. A
+   lighter `initialize`, for example lazy definition loading, would open those chains. On
+   Sepolia, an out-of-gas `initialize` surfaces only as the factory's bare `OperationFailed`;
+   bubbling the inner revert, or naming out-of-gas, would point at the cause at once.
 2. **No native per-period spend limit or payee allowlist.** Native transfers are not gated,
    and `ATTACHED_PAYMENT_RECIPIENT_SELECTOR` is disabled in `BasicAccount`. Spend limits are
    the first thing an agent treasury needs, so a built-in rate-limit guard would cover most
@@ -114,7 +139,8 @@ The guard adds what Bloxchain doesn't have natively: a payee allowlist and a per
    success. Throwing on an empty receipt would catch that.
 5. **The SDK's default gas envelope (2M) is too small for multi-action config batches.** Our
    guard batch (six actions) used about 2.8M gas and our role batch (eight actions) about
-   3.4M, measured as whole-transaction gas on anvil. A per-action estimate would help.
+   3.4M on anvil, and 12.5M and 15.0M on Sepolia. A per-action estimate, or per-network
+   overlays like the factory's, would help.
 6. **Grants were easy to get wrong.** Separating sign and execute grants per role, and
    needing a grant on `requestAndApproveExecution` itself, took reading the sanity scripts. A
    worked "agent wallet with one allowed call" example in the docs would save every agent

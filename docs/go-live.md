@@ -307,6 +307,9 @@ All commands run from the repo root.
   4. `scripts/go-live.sh --apply --step 16`: runs `pnpm guard deploy`, stores the four
      public `GUARD_*` values in `testnet.env`, and redeploys. `config/deploy.yml` passes
      `GUARD_RPC_URL` as a secret and the other three in the clear; mainnet leaves them empty.
+- **If it fails.** `cloneBlox reverted OperationFailed in simulation; nothing was sent` means
+  the RPC ran the clone with too little gas. Rerun step 16; if it repeats, set `GUARD_RPC_URL`
+  in `.env.guard` to `https://sepolia.gateway.tenderly.co` and rerun.
 - **Verify.** The deploy output links each payment and refusal on Sepolia Etherscan, and the
   live `/v1/ledger` shows `treasuryGuard` with its cap, today's spend and the balance.
 - **Closes.** PAN-572, once the prize page is read.
