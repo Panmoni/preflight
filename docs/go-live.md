@@ -429,6 +429,10 @@ All commands run from the repo root.
   work by 09:00 ET Dec 6, else **Partner Prizes only**. The form accepts placeholders and edits
   until 12:00 ET: **click Submit after every editing session**. Afterwards, post on X tagging
   ETHGlobal.
+- **Before submitting, redeploy testnet.** ⚙️ `scripts/go-live.sh deploy --run` (step 10,
+  forced). The bare domain answers 404 until the PAN-597 redirect to `/books` is live, and the
+  ENS `url` record and the agent card's `web` service both point there. Verify:
+  `curl -sI https://$PREFLIGHT_HOSTNAME/` answers 302 to `/books`.
 - **Before submitting.** 🖐 Read the signed-in Hedera prize page and paste the per-track
   qualification text into PAN-545; the deadline and video rules are already settled by the
   event schedule and the Dec 5 organizer email.
