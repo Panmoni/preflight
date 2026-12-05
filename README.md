@@ -51,7 +51,8 @@ is `preflight-agent`.
 
 ## Live
 
-Each value is filled in as it goes live. "Pending" names what produces it.
+Each value is filled in as it goes live. "Pending" names what produces it. The steps that
+produce them, in order: [docs/go-live.md](docs/go-live.md) (`scripts/go-live.sh status` checks each).
 
 | What | Value |
 | --- | --- |
@@ -626,7 +627,8 @@ registration's outcome is unclear (a timeout, a partial result), it records the 
 `data/hol-register-attempt.json`, prints links to check, and refuses `--send` until you delete
 that file.
 
-Deploying to the VPS with Kamal: [docs/deploy.md](docs/deploy.md).
+Deploying to the VPS with Kamal: [docs/deploy.md](docs/deploy.md). Every go-live step, in order:
+[docs/go-live.md](docs/go-live.md).
 
 ### ENS: `preflight.eth`
 
