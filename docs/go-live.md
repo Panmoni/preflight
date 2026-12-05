@@ -12,6 +12,9 @@ scripts/go-live.sh --apply --step 11
 scripts/go-live.sh --apply --from 10
 ```
 
+The first PAN-592 version's subcommands still work: `usdc-associate` (step 7), `deploy`
+(step 10, forced), `first-purchase` (step 13), with `--run` for `--apply`.
+
 The script re-runs itself under `infisical run --env=prod` (set `GO_LIVE_ENV` for another
 environment), so every variable named below comes from Infisical. It prints commands with
 variable names, never values. A step whose check already passes is skipped; `--force` runs it
@@ -36,7 +39,7 @@ for 09:00 ET (PAN-590). Live judging, if picked as a finalist, is Mon Dec 7 12:0
 | 10 | Deploy the testnet service | PAN-569 | ⚙️ |
 | 11 | Paid smoke call to the live box | PAN-569, PAN-546 | ⚙️ |
 | 12 | Turn on Try a check | PAN-591 | ⚙️🖐 |
-| 13 | First x402 data purchase | PAN-592 (PAN-576) | ⚙️ |
+| 13 | First x402 data purchase | PAN-592 (PAN-576) | ⚙️🖐 |
 | 14 | Register the ERC-8004 identity | PAN-574 | ⚙️ |
 | 15 | List Preflight in the HOL directory | PAN-574 | ⚙️ |
 | 16 | Deploy the Bloxchain guard on Sepolia | PAN-572 | 🖐⚙️ |
@@ -231,23 +234,33 @@ All commands run from the repo root.
   link.
 - **Closes.** PAN-591.
 
-## 13. First x402 data purchase ⚙️
+## 13. First x402 data purchase ⚙️🖐
 
-- **What.** The agent buys hbar402's `token-snapshot` of testnet USDC ($0.003) from its own
-  account, booked as a `cost` row.
+- **What.** The testnet service buys hbar402's token snapshot ($0.003–0.005) from the agent's own
+  account on every Standard token check, and books it as a `cost` row. It does this once its
+  deploy carries `PREFLIGHT_PRIVATE_KEY` (on `main` since PAN-592; mainnet never reads it). How
+  and when it buys: [sellers](sellers.md).
 - **Why.** R4, a hard prize requirement (PAN-592; PAN-576 holds the same criteria).
-- **Do.** `scripts/go-live.sh --apply --step 13`, which runs the compiled `pnpm buy` inside the
-  live container, so the row lands in the live database:
+- **Needs.** Steps 7, 8 and 10 (agent associated and funded, deploy with the key; the boot log
+  shows `x402_data_buying` with `enabled: true`), and step 12 (Try a check on).
+- **Do.** `scripts/go-live.sh --apply --step 13` runs one Standard token check through Try a
+  check:
   ```sh
-  kamal app exec --reuse -e "PREFLIGHT_PRIVATE_KEY:$PREFLIGHT_PRIVATE_KEY" \
-    "node dist/scripts/buy.js token-snapshot 0.0.429274"
+  curl -fsS -X POST "https://$PREFLIGHT_HOSTNAME/v1/try" -H "content-type: application/json" \
+    -d '{"kind":"token","subject":"0.0.429274","tier":"standard"}'
   ```
-  The paying key reaches the box for this one command only. A non-zero exit prints the signed
-  transaction ID: look it up on HashScan before retrying, since a timeout can still settle.
-- **Verify.** `/v1/ledger` shows a `cost` row paid to hbar402 (`0.0.9841120`) with a transaction.
-  Add its HashScan link to the submission's R4 evidence.
-- **Still manual.** PAN-592 also asks for a post in the Hedera Discord looking for more
-  Hedera-settled data sellers.
+  No cost row? Check `kamal app logs` for `paid_holders_failed`. `pnpm buy` remains for testing a
+  seller by hand.
+- **Verify.** `/v1/ledger` shows a `cost` row paid to hbar402 (`0.0.9841120`) with a transaction,
+  purpose `x402 data for the token check: hbar402:token-snapshot`. Add its HashScan link to the
+  submission's R4 evidence.
+- 🖐 **Discord.** Ask the Hedera Discord (`#x402` or `#developer-general`) for other
+  Hedera-settled data sellers:
+
+  > Building Preflight, an x402 risk-check agent on Hedera for ETHGlobal Agentic Markets. It
+  > buys its own inputs over x402 on Hedera, today hbar402's token snapshot. Does anyone sell
+  > Hedera-settled data an agent could use for token, account or transaction risk (labels,
+  > holder data, transfer history, sanctions)? Testnet or mainnet, USDC terms preferred.
 - **Closes.** PAN-592 and PAN-576.
 
 ## 14. Register the ERC-8004 identity ⚙️
@@ -429,9 +442,6 @@ Found while compiling this list; each needs a decision or a small change.
 - **No command creates the HCS topic** (step 5).
 - **PAN-576 and PAN-592 hold the same purchase.** PAN-547 moved its criteria to PAN-592;
   PAN-576 was opened earlier with the same ones. Step 13 closes both.
-- **`pnpm buy` cannot reach the live database from a laptop.** PAN-576 says to run it "locally
-  against the same `DATABASE_PATH`"; the database lives in the container's volume. Step 13 runs
-  the compiled script in the container instead. That path is untested.
 - **Demo buyer.** PAN-543's comment makes the demo agent pay from the test buyer; PAN-591's
   `docs/deploy.md` asks for a demo key used nowhere else. Step 2 gives it its own account.
 - **Label set version.** The README shows v1; `docs/submission.md` uses v2, the current
