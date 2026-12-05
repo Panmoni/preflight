@@ -31,12 +31,19 @@ These per-deploy values are public, and each is optional until it exists: `BUILD
 `env.example`). `PUBLIC_BASE_URL` is set
 from `PREFLIGHT_HOSTNAME`.
 
-Try a check turns on when `DEMO_ACCOUNT_ID` and `DEMO_PRIVATE_KEY` are both set, and
-`DEMO_ACCOUNT_ID` must also be in `BUILDER_ACCOUNT_IDS`, or the service refuses to boot.
-`TRY_DAILY_CAP_USD` (default 1) and `TRY_PER_IP_PER_HOUR` (default 10) are optional. Keep
-the demo account above a day's budget in testnet USDC. After a deploy, `GET /v1/try` reports
-`"enabled": true`. The mainnet service never carries a demo buyer: its config pins both
-values empty.
+Try a check (PAN-588) also reads `DEMO_ACCOUNT_ID`, `TRY_DAILY_CAP_USD` and
+`TRY_PER_IP_PER_HOUR`, all public. It turns on when `DEMO_ACCOUNT_ID` and `DEMO_PRIVATE_KEY`
+are both set; set both or neither. `DEMO_ACCOUNT_ID` must be in `BUILDER_ACCOUNT_IDS`, and
+the demo buyer may not reuse this instance's account or its paying, HCS or signing key; the
+service refuses to boot otherwise. Make `DEMO_PRIVATE_KEY` a fresh key used nowhere else, on
+any network: Hedera keys work on mainnet too, and nothing here compares it with the mainnet
+keys. `TRY_DAILY_CAP_USD` (default 1) and `TRY_PER_IP_PER_HOUR` (default 10) are optional.
+The day's cap is fixed at its first check, so a new `TRY_DAILY_CAP_USD` applies from the
+next 00:00 UTC; to stop spending at once, empty both `DEMO_*` values and redeploy. The
+facilitator pays the network fees, so the demo account needs only testnet USDC; keep at
+least a day's budget in it. After a deploy, `GET /v1/try` reports `"enabled": true`. The
+mainnet service never carries a demo buyer: `config/deploy.mainnet.yml` and
+`.kamal/secrets.mainnet` pin both values empty.
 
 Set the Cloudflare zone's SSL mode to **Full (strict)**, so Cloudflare checks the origin
 certificate.
