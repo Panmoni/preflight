@@ -33,5 +33,11 @@ env:
     # Try a check pays on testnet only, and the boot refuses a demo buyer on mainnet, so never
     # inherit the testnet one. DEMO_PRIVATE_KEY stays empty in .kamal/secrets.mainnet.
     DEMO_ACCOUNT_ID: ""
+    # preflight.eth's records point at the testnet card and agent ID, so mainnet does not claim
+    # the name. The Sepolia treasury guard governs the testnet agent's spending, not mainnet's.
+    ENS_NAME: ""
+    GUARD_CHAIN_ID: ""
+    GUARD_ACCOUNT_ADDRESS: ""
+    GUARD_CONTRACT_ADDRESS: ""
     # The balance alert cannot be off on mainnet; the service refuses to boot without it.
     BALANCE_CHECK_INTERVAL_MIN: 15

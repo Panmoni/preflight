@@ -77,6 +77,19 @@ env:
     # Empty keeps the service defaults: a $1 daily budget and 10 checks per visitor per hour.
     TRY_DAILY_CAP_USD: <%= ENV.fetch("TRY_DAILY_CAP_USD", "").to_json %>
     TRY_PER_IP_PER_HOUR: <%= ENV.fetch("TRY_PER_IP_PER_HOUR", "").to_json %>
+    # Preflight's ENS name on Sepolia (PAN-577): the agent card's ENS service and X-Agent-ENS.
+    ENS_NAME: <%= ENV.fetch("ENS_NAME", "").to_json %>
+    ENS_NETWORK: <%= ENV.fetch("ENS_NETWORK", "").to_json %>
+    # Treasury guard (PAN-572): set all three with GUARD_RPC_URL, or none. /v1/ledger shows it.
+    GUARD_CHAIN_ID: <%= ENV.fetch("GUARD_CHAIN_ID", "").to_json %>
+    GUARD_ACCOUNT_ADDRESS: <%= ENV.fetch("GUARD_ACCOUNT_ADDRESS", "").to_json %>
+    GUARD_CONTRACT_ADDRESS: <%= ENV.fetch("GUARD_CONTRACT_ADDRESS", "").to_json %>
+    # Payers who agreed to be named on /books, as account=name pairs.
+    BOOKS_PUBLIC_PAYERS: <%= ENV.fetch("BOOKS_PUBLIC_PAYERS", "").to_json %>
+    # The books page shows each peer's books beside its own. Each instance drops its own origin,
+    # so one list of both serves testnet and mainnet. Unset, it is built from both hostnames once
+    # PREFLIGHT_MAINNET_HOSTNAME exists.
+    BOOKS_PEER_URLS: <%= ENV.fetch("BOOKS_PEER_URLS") { ENV["PREFLIGHT_MAINNET_HOSTNAME"].to_s.empty? ? "" : "https://#{ENV.fetch("PREFLIGHT_HOSTNAME")},https://#{ENV["PREFLIGHT_MAINNET_HOSTNAME"]}" }.to_json %>
     DAILY_FIXED_COST_USD: "0.50"
     MIN_HBAR: 5
     BALANCE_CHECK_INTERVAL_MIN: 15
@@ -101,6 +114,10 @@ env:
     # The testnet agent account's key (R4, PAN-592): Standard token checks buy their holder data
     # over x402 with it. Empty turns buying off. Mainnet never buys and keeps it empty.
     - PREFLIGHT_PRIVATE_KEY
+    # RPC URLs often carry a provider key, so both travel as secrets. ENS_RPC_URL is the
+    # counterparty lookup (no paid check calls it yet, PAN-589); GUARD_RPC_URL reads the guard.
+    - ENS_RPC_URL
+    - GUARD_RPC_URL
 
 logging:
   driver: journald
