@@ -7,7 +7,7 @@ counterparty, it asks Preflight for a risk verdict and pays a fraction of a cent
 
 Built for ETHGlobal Agentic Markets (Dec 3–6, 2026), From Scratch track.
 
-- **Live:** [preflight.panmoni.com](https://preflight.panmoni.com) (Hedera testnet), with a free Try a check at [/books](https://preflight.panmoni.com/books)
+- **Live:** [preflight.panmoni.com/books](https://preflight.panmoni.com/books) (Hedera testnet): the agent's books and a free Try a check
 - **Agent Kit plugin on npm:** [`preflight-agent`](https://www.npmjs.com/package/preflight-agent): `npm i preflight-agent`
 - **ENS:** [`preflight.eth`](https://sepolia.app.ens.domains/preflight.eth) (Sepolia)
 
@@ -62,11 +62,11 @@ produce them, in order: [docs/go-live.md](docs/go-live.md) (`scripts/go-live.sh 
 | --- | --- |
 | Agent account, testnet | [`0.0.11749648`](https://hashscan.io/testnet/account/0.0.11749648) |
 | Agent account, mainnet | Pending: `PREFLIGHT_MAINNET_ACCOUNT_ID` once funded |
-| Service | [preflight.panmoni.com](https://preflight.panmoni.com) (testnet; try a check at [/books](https://preflight.panmoni.com/books)) |
+| Service | [preflight.panmoni.com](https://preflight.panmoni.com/books) (testnet; the books and a free Try a check are at [/books](https://preflight.panmoni.com/books)) |
 | Ledger | [`/v1/ledger`](https://preflight.panmoni.com/v1/ledger) |
 | HCS topic | [`0.0.11750054`](https://hashscan.io/testnet/topic/0.0.11750054): policy changes, ledger rows and receipts |
 | ERC-8004 identity (testnet) | Agent `398` on registry `0x8004A818BFB912233c491871b3d84c89A494BD9e` (Hedera testnet) |
-| HCS-14 UAID (mainnet) | Pending: the UAID `pnpm identity:uaid` prints |
+| HCS-14 UAID | `uaid:aid:5esQeypUuCd2AseAsRhM53tpon14qzB3KDf5Zw4xX8UnLdMaEcqvdsg8cP9kcAWgmg` (the HOL listing below; the agent card carries it once `HCS14_UAID` is set) |
 | Directory listing | [HOL registry](https://hol.org/registry/api/v1/resolve/uaid%3Aaid%3A5esQeypUuCd2AseAsRhM53tpon14qzB3KDf5Zw4xX8UnLdMaEcqvdsg8cP9kcAWgmg%3Buid%3Dagent_6235551d%3Bregistry%3Dhashgraph-online%3Bproto%3Dx402%3BnativeId%3Dpreflight.panmoni.com) |
 | ENS | [`preflight.eth`](https://sepolia.app.ens.domains/preflight.eth) on Sepolia (ENSv2): `url`, `agent-card`, `x402` and the ERC-8004 `agent-registration` record |
 | npm | [`preflight-agent@0.1.0`](https://www.npmjs.com/package/preflight-agent): `npm i preflight-agent` |
@@ -74,7 +74,7 @@ produce them, in order: [docs/go-live.md](docs/go-live.md) (`scripts/go-live.sh 
 | Label set | `v2`, the service default (see [Label set](#label-set)) |
 
 - Pre-event plan: [`docs/planning/`](docs/planning/)
-- AI usage: documented per file in `AI_USAGE.md` (added during the build)
+- AI usage: [`AI_USAGE.md`](AI_USAGE.md)
 
 ## Integrate it
 
@@ -85,7 +85,7 @@ const toolkit = new HederaLangchainToolkit({ client, configuration: { plugins: [
 ```
 
 The npm package [`preflight-agent`](packages/preflight-agent/) is a Hedera Agent Kit plugin
-(`check_token`, `check_address`) plus a plain fetch client for teams without the kit. Each check
+(`check_token`, `check_address`, `check_agent`, `check_tx`) plus a plain fetch client for teams without the kit. Each check
 is paid over x402 from the caller's own account.
 
 ## Run it
@@ -100,9 +100,9 @@ pnpm start                    # reads .env if present
 
 `POST /v1/check/token` with `{"tokenId":"0.0.429274"}` (or `/v1/check/address` with `{"address":"0.0.x"}`) returns HTTP 402 and x402 payment
 terms. Paid, it returns the check result. Payment settles in USDC on Hedera testnet through
-`x402.org/facilitator`, with Blocky402 testnet as backup. A second instance runs on Hedera
-mainnet, settling real USDC (`0.0.456858`) through Blocky402 (`api.blocky402.com`), with its
-own account, keys and ledger; the testnet one stays up for free integration
+`x402.org/facilitator`, with Blocky402 testnet as backup. The code also supports a second instance on Hedera mainnet,
+settling real USDC (`0.0.456858`) through Blocky402 (`api.blocky402.com`), with its own
+account, keys and ledger. It is not launched: the live service is testnet-only
 (`docs/deploy.md`).
 
 Paid flow: verify → claim the payment's transaction ID → run the check → settle → respond. A
@@ -444,7 +444,7 @@ burn is zero or negative, runway is unlimited. The runway sets the mode:
   402. A paid replay of finished work is still answered from the payment record.
 - **On HCS.** Each mode or price change writes a `policy_events` row and an HCS outbox message
   in one transaction. Entering Hibernate carries a shutdown notice. The message waits in the
-  outbox until HCS posting to `HCS_TOPIC_ID` is live.
+  outbox until it posts to `HCS_TOPIC_ID`.
 
 `GET /v1/policy` is free. It returns the mode, runway, balance, net burn, demand rate and
 current prices. The agent card lists base prices; each 402 and `/v1/policy` carry the live one.
@@ -501,7 +501,7 @@ about $0.0026, which still leaves a margin of 87%.
 | Item | Per day | Basis |
 | --- | --- | --- |
 | VPS | $0.20 | Budgeted at $6 a month. `HOSTING_USD_PER_MONTH` books the real invoice as one row per UTC day |
-| HCS messages | up to $0.115 | Once HCS posting is live: at most one receipt batch ($0.0008) per 10 minutes, none while idle, plus one per policy change. Counted now so the break-even stays conservative |
+| HCS messages | up to $0.115 | At most one receipt batch ($0.0008) per 10 minutes, none while idle, plus one per policy change. Counted now so the break-even stays conservative |
 | **Total** | **up to $0.32** | |
 
 Data purchases ($0.003–0.005 each from hbar402, see [docs/sellers.md](docs/sellers.md)) are
@@ -555,7 +555,7 @@ signals decide, and the answer says "no evidence of risk", never "safe".
 | --- | --- |
 | Version | `v2`, frozen from the 2026-12-03c source snapshot |
 | SHA-256 of `set.csv` | `830f28cb6f6f3ec19f3de977c97664853727d912f84f3db921a181f09a5938d8` |
-| HCS message holding the hash | Queued on startup; the sequence number follows once the topic is live |
+| HCS message holding the hash | [Sequence 4](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11750054/messages/4) on topic `0.0.11750054`, a `preflight.label_set` message |
 | Counts per tier (1 / 2 / 3 / 4 / 5) | 134 / 0 / 5 / 9 / 2 |
 | Self-benchmark | Tiers 1–3: 134 of 134 caught. Tier 4: 0 false alerts on 9 ([details](#self-benchmark)) |
 
@@ -657,12 +657,12 @@ The name is registered and its records set in the [ENS app](https://sepolia.app.
 with the owner's own wallet; the script holds no key. With `ENS_NAME` set, the agent card lists
 the name as an `ENS` service and every response carries `X-Agent-ENS`.
 
-ENS is also evidence, built for the address check, which does not exist yet. `lookupPrimaryName`
+ENS is also evidence, built and tested but not yet live. `lookupPrimaryName`
 (`src/ens.ts`) asks the ENS Universal Resolver, through `ENS_RPC_URL`, for a counterparty's
 primary name, and the resolver checks that the name resolves back to the same address.
 `ensEvidence` turns the answer into verdict reasons: a verified name is cited with a link. No
 name, a failed lookup, or a reverse record that claims a name it doesn't own is neutral, never a
-flag by itself. No paid check calls it yet; the address check will.
+flag by itself. No paid check calls it yet.
 
 ## New work and reused parts
 
