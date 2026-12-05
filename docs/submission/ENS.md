@@ -25,8 +25,9 @@ The agent card points back: it lists `preflight.eth` as an `ENS` service, and ev
 response carries an `X-Agent-ENS` header. `pnpm ens:records --check` reads every record back
 through the Universal Resolver and fails if the name and the card disagree.
 
-**2. Evidence in every address check.** Before an agent pays a counterparty, Preflight asks
-the ENS Universal Resolver for that address's primary name. The resolver reverse-resolves the
+**2. Evidence about a counterparty (built and tested, not live).** Before an agent pays a
+counterparty, Preflight's `lookupPrimaryName` can ask the ENS Universal Resolver for that
+address's primary name. No paid check calls it yet. The resolver reverse-resolves the
 address and then forward-resolves the name, so only a name that resolves both ways counts.
 
 - A verified name is cited in the verdict with a link to the ENS app.
@@ -37,7 +38,7 @@ address and then forward-resolves the name, so only a name that resolves both wa
   name with whitespace, control or bidi characters never reaches a verdict or a prompt.
 
 The lookup is about 250 lines of TypeScript with no EVM library: the calls are ABI-encoded by
-hand, tested against vectors from viem, and checked live on mainnet.
+hand, tested against vectors from viem.
 
 **Code:** `src/ens.ts` (lookup, ENSIP-25 key, evidence), `src/identity.ts` (`ensTextRecords`,
 agent card), `scripts/ens-records.ts`, `test/ens.test.ts`.
