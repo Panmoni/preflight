@@ -295,8 +295,9 @@ v9() {
 }
 # The PEMs travel over SSH on stdin, never on a command line; the key lands root-only.
 install_origin_cert() {
-  printf '%s\n' "$CLOUDFLARE_ORIGIN_CERT_PEM" | host_ssh "sudo install -d -m 755 $ORIGIN_DIR && sudo tee $ORIGIN_DIR/cert.pem >/dev/null"
-  printf '%s\n' "$CLOUDFLARE_ORIGIN_KEY_PEM" | host_ssh "sudo sh -c 'umask 077; cat > $ORIGIN_DIR/key.pem'"
+  # A dashboard copy-paste can leave blank lines inside a PEM; nginx refuses those.
+  printf '%s\n' "$CLOUDFLARE_ORIGIN_CERT_PEM" | sed '/^[[:space:]]*$/d' | host_ssh "sudo install -d -m 755 $ORIGIN_DIR && sudo tee $ORIGIN_DIR/cert.pem >/dev/null"
+  printf '%s\n' "$CLOUDFLARE_ORIGIN_KEY_PEM" | sed '/^[[:space:]]*$/d' | host_ssh "sudo sh -c 'umask 077; cat > $ORIGIN_DIR/key.pem'"
 }
 # Swaps the block in, keeps the previous one until nginx -t passes, and reloads only then.
 install_nginx_conf() {
