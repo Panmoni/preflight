@@ -34,6 +34,11 @@ while [ $# -gt 0 ]; do
     --step) ONLY="${2:?--step needs a number}"; shift ;;
     --from) FROM="${2:?--from needs a number}"; shift ;;
     --force) FORCE=1 ;;
+    # Subcommands from the first PAN-592 version of this script.
+    --run) MODE=apply ;;
+    usdc-associate) ONLY=7 ;;
+    deploy) ONLY=10; FORCE=1 ;;
+    first-purchase) ONLY=13 ;;
     -h|--help) sed -n '2,17p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
   esac
@@ -213,8 +218,11 @@ r12() {
 TITLE[13]="First x402 data purchase (hbar402)";     ISSUE[13]="PAN-592 PAN-576"; KIND[13]=script; BLOCK[13]=0
 v13() { need PREFLIGHT_HOSTNAME || return 1; ledger | jq -e "[.rows[] | select(.kind==\"cost\" and .counterparty==\"$HBAR402_PAYEE\" and .txId != null)] | length > 0" >/dev/null 2>&1 || { WHY="no hbar402 cost row in /v1/ledger yet"; return 1; }; }
 r13() {
-  act "runs pnpm buy's compiled script inside the live container, so the cost row lands in the live database; the paying key is passed for this one command only" \
-    'kamal app exec --reuse -e "PREFLIGHT_PRIVATE_KEY:$PREFLIGHT_PRIVATE_KEY" "node dist/scripts/buy.js token-snapshot '"$USDC_TESTNET"'"'
+  # The testnet service buys hbar402's token snapshot itself on every Standard token check, once
+  # its deploy carries PREFLIGHT_PRIVATE_KEY (PAN-592); its boot log shows x402_data_buying.
+  act "one Standard token check through Try a check; the service buys the holder data and books a cost row" \
+    'curl -fsS -X POST "https://$PREFLIGHT_HOSTNAME/v1/try" -H "content-type: application/json" -d '"'"'{"kind":"token","subject":"'"$USDC_TESTNET"'","tier":"standard"}'"'"'; echo'
+  manual "ask the Hedera Discord (#x402 or #developer-general) for other Hedera-settled data sellers, with the post in docs/go-live.md step 13."
 }
 
 TITLE[14]="Register ERC-8004 identity (testnet)";   ISSUE[14]="PAN-574"; KIND[14]=script; BLOCK[14]=1
