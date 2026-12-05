@@ -274,8 +274,8 @@ export const BOOKS_PAGE_HTML = `<!doctype html>
 <div id="try-out"></div>
 </section>
 <div id="cols"><p class="muted">Loading…</p></div>
-<script>${SCRIPT}</script>
-<script>${TRY_SCRIPT}</script>
+<script data-cfasync="false">${SCRIPT}</script>
+<script data-cfasync="false">${TRY_SCRIPT}</script>
 </body>
 </html>
 `;

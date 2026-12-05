@@ -78,7 +78,7 @@ afterEach(() => {
 
 /** Runs the page script; resolves with the rendered columns once the fetches settle. */
 async function renderPage(fetchBooks: (url: string) => Promise<unknown>): Promise<FakeEl[]> {
-  const script = /<script>([\s\S]*?)<\/script>/.exec(BOOKS_PAGE_HTML)![1]!;
+  const script = /<script data-cfasync="false">([\s\S]*?)<\/script>/.exec(BOOKS_PAGE_HTML)![1]!;
   const cols = new FakeEl();
   g.Node = FakeNode;
   g.document = { createElement: () => new FakeEl(), createTextNode: (t: string) => new FakeText(t), getElementById: () => cols };
@@ -142,7 +142,7 @@ describe("books page script", () => {
 });
 
 describe("Try a check on the books page (PAN-588)", () => {
-  const scripts = [...BOOKS_PAGE_HTML.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
+  const scripts = [...BOOKS_PAGE_HTML.matchAll(/<script data-cfasync="false">([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
 
   it("has the form: token or account, Quick or Standard", () => {
     expect(BOOKS_PAGE_HTML).toContain('<form id="try-form">');
