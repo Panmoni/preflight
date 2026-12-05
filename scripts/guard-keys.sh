@@ -25,7 +25,7 @@ read -r vendor_addr _ <<<"$(new)"
 mkdir -p "$(dirname "$rec")"
 ( umask 077; printf '%s\n' "$rec_key" >"$rec" )
 ( umask 077; cat >"$out" <<EOF
-GUARD_RPC_URL=https://ethereum-sepolia-rpc.publicnode.com
+GUARD_RPC_URL=https://sepolia.gateway.tenderly.co
 GUARD_CHAIN_ID=11155111
 GUARD_OWNER_PRIVATE_KEY=$owner_key
 GUARD_AGENT_PRIVATE_KEY=$agent_key

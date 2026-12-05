@@ -299,7 +299,7 @@ All commands run from the repo root.
 - **Do.**
   1. 🖐 Read the signed-in ParticleCS prize page on ethglobal.com; note any required chain.
   2. Create `.env.guard` (never committed, never on the VPS) with `GUARD_RPC_URL`
-     (`https://ethereum-sepolia-rpc.publicnode.com`), `GUARD_CHAIN_ID=11155111`,
+     (`https://sepolia.gateway.tenderly.co`), `GUARD_CHAIN_ID=11155111`,
      `GUARD_OWNER_PRIVATE_KEY`, `GUARD_AGENT_PRIVATE_KEY`, `GUARD_RECOVERY_ADDRESS` and
      `GUARD_VENDOR_ADDRESSES`. Make the keys with `cast wallet new`, one per role; keep the
      recovery key offline. Owner, agent and recovery must differ.
@@ -307,9 +307,11 @@ All commands run from the repo root.
   4. `scripts/go-live.sh --apply --step 16`: runs `pnpm guard deploy`, stores the four
      public `GUARD_*` values in `testnet.env`, and redeploys. `config/deploy.yml` passes
      `GUARD_RPC_URL` as a secret and the other three in the clear; mainnet leaves them empty.
-- **If it fails.** `cloneBlox reverted OperationFailed in simulation; nothing was sent` means
-  the RPC ran the clone with too little gas. Rerun step 16; if it repeats, set `GUARD_RPC_URL`
-  in `.env.guard` to `https://sepolia.gateway.tenderly.co` and rerun.
+- **If it fails.** `cloneBlox reverted OperationFailed in simulation; nothing was sent` most
+  likely means the RPC ran the clone with too little gas. An `.env.guard` made before Dec 5
+  names publicnode, which does this at times: set `GUARD_RPC_URL` to
+  `https://sepolia.gateway.tenderly.co` and rerun. `owner ... holds ..., needs ...` means a key
+  can't cover its gas limits at the current fee: top it up from a faucet and rerun.
 - **Verify.** The deploy output links each payment and refusal on Sepolia Etherscan, and the
   live `/v1/ledger` shows `treasuryGuard` with its cap, today's spend and the balance.
 - **Closes.** PAN-572, once the prize page is read.
