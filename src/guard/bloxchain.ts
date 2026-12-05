@@ -61,6 +61,7 @@ import {
   TxAction,
   TxStatus,
   assertInnerSuccess,
+  basicFactorySendGasLimit,
   encodeAddFunctionToRole,
   encodeAddTargetToWhitelist,
   encodeAddWallet,
@@ -159,15 +160,30 @@ export async function deployBloxchainStack(publicClient: PublicClient, deployer:
   return { factory: await deploy(publicClient, deployer, factory.abi, bytecodeOf(factory), [implementation]) };
 }
 
-/** The official BasicFactory on a chain Bloxchain has declared, or null. */
-export function officialBloxchainFactory(chainId: number): Address | null {
+const officialNetwork = (chainId: number) => {
   const file = require("@bloxchain/contracts/official-deployed-addresses.json") as OfficialAddressesFile;
   try {
-    return getOfficialBasicMint(resolveOfficialNetwork(file, chainId)).factory;
+    return resolveOfficialNetwork(file, chainId);
   } catch (err) {
     if (err instanceof OfficialNetworkNotFoundError) return null;
     throw err;
   }
+};
+
+/** The official BasicFactory on a chain Bloxchain has declared, or null. */
+export function officialBloxchainFactory(chainId: number): Address | null {
+  const network = officialNetwork(chainId);
+  return network && getOfficialBasicMint(network).factory;
+}
+
+/**
+ * Gas to send a clone with. Sepolia's gas repricing (Glamsterdam) made the clone cost about
+ * 77M there, so Bloxchain declares a per-network limit (100M); with less, initialize runs out
+ * of gas and the factory reverts OperationFailed. Other chains: the EIP-7825 cap.
+ */
+export function cloneSendGasLimit(chainId: number): bigint {
+  const network = officialNetwork(chainId);
+  return network ? basicFactorySendGasLimit(network) : GAS_ENVELOPE.cloneSendGasLimit;
 }
 
 /** Clone a BasicAccount; the owner sends the clone transaction. Returns the account address. */
@@ -180,7 +196,8 @@ export async function createTreasury(args: {
   timeLockPeriodSec: bigint;
 }): Promise<Address> {
   const { publicClient, owner } = args;
-  const factory = new BasicFactory(publicClient, owner, args.factory, chainOf(owner), GAS_ENVELOPE.cloneSendGasLimit);
+  const chain = chainOf(owner);
+  const factory = new BasicFactory(publicClient, owner, args.factory, chain, cloneSendGasLimit(chain.id));
   const result = await factory.cloneBlox(
     { initialOwner: addressOf(owner), broadcaster: args.broadcaster, recovery: args.recovery, timeLockPeriodSec: args.timeLockPeriodSec },
     { from: addressOf(owner) },
