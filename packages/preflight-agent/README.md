@@ -51,7 +51,7 @@ $0.20 a Deep check, cover both at default settings.
 ## Install
 
 ```sh
-npm install preflight-agent @hashgraph/hedera-agent-kit @hashgraph/hedera-agent-kit-langchain @hiero-ledger/sdk zod
+npm install preflight-agent@0.1.0 @hashgraph/hedera-agent-kit @hashgraph/hedera-agent-kit-langchain @hiero-ledger/sdk zod
 ```
 
 Node 20 or later. ESM only.
