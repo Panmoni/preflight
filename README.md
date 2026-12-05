@@ -8,7 +8,7 @@ counterparty, it asks Preflight for a risk verdict and pays a fraction of a cent
 Built for ETHGlobal Agentic Markets (Dec 3–6, 2026), From Scratch track.
 
 - **Live:** [preflight.panmoni.com](https://preflight.panmoni.com) (Hedera testnet), with a free Try a check at [/books](https://preflight.panmoni.com/books)
-- **Agent Kit plugin on npm:** [`preflight-agent`](https://www.npmjs.com/package/preflight-agent): `npm i preflight-agent@0.1.0`
+- **Agent Kit plugin on npm:** [`preflight-agent`](https://www.npmjs.com/package/preflight-agent): `npm i preflight-agent`
 - **ENS:** [`preflight.eth`](https://sepolia.app.ens.domains/preflight.eth) (Sepolia)
 
 ## Use it
@@ -69,8 +69,8 @@ produce them, in order: [docs/go-live.md](docs/go-live.md) (`scripts/go-live.sh 
 | HCS-14 UAID (mainnet) | Pending: the UAID `pnpm identity:uaid` prints |
 | Directory listing | [HOL registry](https://hol.org/registry/api/v1/resolve/uaid%3Aaid%3A5esQeypUuCd2AseAsRhM53tpon14qzB3KDf5Zw4xX8UnLdMaEcqvdsg8cP9kcAWgmg%3Buid%3Dagent_6235551d%3Bregistry%3Dhashgraph-online%3Bproto%3Dx402%3BnativeId%3Dpreflight.panmoni.com) |
 | ENS | [`preflight.eth`](https://sepolia.app.ens.domains/preflight.eth) on Sepolia (ENSv2): `url`, `agent-card`, `x402` and the ERC-8004 `agent-registration` record |
-| npm | [`preflight-agent@0.1.0`](https://www.npmjs.com/package/preflight-agent): `npm i preflight-agent@0.1.0` (pin the version until npm finishes its new-package review and moves `latest`) |
-| Treasury guard (Sepolia) | Bloxchain account [`0x4DAb…16a1`](https://sepolia.etherscan.io/address/0x4DAbfb1267b0FAf819e3Bf758063E7798BBC16a1), guard [`0x6b29…e939`](https://sepolia.etherscan.io/address/0x6b29ba71bf71c816d692a1a44b6e8af2350ce939): [paid](https://sepolia.etherscan.io/tx/0xedda3a8e4f50abda8035ecdf4df35ce6c8e2d991270287976e8bf80205280ec5), [refused, unlisted](https://sepolia.etherscan.io/tx/0x3fa43487ee2f7f855a2c80312335f57bd82bc960682db239f235473cf31ed550), [refused, over cap](https://sepolia.etherscan.io/tx/0x81e6f719c1ae5b3afe1c6938837ef366cb151fcc034ede56c8dd9e4b5cc9d631) |
+| npm | [`preflight-agent@0.1.0`](https://www.npmjs.com/package/preflight-agent): `npm i preflight-agent` |
+| Treasury guard (Sepolia) | Bloxchain account [`0x4DAb…16a1`](https://sepolia.etherscan.io/address/0x4DAbfb1267b0FAf819e3Bf758063E7798BBC16a1), guard [`0x6b29…e939`](https://sepolia.etherscan.io/address/0x6b29ba71bf71c816d692a1a44b6e8af2350ce939): [paid](https://sepolia.etherscan.io/tx/0xedda3a8e4f50abda8035ecdf4df35ce6c8e2d991270287976e8bf80205280ec5), [refused, unlisted](https://sepolia.etherscan.io/tx/0x3fa43487ee2f7f855a2c80312335f57bd82bc960682db239f235473cf31ed550), [refused, over cap](https://sepolia.etherscan.io/tx/0x81e6f719c1ae5b3afe1c6938837ef366cb151fcc034ede56c8dd9e4b5cc9d631). The refusals happen inside Bloxchain's meta-transaction: Etherscan shows the outer transaction as Success, and the refusal is in its logs (the operation's record is FAILED, no money moves). |
 | Label set | `v2`, the service default (see [Label set](#label-set)) |
 
 - Pre-event plan: [`docs/planning/`](docs/planning/)
