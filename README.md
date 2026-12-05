@@ -56,16 +56,17 @@ produce them, in order: [docs/go-live.md](docs/go-live.md) (`scripts/go-live.sh 
 
 | What | Value |
 | --- | --- |
-| Agent account, testnet | Pending: `PREFLIGHT_ACCOUNT_ID` once funded |
+| Agent account, testnet | [`0.0.11749648`](https://hashscan.io/testnet/account/0.0.11749648) |
 | Agent account, mainnet | Pending: `PREFLIGHT_MAINNET_ACCOUNT_ID` once funded |
-| Service | Pending: `PUBLIC_BASE_URL` once deployed |
-| Ledger | Pending: `<service>/v1/ledger` once deployed |
-| HCS topic | Pending: `HCS_TOPIC_ID`, the public topic for policy changes, ledger rows and receipts once HCS posting is live |
-| ERC-8004 identity (testnet) | Pending: the agent ID `pnpm identity:register --send` prints |
+| Service | [preflight.panmoni.com](https://preflight.panmoni.com) (testnet; try a check at [/books](https://preflight.panmoni.com/books)) |
+| Ledger | [`/v1/ledger`](https://preflight.panmoni.com/v1/ledger) |
+| HCS topic | [`0.0.11750054`](https://hashscan.io/testnet/topic/0.0.11750054): policy changes, ledger rows and receipts |
+| ERC-8004 identity (testnet) | Agent `398` on registry `0x8004A818BFB912233c491871b3d84c89A494BD9e` (Hedera testnet) |
 | HCS-14 UAID (mainnet) | Pending: the UAID `pnpm identity:uaid` prints |
-| Directory listing | Pending: the HOL link `pnpm directory:register --send` prints |
-| ENS | `preflight.eth` on Sepolia, pending registration |
+| Directory listing | [HOL registry](https://hol.org/registry/api/v1/resolve/uaid%3Aaid%3A5esQeypUuCd2AseAsRhM53tpon14qzB3KDf5Zw4xX8UnLdMaEcqvdsg8cP9kcAWgmg%3Buid%3Dagent_6235551d%3Bregistry%3Dhashgraph-online%3Bproto%3Dx402%3BnativeId%3Dpreflight.panmoni.com) |
+| ENS | [`preflight.eth`](https://sepolia.app.ens.domains/preflight.eth) on Sepolia (ENSv2): `url`, `agent-card`, `x402` and the ERC-8004 `agent-registration` record |
 | npm | [`preflight-agent`](https://www.npmjs.com/package/preflight-agent), pending publish |
+| Treasury guard (Sepolia) | Bloxchain account [`0x4DAb…16a1`](https://sepolia.etherscan.io/address/0x4DAbfb1267b0FAf819e3Bf758063E7798BBC16a1), guard [`0x6b29…e939`](https://sepolia.etherscan.io/address/0x6b29ba71bf71c816d692a1a44b6e8af2350ce939): [paid](https://sepolia.etherscan.io/tx/0xedda3a8e4f50abda8035ecdf4df35ce6c8e2d991270287976e8bf80205280ec5), [refused, unlisted](https://sepolia.etherscan.io/tx/0x3fa43487ee2f7f855a2c80312335f57bd82bc960682db239f235473cf31ed550), [refused, over cap](https://sepolia.etherscan.io/tx/0x81e6f719c1ae5b3afe1c6938837ef366cb151fcc034ede56c8dd9e4b5cc9d631) |
 | Label set | `v2`, the service default (see [Label set](#label-set)) |
 
 - Pre-event plan: [`docs/planning/`](docs/planning/)
