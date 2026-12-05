@@ -104,3 +104,42 @@ describe("token check", () => {
     expect(w.calls).toBe(0);
   });
 });
+
+describe("token check with bought holders (PAN-592)", () => {
+  const PAY = "https://hashscan.io/testnet/transaction/0.0.700@1.000000001";
+  const concentrated = { holders: { balances: [{ account: "0.0.7", balance: 950 }], truncated: false }, evidence: PAY };
+  const buying = (paid: typeof concentrated | null) => {
+    const calls: string[] = [];
+    const buyHolders = async (t: { token_id: string }) => (calls.push(t.token_id), paid);
+    return { calls, buyHolders };
+  };
+  const ok = () => [writer({ status: "ok", reasons: ["Concentrated."], usage })];
+
+  it("scores Standard on the bought holders and cites the payment", async () => {
+    const b = buying(concentrated);
+    const tc = createTokenCheck({ network: "hedera:testnet", mirror: mirror(reading), writers: ok(), labelSetVersion: "v0", buyHolders: b.buyHolders, now: () => NOW });
+    const r = result(await tc({ tokenId: "0.0.5001", tier: "standard" }));
+    expect(b.calls).toEqual(["0.0.5001"]);
+    expect(r.findings).toContainEqual({ code: "holder_concentration_high", severity: "high" });
+    expect(r.evidence).toEqual(["https://hashscan.io/testnet/token/0.0.5001", "https://mirror.fake/api/v1/tokens/0.0.5001", PAY]);
+  });
+
+  it("falls back to the mirror's holders when the buy fails", async () => {
+    const b = buying(null);
+    const tc = createTokenCheck({ network: "hedera:testnet", mirror: mirror(reading), writers: ok(), labelSetVersion: "v0", buyHolders: b.buyHolders, now: () => NOW });
+    const r = result(await tc({ tokenId: "0.0.5001", tier: "standard" }));
+    expect(b.calls).toHaveLength(1);
+    expect(r.findings).toEqual([{ code: "wipe_key", severity: "high" }]);
+    expect(r.evidence).toEqual(["https://hashscan.io/testnet/token/0.0.5001", "https://mirror.fake/api/v1/tokens/0.0.5001"]);
+  });
+
+  it("never buys on Quick, for an NFT, or for a token with no supply", async () => {
+    const b = buying(concentrated);
+    const make = (r: TokenReading) => createTokenCheck({ network: "hedera:testnet", mirror: mirror(r), writers: ok(), labelSetVersion: "v0", buyHolders: b.buyHolders, now: () => NOW });
+    await make(reading)({ tokenId: "0.0.5001", tier: "quick" });
+    await make({ ...reading, token: { ...reading.token, type: "NON_FUNGIBLE_UNIQUE" } })({ tokenId: "0.0.5001", tier: "standard" });
+    await make({ ...reading, token: { ...reading.token, total_supply: "0" } })({ tokenId: "0.0.5001", tier: "standard" });
+    await createTokenCheck({ network: "hedera:testnet", mirror: mirror(null), writers: ok(), labelSetVersion: "v0", buyHolders: b.buyHolders })({ tokenId: "0.0.42", tier: "standard" });
+    expect(b.calls).toEqual([]);
+  });
+});

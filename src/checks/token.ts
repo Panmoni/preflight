@@ -6,11 +6,16 @@
 // marked llm: unavailable. If every LLM provider is down, the check returns
 // llm_down and the route answers 503 without settling, offering Quick instead.
 // The same holds, with cause "spend_cap", when the hourly spend cap refused the call.
+//
+// Standard on a service that can pay also buys the token's top holders over x402 (R4,
+// PAN-592) and scores holder concentration on them; the mirror node's holders are the
+// fallback when the buy fails. Quick never buys.
 
 import { randomUUID } from "node:crypto";
 import type { HederaNetwork } from "../config.js";
 import { writeStandardReasons, type LlmUsage, type ReasonWriter, type WriteOutcome } from "../llm.js";
 import type { MirrorNode } from "../mirrorNode.js";
+import type { BuyHolders } from "../paidHolders.js";
 import {
   evaluateToken,
   HOLDERS_UNREAD_REASON,
@@ -61,6 +66,8 @@ export interface TokenCheckDeps {
   /** Standard-tier reason writers, in fallback order. */
   writers: ReasonWriter[];
   labelSetVersion: string;
+  /** Standard tier: buys holder balances over x402. Absent on a service with no paying key. */
+  buyHolders?: BuyHolders;
   now?: () => number;
   onUsage?: (usage: LlmUsage, outcome: WriteOutcome["status"]) => void;
   onLlmFailure?: (writer: ReasonWriter, outcome: Exclude<WriteOutcome, { status: "ok" }>) => void;
@@ -80,7 +87,13 @@ export function createTokenCheck(deps: TokenCheckDeps): TokenCheck {
   const now = deps.now ?? Date.now;
   return async ({ tokenId, tier }) => {
     const reading = await deps.mirror.readToken(tokenId);
-    const rules: RulesResult = reading ? evaluateToken(reading.token, reading.holders, now()) : notFoundResult(tokenId, deps.network);
+    // Bought only where the concentration rule reads it: a fungible token with a supply.
+    const paid =
+      tier === "standard" && reading && deps.buyHolders && reading.token.type !== "NON_FUNGIBLE_UNIQUE" && Number(reading.token.total_supply ?? 0) > 0
+        ? await deps.buyHolders(reading.token)
+        : null;
+    const holders = paid ? paid.holders : (reading?.holders ?? null);
+    const rules: RulesResult = reading ? evaluateToken(reading.token, holders, now()) : notFoundResult(tokenId, deps.network);
     const name = cleanLabel(reading?.token.name);
     const symbol = cleanLabel(reading?.token.symbol);
 
@@ -127,7 +140,8 @@ export function createTokenCheck(deps: TokenCheckDeps): TokenCheck {
         confidence: rules.confidence,
         reasons,
         findings: rules.findings.map((f) => ({ code: f.code, severity: f.severity })),
-        evidence: [hashscanToken(deps.network, tokenId), ...(reading?.sources ?? [])],
+        // With bought holders, the payment for them replaces the mirror's holder read.
+        evidence: [hashscanToken(deps.network, tokenId), ...(paid ? [reading!.sources[0]!, paid.evidence] : (reading?.sources ?? []))],
         llm,
         labelSetVersion: deps.labelSetVersion,
         checkedAt: new Date(now()).toISOString(),
