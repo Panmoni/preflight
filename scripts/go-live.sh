@@ -182,15 +182,40 @@ r1() {
   return 0
 }
 
-TITLE[2]="Create the five testnet accounts";        ISSUE[2]="PAN-543"; KIND[2]=manual; BLOCK[2]=1
+TITLE[2]="Create the testnet accounts";             ISSUE[2]="PAN-543 PAN-593"; KIND[2]=mixed; BLOCK[2]=1
 S2_VARS="PREFLIGHT_ACCOUNT_ID PREFLIGHT_PRIVATE_KEY SMOKE_PAYER_ACCOUNT_ID SMOKE_PAYER_PRIVATE_KEY DEMO_ACCOUNT_ID DEMO_PRIVATE_KEY HCS_OPERATOR_ID HCS_OPERATOR_KEY ERC8004_OWNER_ACCOUNT_ID ERC8004_OWNER_PRIVATE_KEY"
+# The four accounts the agent account makes: id var, key var, HBAR, memo. The ERC-8004 owner
+# pays contract gas for the registration, so it gets more.
+S2_ROLES="SMOKE_PAYER_ACCOUNT_ID:SMOKE_PAYER_PRIVATE_KEY:10:Preflight smoke buyer
+DEMO_ACCOUNT_ID:DEMO_PRIVATE_KEY:10:Preflight demo buyer
+HCS_OPERATOR_ID:HCS_OPERATOR_KEY:10:Preflight HCS operator
+ERC8004_OWNER_ACCOUNT_ID:ERC8004_OWNER_PRIVATE_KEY:25:Preflight ERC-8004 owner"
 v2() {
   need $S2_VARS || return 1
   local a; for a in PREFLIGHT_ACCOUNT_ID SMOKE_PAYER_ACCOUNT_ID DEMO_ACCOUNT_ID HCS_OPERATOR_ID ERC8004_OWNER_ACCOUNT_ID; do
     account_exists "${!a}" testnet || { WHY="$a not found on the testnet mirror node"; return 1; }
   done
 }
-r2() { manual "portal.hedera.com: create five ECDSA testnet accounts (agent, smoke buyer, demo buyer, HCS operator, ERC-8004 owner) and store each ID and DER key in $ENV_FILE as: $S2_VARS. See docs/go-live.md step 2."; }
+# create_account <id var> <key var> <hbar> <memo>: the new ID and key go from the script's
+# stdout straight into the env file, never to the screen.
+create_account() {
+  local out
+  out=$(pnpm -s accounts:create --hbar "$3" --memo "$4")
+  eset "$1=$(jq -er .accountId <<<"$out")" "$2=$(jq -er .privateKey <<<"$out")"
+  echo "  $1=${!1}"
+}
+r2() {
+  if ! has PREFLIGHT_ACCOUNT_ID || ! has PREFLIGHT_PRIVATE_KEY; then
+    manual "portal.hedera.com: create ONE ECDSA testnet account, the agent (the portal funds it with HBAR); store its ID and DER private key in $ENV_FILE as PREFLIGHT_ACCOUNT_ID and PREFLIGHT_PRIVATE_KEY. Then rerun: \`scripts/go-live.sh accounts --apply\` makes the other four from it."
+    return 0
+  fi
+  local id key hbar memo
+  while IFS=: read -r id key hbar memo; do
+    if has "$id"; then echo "  $id already set"; continue; fi
+    act "$memo: a fresh ECDSA account with $hbar HBAR from PREFLIGHT_ACCOUNT_ID; ID and key go into the env file" \
+      "create_account $id $key $hbar '$memo'"
+  done <<<"$S2_ROLES"
+}
 
 TITLE[3]="Generate the response-signing key";       ISSUE[3]="PAN-543"; KIND[3]=script; BLOCK[3]=1
 v3() { need SIGNING_PRIVATE_KEY PREFLIGHT_SIGNING_PUBLIC_KEY; }
@@ -203,9 +228,13 @@ TITLE[4]="Store the DeepInfra and Anthropic keys";  ISSUE[4]="PAN-544"; KIND[4]=
 v4() { need DEEPINFRA_API_KEY ANTHROPIC_API_KEY; }
 r4() { manual "deepinfra.com > API keys, console.anthropic.com > API keys; store them as DEEPINFRA_API_KEY and ANTHROPIC_API_KEY in $ENV_FILE."; }
 
-TITLE[5]="Create the public HCS topic";             ISSUE[5]="PAN-543"; KIND[5]=manual; BLOCK[5]=0
+TITLE[5]="Create the public HCS topic";             ISSUE[5]="PAN-543 PAN-593"; KIND[5]=script; BLOCK[5]=0
 v5() { need HCS_TOPIC_ID || return 1; http_json "$(mirror)/api/v1/topics/$HCS_TOPIC_ID" | jq -e '.topic_id' >/dev/null 2>&1 || { WHY="topic $HCS_TOPIC_ID not on the testnet mirror node"; return 1; }; }
-r5() { manual "no repo command creates the topic. Create one on testnet paid by HCS_OPERATOR_ID, with a submit key that is not PREFLIGHT_PRIVATE_KEY or SIGNING_PRIVATE_KEY; store HCS_TOPIC_ID (and HCS_SUBMIT_KEY if it differs from HCS_OPERATOR_KEY) in $ENV_FILE."; }
+r5() {
+  need HCS_OPERATOR_ID HCS_OPERATOR_KEY || { echo "  blocked: $WHY (step 2)"; return 0; }
+  act "paid by HCS_OPERATOR_ID; submit key HCS_OPERATOR_KEY, no admin key; stores HCS_TOPIC_ID" \
+    't=$(pnpm -s hcs:create-topic); [[ "$t" =~ ^0\.0\.[0-9]+$ ]]; eset "HCS_TOPIC_ID=$t"; echo "  HCS_TOPIC_ID=$t"'
+}
 
 TITLE[6]="Set the derived config values";           ISSUE[6]="PAN-591"; KIND[6]=script; BLOCK[6]=1
 v6() {
