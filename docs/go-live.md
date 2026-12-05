@@ -184,6 +184,10 @@ All commands run from the repo root.
      `preflight-mainnet` pointing at tucker; SSL/TLS mode **Full (strict)**; SSL/TLS > Origin
      Server > Create Certificate for both names. Paste both PEMs into `testnet.env` in double
      quotes: `CLOUDFLARE_ORIGIN_CERT_PEM="-----BEGIN ..."`, `CLOUDFLARE_ORIGIN_KEY_PEM="..."`.
+     Caching > Configuration: Browser Cache TTL **Respect Existing Headers**. The service marks
+     its books `no-store` and its card 60 s; the zone's 12-hour default made Cloudflare serve
+     the ledger and the card hours stale on Dec 5 (PAN-594). After a deploy that fixes a stale
+     page, Caching > Configuration > Purge Cache > Custom Purge the two hostnames once.
   2. `scripts/go-live.sh --apply --step 9`: installs the certificate under
      `/etc/letsencrypt/preflight-origin/` (the one certificate path the nginx container
      mounts; the key root-only), copies the block into tucker's nginx conf.d, runs `nginx -t`,
