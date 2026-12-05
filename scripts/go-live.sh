@@ -378,22 +378,38 @@ r15() {
 }
 
 TITLE[16]="Deploy the Bloxchain guard (Sepolia)";   ISSUE[16]="PAN-572"; KIND[16]=script; BLOCK[16]=0
-v16() { need GUARD_CONTRACT_ADDRESS GUARD_ACCOUNT_ADDRESS; }
+v16() {
+  need GUARD_CONTRACT_ADDRESS GUARD_ACCOUNT_ADDRESS PREFLIGHT_HOSTNAME || return 1
+  ledger | jq -e '.treasuryGuard != null' >/dev/null 2>&1 || { WHY="live /v1/ledger shows no treasury guard (redeploy)"; return 1; }
+}
 r16() {
-  [ -f .env.guard ] || { echo "  blocked: .env.guard missing. Create it as docs/go-live.md step 16 says (fresh keys from \`cast wallet new\`), fund the owner and agent addresses from a Sepolia faucet, then rerun this step."; return 0; }
-  act "clones the treasury, deploys the guard, runs one paid and two refused payments; stores the four public GUARD_* values in the env file" \
-    'pnpm guard deploy | tee "$LOG_DIR/guard.log"; a=$(grep -oE "^GUARD_ACCOUNT_ADDRESS=0x[0-9a-fA-F]{40}" "$LOG_DIR/guard.log" | tail -1 | cut -d= -f2); g=$(grep -oE "^GUARD_CONTRACT_ADDRESS=0x[0-9a-fA-F]{40}" "$LOG_DIR/guard.log" | tail -1 | cut -d= -f2); test -n "$a"; test -n "$g"; eset "GUARD_RPC_URL='"$SEPOLIA_RPC_DEFAULT"'" GUARD_CHAIN_ID=11155111 "GUARD_ACCOUNT_ADDRESS=$a" "GUARD_CONTRACT_ADDRESS=$g"'
+  if ! has GUARD_CONTRACT_ADDRESS; then
+    [ -f .env.guard ] || { echo "  blocked: .env.guard missing. Create it as docs/go-live.md step 16 says (fresh keys from \`cast wallet new\`), fund the owner and agent addresses from a Sepolia faucet, then rerun this step."; return 0; }
+    act "clones the treasury, deploys the guard, runs one paid and two refused payments; stores the four public GUARD_* values in the env file" \
+      'pnpm guard deploy | tee "$LOG_DIR/guard.log"; a=$(grep -oE "^GUARD_ACCOUNT_ADDRESS=0x[0-9a-fA-F]{40}" "$LOG_DIR/guard.log" | tail -1 | cut -d= -f2); g=$(grep -oE "^GUARD_CONTRACT_ADDRESS=0x[0-9a-fA-F]{40}" "$LOG_DIR/guard.log" | tail -1 | cut -d= -f2); test -n "$a"; test -n "$g"; eset "GUARD_RPC_URL='"$SEPOLIA_RPC_DEFAULT"'" GUARD_CHAIN_ID=11155111 "GUARD_ACCOUNT_ADDRESS=$a" "GUARD_CONTRACT_ADDRESS=$g"'
+  fi
+  act "the deploy carries GUARD_*, so /v1/ledger shows the guard's cap, spend and balance" 'kamal deploy'
 }
 
 TITLE[17]="Register preflight.eth and its records"; ISSUE[17]="PAN-577"; KIND[17]=mixed; BLOCK[17]=0
+ens_records_ok() {
+  ENS_NAME=preflight.eth PUBLIC_BASE_URL="$(base)" ENS_SEPOLIA_RPC_URL="${ENS_SEPOLIA_RPC_URL:-$SEPOLIA_RPC_DEFAULT}" \
+    pnpm -s ens:records --check 2>/dev/null | grep -q 'records on preflight.eth match'
+}
 v17() {
   need ERC8004_AGENT_ID PREFLIGHT_HOSTNAME || return 1
-  ENS_NAME=preflight.eth PUBLIC_BASE_URL="$(base)" ENS_SEPOLIA_RPC_URL="${ENS_SEPOLIA_RPC_URL:-$SEPOLIA_RPC_DEFAULT}" \
-    pnpm -s ens:records --check 2>/dev/null | grep -q 'records on preflight.eth match' || { WHY="ens:records --check does not pass"; return 1; }
+  ens_records_ok || { WHY="ens:records --check does not pass"; return 1; }
+  http_json "$(base)/.well-known/agent-card.json" | jq -e '[.services[]? | select(.name == "ENS" and .endpoint == "preflight.eth")] | length > 0' >/dev/null 2>&1 \
+    || { WHY="live agent card does not list preflight.eth (redeploy)"; return 1; }
 }
 r17() {
-  act "prints the four text records to set" 'ENS_NAME=preflight.eth PUBLIC_BASE_URL="https://$PREFLIGHT_HOSTNAME" pnpm ens:records'
-  manual "sepolia.app.ens.domains: register preflight (pays Sepolia MockUSDC), Records > Edit, add each printed record; then store ENS_NAME=preflight.eth in $ENV_FILE. Rerun \`scripts/go-live.sh status\` to check."
+  if ! ens_records_ok; then
+    act "prints the four text records to set" 'ENS_NAME=preflight.eth PUBLIC_BASE_URL="https://$PREFLIGHT_HOSTNAME" pnpm ens:records'
+    manual "sepolia.app.ens.domains: register preflight (pays Sepolia MockUSDC), Records > Edit, add each printed record. Then rerun this step: it stores ENS_NAME and redeploys."
+    return 0
+  fi
+  has ENS_NAME || act "the records match the card: store the name" 'eset ENS_NAME=preflight.eth'
+  act "the card's ENS service and the X-Agent-ENS header carry the name" 'kamal deploy'
 }
 
 TITLE[18]="Publish preflight-agent to npm";         ISSUE[18]="PAN-553"; KIND[18]=script; BLOCK[18]=0
@@ -455,7 +471,7 @@ r22() {
 
 TITLE[23]="Get outside teams paying";               ISSUE[23]="PAN-558 PAN-567 PAN-548"; KIND[23]=manual; BLOCK[23]=0
 v23() { need PREFLIGHT_HOSTNAME || return 1; ledger | jq -e '[.rows[] | select(.kind=="revenue_external") | .counterparty] | unique | length >= 3' >/dev/null 2>&1 || { WHY="fewer than 3 outside payers in /v1/ledger"; return 1; }; }
-r23() { manual "post in the Hedera and ETHGlobal Discords and on X (docs/go-live.md step 23); help integrating teams; record each team's OK before naming it in BOOKS_PUBLIC_PAYERS."; }
+r23() { manual "post in the Hedera and ETHGlobal Discords and on X (docs/go-live.md step 23); help integrating teams; record each team's OK before naming it in BOOKS_PUBLIC_PAYERS in $ENV_FILE (account=name pairs), then \`kamal deploy\` so /books shows the name."; }
 
 TITLE[24]="Fill README and submission values";      ISSUE[24]="PAN-578"; KIND[24]=script; BLOCK[24]=0
 v24() {
