@@ -388,7 +388,7 @@ describe("paid token check", () => {
     expect(csp).not.toMatch(/unsafe-inline|unsafe-eval/);
     // The CSP's hashes match the page's own inline script and style.
     const hash = (tag: string) => {
-      const body = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(res.text)![1]!;
+      const body = new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`).exec(res.text)![1]!;
       return `'sha256-${createHash("sha256").update(body).digest("base64")}'`;
     };
     expect(csp).toContain(`script-src ${hash("script")}`);
