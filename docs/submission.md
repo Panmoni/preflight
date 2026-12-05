@@ -44,7 +44,7 @@ revenue.
 
 **How it spends.** Preflight pays for its own inputs: model calls for Standard reasons,
 HCS messages for its public books, hosting, and x402 data purchases from Hedera-settled
-sellers (first booked purchase: ⟨PENDING: HashScan link of the first `pnpm buy`⟩). Every spend debits an hourly cap first, in one conditional `UPDATE`, and is booked
+sellers (first booked purchase: $0.003 to hbar402 for a token snapshot, [HashScan](https://hashscan.io/testnet/transaction/0.0.9185802-1796497508-610352661)). Every spend debits an hourly cap first, in one conditional `UPDATE`, and is booked
 as a cost row with its evidence.
 
 **How it stays alive.** Every minute it reads its USDC balance and computes its runway
@@ -54,19 +54,22 @@ is published to HCS.
 
 **The books are public.** `GET /v1/ledger` and the `/books` dashboard show every revenue and
 cost row, with HashScan links for on-chain rows. Ledger rows and Merkle roots of check
-receipts post to a public HCS topic (⟨PENDING: `HCS_TOPIC_ID`⟩), so anyone can prove a
+receipts post to a public HCS topic ([`0.0.11750054`](https://hashscan.io/testnet/topic/0.0.11750054)), so anyone can prove a
 verdict was published and audit the totals without trusting the service.
 
-**Live numbers** (from `GET /v1/ledger` at ⟨PENDING: time of export, UTC⟩):
+**Live numbers** (from [`GET /v1/ledger`](https://preflight.panmoni.com/v1/ledger) at 2026-12-05 20:34 UTC). No outside
+agent has paid yet, so outside revenue is $0. The only revenue is the builder's own test
+payments, shown below and not counted. Mainnet is not launched: this submission is
+testnet-only.
 
 | | Testnet | Mainnet |
 | --- | --- | --- |
-| Paid checks from outside payers | ⟨PENDING⟩ | ⟨PENDING⟩ |
-| Distinct outside payers | ⟨PENDING⟩ | ⟨PENDING⟩ |
-| Outside revenue (USD) | ⟨PENDING⟩ | ⟨PENDING⟩ |
-| Costs (USD) | ⟨PENDING⟩ | ⟨PENDING⟩ |
-| Net (USD) | ⟨PENDING⟩ | ⟨PENDING⟩ |
-| Builder revenue, not counted (USD) | ⟨PENDING⟩ | ⟨PENDING⟩ |
+| Paid checks from outside payers | 0 | not launched |
+| Distinct outside payers | 0 | not launched |
+| Outside revenue (USD) | 0.000000 | not launched |
+| Costs (USD) | 0.496331 | not launched |
+| Net (USD) | -0.496331 | not launched |
+| Builder revenue, not counted (USD) | 0.025000 | not launched |
 
 Fill the table from each instance's ledger:
 
@@ -88,9 +91,11 @@ USDC on Hedera, spends from its own Hedera account, publishes its books on HCS, 
 every check's evidence from the mirror node.
 
 **Most Profitable Agent.** Preflight has its own account that earns from other teams' agents
-and pays for its own inputs, and its books are public. Testnet stays up for free
-integration; a second instance on Hedera mainnet settles real USDC (`0.0.456858`) through
-Blocky402, with its own account, keys and ledger.
+and pays for its own inputs, and its books are public. The live instance runs on
+Hedera testnet. The code supports a second instance on Hedera mainnet that settles real USDC
+(`0.0.456858`) through Blocky402, with its own account, keys and ledger, but it is not
+launched: this submission is testnet-only. No outside agent has paid yet, so outside revenue
+is $0.
 
 **Smartest DeFi Agent.** `packages/demo-agent/` is a small DeFi agent that pays Preflight
 over x402 for a check on every token it is about to buy, and on the counterparty when the
@@ -102,20 +107,20 @@ a builder account, so its payments are shown in the books and never counted as r
 
 | What | Files | On-chain artifact |
 | --- | --- | --- |
-| x402 paywall on Hedera: verify, claim the payment's transaction, run the check, settle | `src/app.ts`, `src/payments.ts` | First outside paid check: ⟨PENDING: HashScan link⟩ |
-| Settling USDC through x402.org (testnet) and Blocky402 (mainnet) | `src/config.ts` (`FACILITATOR_URLS`), `docs/deploy.md` | Agent account, testnet: ⟨PENDING: `PREFLIGHT_ACCOUNT_ID`⟩; mainnet: ⟨PENDING: `PREFLIGHT_MAINNET_ACCOUNT_ID`⟩ |
-| Hedera Agent Kit plugin `preflight-agent`: `check_token`, `check_address`, `check_agent`, `check_tx`, each paid from the kit's own operator | `packages/preflight-agent/src/plugin.ts`, `packages/preflight-agent/src/operatorSigner.ts` | npm: ⟨PENDING: npm link for `preflight-agent`⟩ |
+| x402 paywall on Hedera: verify, claim the payment's transaction, run the check, settle | `src/app.ts`, `src/payments.ts` | No outside paid check yet. First paid check (builder payer, not counted): [HashScan](https://hashscan.io/testnet/transaction/0.0.9185802-1796497500-678027633) |
+| Settling USDC through x402.org (testnet) and Blocky402 (mainnet) | `src/config.ts` (`FACILITATOR_URLS`), `docs/deploy.md` | Agent account, testnet: [`0.0.11749648`](https://hashscan.io/testnet/account/0.0.11749648); mainnet: not launched (testnet-only) |
+| Hedera Agent Kit plugin `preflight-agent`: `check_token`, `check_address`, `check_agent`, `check_tx`, each paid from the kit's own operator | `packages/preflight-agent/src/plugin.ts`, `packages/preflight-agent/src/operatorSigner.ts` | npm: [`preflight-agent@0.1.0`](https://www.npmjs.com/package/preflight-agent) (`npm i preflight-agent@0.1.0`) |
 | A fetch client for teams without the kit | `packages/preflight-agent/src/client.ts`, `packages/preflight-agent/src/fetch.ts` | — |
-| HCS: every ledger row, and Merkle roots of check receipts, posted to one public topic through an outbox; HCS fees booked as daily cost rows | `src/hcs.ts`, `src/hcsHiero.ts`, `src/merkle.ts`, `src/receipts.ts`, `src/hcsFees.ts` | HCS topic: ⟨PENDING: `HCS_TOPIC_ID`⟩ |
+| HCS: every ledger row, and Merkle roots of check receipts, posted to one public topic through an outbox; HCS fees booked as daily cost rows | `src/hcs.ts`, `src/hcsHiero.ts`, `src/merkle.ts`, `src/receipts.ts`, `src/hcsFees.ts` | HCS topic: [`0.0.11750054`](https://hashscan.io/testnet/topic/0.0.11750054) |
 | Verifying a receipt against the topic from a mirror node, trusting nothing the service says | `scripts/verifyReceipt.ts`, `src/verifyReceipt.ts` | — |
-| ERC-8004 identity in the IdentityRegistry on Hedera testnet; agent card at `/.well-known/agent-card.json` | `src/erc8004.ts`, `src/identity.ts`, `scripts/register-erc8004.ts` | Agent ID: ⟨PENDING: printed by `pnpm identity:register --send`⟩ |
-| HCS-14 UAID for the mainnet agent, and a HOL Registry Broker listing | `scripts/uaid.ts`, `src/hol.ts`, `scripts/register-hol.ts` | UAID: ⟨PENDING⟩; listing: ⟨PENDING: HOL link⟩ |
+| ERC-8004 identity in the IdentityRegistry on Hedera testnet; agent card at `/.well-known/agent-card.json` | `src/erc8004.ts`, `src/identity.ts`, `scripts/register-erc8004.ts` | Agent ID `398` on registry `0x8004A818BFB912233c491871b3d84c89A494BD9e` (Hedera testnet) |
+| HCS-14 UAID and a HOL Registry Broker listing | `scripts/uaid.ts`, `src/hol.ts`, `scripts/register-hol.ts` | UAID: `uaid:aid:5esQeypUuCd2AseAsRhM53tpon14qzB3KDf5Zw4xX8UnLdMaEcqvdsg8cP9kcAWgmg`; listing: [HOL registry](https://hol.org/registry/api/v1/resolve/uaid%3Aaid%3A5esQeypUuCd2AseAsRhM53tpon14qzB3KDf5Zw4xX8UnLdMaEcqvdsg8cP9kcAWgmg%3Buid%3Dagent_6235551d%3Bregistry%3Dhashgraph-online%3Bproto%3Dx402%3BnativeId%3Dpreflight.panmoni.com). No mainnet agent: testnet-only |
 | The agent check: reads ERC-8004 identity and reputation on Hedera testnet, or resolves an HCS-14 UAID | `src/checks/agent.ts`, `src/checks/agentRules.ts`, `src/agentRegistry.ts` | — |
 | Mirror-node reconciliation: unsure settles are read back from the chain at start and every minute; revenue is booked only when the settle names the payment's own transaction | `src/payments.ts` (`reconcile`), `src/mirrorNode.ts`, `scripts/check-booked-payments.ts` | — |
 | Check evidence from the mirror node: token keys, fees and holders; account keys, history and label hits | `src/checks/token.ts`, `src/checks/address.ts`, `src/mirrorNode.ts` | — |
 | Decoding an unsigned Hedera transaction before the agent signs it | `src/checks/txDecode.ts`, `src/checks/txRules.ts` | — |
 | Runway policy from the agent's own USDC balance, each mode change on HCS | `src/balance.ts`, `src/runway.ts`, `src/policy.ts` | — |
-| Data purchases over x402 from Hedera-settled sellers, booked as costs | `src/buyer.ts`, `src/sellers.ts`, `scripts/buy.ts`, `docs/sellers.md` | First booked purchase: ⟨PENDING: HashScan link⟩ |
+| Data purchases over x402 from Hedera-settled sellers, booked as costs | `src/buyer.ts`, `src/sellers.ts`, `scripts/buy.ts`, `docs/sellers.md` | First booked purchase, hbar402 token snapshot ($0.003): [HashScan](https://hashscan.io/testnet/transaction/0.0.9185802-1796497508-610352661) |
 | Demo customer agent (Smartest DeFi Agent) | `packages/demo-agent/src/agent.ts` | — |
 
 Prize requirements, one line each:
@@ -127,9 +132,9 @@ Prize requirements, one line each:
 - **Ledger with HashScan links:** every on-chain row links to its transaction; off-chain rows
   carry token counts, a request ID or an invoice line.
 - **Revenue from outside the builder:** builder payers (`BUILDER_ACCOUNT_IDS`) are shown and
-  never counted. Outside payers: ⟨PENDING: count, and names of those who agreed to be named⟩.
-- **Mainnet with real revenue:** the mainnet instance; its revenue is in the live numbers
-  above.
+  never counted. Outside payers: 0. Every paid check so far came from a builder account.
+- **Mainnet with real revenue:** not met. This submission is testnet-only; the mainnet
+  instance is built but not launched.
 - **Ledger on HCS, discoverable, on-chain identity:** the HCS topic, the HOL listing, the
   ERC-8004 entry and the HCS-14 UAID above.
 
