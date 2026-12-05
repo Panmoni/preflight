@@ -397,6 +397,12 @@ describe("paid token check", () => {
     expect(res.text).not.toMatch(/innerHTML/);
   });
 
+  it("redirects the bare domain to the books page", async () => {
+    const res = await request(make()).get("/");
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe("/books");
+  });
+
   it("still records a settled payment when its revenue row cannot be written, and says so", async () => {
     const app = make();
     db.exec("CREATE TRIGGER fail_ledger BEFORE INSERT ON ledger BEGIN SELECT RAISE(ABORT, 'ledger down'); END");

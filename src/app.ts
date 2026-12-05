@@ -188,6 +188,11 @@ export function createApp(deps: AppDeps): Express {
     res.json({ ok: true });
   });
 
+  // The bare domain is the link people click first (README, agent card): send them to the books.
+  app.get("/", (_req, res) => {
+    res.redirect(302, "/books");
+  });
+
   // Before the rate limit, so a peer's dashboard can read a 429 or an error from /v1/books too.
   app.use("/v1/books", (_req, res, next) => {
     res.set("Access-Control-Allow-Origin", "*");
