@@ -118,9 +118,11 @@ ENV_NOTE=""
 load_env_file "$ENV_FILE"
 load_env_file "$MAINNET_ENV_FILE"
 
-# The host is tucker. Unset SSH values come from the `tucker` host alias (`ssh -G tucker`).
+# The host is tucker. By default ssh and Kamal (net-ssh reads the same SSH config) connect to
+# the `tucker` host alias, so its key applies; Kamal passes user and port explicitly, so those
+# are read from the alias too.
 if [ -z "${PREFLIGHT_VPS_HOST:-}" ]; then
-  PREFLIGHT_VPS_HOST=$(ssh -G tucker 2>/dev/null | awk '$1 == "hostname" { print $2 }')
+  PREFLIGHT_VPS_HOST=tucker
   : "${PREFLIGHT_SSH_USER:=$(ssh -G tucker 2>/dev/null | awk '$1 == "user" { print $2 }')}"
   : "${PREFLIGHT_SSH_PORT:=$(ssh -G tucker 2>/dev/null | awk '$1 == "port" { print $2 }')}"
 fi
@@ -303,7 +305,7 @@ install_nginx_conf() {
 }
 r9() {
   if ! has CLOUDFLARE_ORIGIN_CERT_PEM || ! has CLOUDFLARE_ORIGIN_KEY_PEM; then
-    manual "Cloudflare dashboard, panmoni.com: add proxied A records preflight and preflight-mainnet pointing at $PREFLIGHT_VPS_HOST; SSL/TLS > Origin Server > Create Certificate for preflight.panmoni.com and preflight-mainnet.panmoni.com; paste both PEMs into $ENV_FILE as CLOUDFLARE_ORIGIN_CERT_PEM=\"...\" and CLOUDFLARE_ORIGIN_KEY_PEM=\"...\" (double quotes keep the newlines). Then rerun this step."
+    manual "Cloudflare dashboard, panmoni.com: add proxied A records preflight and preflight-mainnet pointing at $(ssh -G "$PREFLIGHT_VPS_HOST" 2>/dev/null | awk '$1 == "hostname" { print $2 }'); SSL/TLS > Origin Server > Create Certificate for preflight.panmoni.com and preflight-mainnet.panmoni.com; paste both PEMs into $ENV_FILE as CLOUDFLARE_ORIGIN_CERT_PEM=\"...\" and CLOUDFLARE_ORIGIN_KEY_PEM=\"...\" (double quotes keep the newlines). Then rerun this step."
     return 0
   fi
   act "the origin certificate goes under $ORIGIN_DIR, the one certificate path the nginx container mounts" 'install_origin_cert'
@@ -315,7 +317,8 @@ v10() {
   need PREFLIGHT_HOSTNAME || return 1
   http_json "$(base)/health" >/dev/null || { WHY="$(base)/health does not answer 200"; return 1; }
   # Host nginx owns ports 80 and 443; kamal-proxy must publish on loopback only.
-  ! host_ssh 'docker port kamal-proxy' 2>/dev/null | grep -qv -- '-> 127\.0\.0\.1:' || { WHY="kamal-proxy publishes a port beyond 127.0.0.1"; return 1; }
+  local ports; ports=$(host_ssh 'docker port kamal-proxy' 2>/dev/null) || { WHY="could not read kamal-proxy's ports over ssh"; return 1; }
+  ! grep -qv -- '-> 127\.0\.0\.1:' <<<"$ports" || { WHY="kamal-proxy publishes a port beyond 127.0.0.1"; return 1; }
 }
 r10() {
   if host_ssh 'docker ps --format "{{.Names}}"' 2>/dev/null | grep -q '^kamal-proxy$'; then
@@ -471,7 +474,7 @@ r22() {
 
 TITLE[23]="Get outside teams paying";               ISSUE[23]="PAN-558 PAN-567 PAN-548"; KIND[23]=manual; BLOCK[23]=0
 v23() { need PREFLIGHT_HOSTNAME || return 1; ledger | jq -e '[.rows[] | select(.kind=="revenue_external") | .counterparty] | unique | length >= 3' >/dev/null 2>&1 || { WHY="fewer than 3 outside payers in /v1/ledger"; return 1; }; }
-r23() { manual "post in the Hedera and ETHGlobal Discords and on X (docs/go-live.md step 23); help integrating teams; record each team's OK before naming it in BOOKS_PUBLIC_PAYERS in $ENV_FILE (account=name pairs), then \`kamal deploy\` so /books shows the name."; }
+r23() { manual "post in the Hedera and ETHGlobal Discords and on X (docs/go-live.md step 23); help integrating teams; record each team's OK before naming it in BOOKS_PUBLIC_PAYERS in $ENV_FILE (account=name pairs), then \`scripts/go-live.sh --apply deploy\` so /books shows the name."; }
 
 TITLE[24]="Fill README and submission values";      ISSUE[24]="PAN-578"; KIND[24]=script; BLOCK[24]=0
 v24() {

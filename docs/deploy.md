@@ -8,8 +8,10 @@ image.
 ## What the deployer's environment must hold
 
 They live in `~/.config/preflight/testnet.env` (mode 600, never committed; `scripts/go-live.sh init`
-creates it), and `scripts/go-live.sh` loads it before it runs Kamal. By hand:
-`set -a; . ~/.config/preflight/testnet.env; set +a; kamal deploy`.
+creates it), and `scripts/go-live.sh` loads it before it runs Kamal, treating a blank value as
+unset so each default in `config/deploy.yml` applies. Deploy with `scripts/go-live.sh --apply
+deploy`, not a bare `kamal deploy` after sourcing the file: plain sourcing exports the blanks,
+and `ENV.fetch` keeps a blank instead of its default.
 
 | Variable | What it is |
 |---|---|
