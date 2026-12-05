@@ -16,6 +16,20 @@ describe("snapshotHolders", () => {
     });
   });
 
+  it("reads the snapshot inside hbar402's paid response envelope", () => {
+    // hbar402's live answer (Dec 5): { product, data, network }, balances and supply in whole tokens.
+    const body = {
+      product: { id: "token-snapshot" },
+      network: "hedera:testnet",
+      data: { tokenId: "0.0.5001", decimals: 2, totalSupply: 10000, topHolders: [{ account: "0.0.7", balance: 9000 }, { account: "0.0.8", balance: 1000 }] },
+    };
+    expect(snapshotHolders(body, token)).toEqual({
+      balances: [{ account: "0.0.7", balance: 900000 }, { account: "0.0.8", balance: 100000 }],
+      truncated: false,
+    });
+    expect(snapshotHolders({ ...body, data: { ...body.data, tokenId: "0.0.9" } }, token)).toBeNull();
+  });
+
   it("keeps the top ten and marks a short list that misses supply as truncated", () => {
     const many = Array.from({ length: 12 }, (_, i) => ({ accountId: `0.0.${100 + i}`, balance: 12 - i }));
     const all = snapshotHolders({ tokenId: "0.0.5001", totalSupply: 1000, topHolders: many }, token)!;

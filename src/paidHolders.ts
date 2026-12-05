@@ -58,12 +58,22 @@ function amount(v: unknown): number | null {
 }
 
 /**
+ * The snapshot itself. hbar402 answers a paid request with `{ product, data, network }` and the
+ * snapshot in `data`; a bare snapshot is read as-is.
+ */
+function unwrap(body: unknown): Record<string, unknown> | null {
+  if (typeof body !== "object" || body === null) return null;
+  const b = body as Record<string, unknown>;
+  return !("topHolders" in b) && typeof b.data === "object" && b.data !== null ? (b.data as Record<string, unknown>) : b;
+}
+
+/**
  * The snapshot's top holders in the mirror's units for `token`, or null when the body is
  * not a snapshot of that token. Seller JSON with no schema: every field is tested.
  */
 export function snapshotHolders(body: unknown, token: MirrorToken): HolderSnapshot | null {
-  if (typeof body !== "object" || body === null) return null;
-  const b = body as Record<string, unknown>;
+  const b = unwrap(body);
+  if (b === null) return null;
   if (b.tokenId !== token.token_id) return null;
   const snapSupply = amount(b.totalSupply);
   const mirrorSupply = amount(token.total_supply);
@@ -109,7 +119,7 @@ export function createBuyHolders(buyer: Buyer, opts: BuyHoldersOptions = {}): Bu
     }
     const holders = snapshotHolders(purchase.data, token);
     if (!holders) {
-      const d = purchase.data as Record<string, unknown> | null;
+      const d = unwrap(purchase.data);
       const first = Array.isArray(d?.topHolders) ? d.topHolders[0] : undefined;
       // Field names only, so a changed snapshot format can be fixed from the log.
       log("paid_holders_unreadable", {
