@@ -5,19 +5,24 @@ order. `scripts/go-live.sh` runs the scriptable ones and checks all of them:
 
 ```sh
 cd preflight                       # the repo root
+scripts/go-live.sh init            # creates the env files, every name blank, mode 600
 scripts/go-live.sh status          # ✅/⏳ per step, read-only
 scripts/go-live.sh                 # dry run: what each step would do
 scripts/go-live.sh --apply         # runs every step whose check fails, stops at a blocking one
 scripts/go-live.sh --apply --step 11
 scripts/go-live.sh --apply --from 10
+scripts/go-live.sh accounts --apply   # step 2: the four testnet accounts
 ```
 
 The first PAN-592 version's subcommands still work: `usdc-associate` (step 7), `deploy`
 (step 10, forced), `first-purchase` (step 13), with `--run` for `--apply`.
 
-The script re-runs itself under `infisical run --env=prod` (set `GO_LIVE_ENV` for another
-environment), so every variable named below comes from Infisical. It prints commands with
-variable names, never values. A step whose check already passes is skipped; `--force` runs it
+Every variable named below lives in one local file, `~/.config/preflight/testnet.env`
+(`PREFLIGHT_ENV_FILE` overrides it), plus `mainnet.env` beside it for the `PREFLIGHT_MAINNET_*`
+and `MAINNET_*` values. Both are mode 600 and never committed. The script sources them as bash,
+so a multi-line value (a PEM) goes in double quotes; a blank value counts as unset. Steps that
+make a value write it into the file, and Kamal reads the same environment. The script prints
+commands with variable names, never values. A step whose check already passes is skipped; `--force` runs it
 anyway.
 
 **Deadlines.** Feature freeze end of Fri Dec 5. Submission closes **Sun Dec 6, 12:00 ET**; aim
@@ -27,15 +32,15 @@ for 09:00 ET (PAN-590). Live judging, if picked as a finalist, is Mon Dec 7 12:0
 
 | # | Step | Issue | Kind |
 |---|---|---|---|
-| 1 | Link Infisical, install dependencies | PAN-543 | 🖐⚙️ |
-| 2 | Create the five testnet accounts | PAN-543 | 🖐 |
+| 1 | Create the env file, install dependencies | PAN-543 | ⚙️ |
+| 2 | Create the testnet accounts | PAN-543, PAN-593 | 🖐⚙️ |
 | 3 | Generate the response-signing key | PAN-543 | ⚙️ |
 | 4 | Store the DeepInfra and Anthropic keys | PAN-544 | 🖐 |
-| 5 | Create the public HCS topic | PAN-543 | 🖐 |
+| 5 | Create the public HCS topic | PAN-543, PAN-593 | ⚙️ |
 | 6 | Set the derived config values | PAN-591 | ⚙️ |
 | 7 | Associate testnet USDC (3 accounts) | PAN-543 | ⚙️ |
 | 8 | Fund agent, smoke and demo with USDC | PAN-591 | 🖐 |
-| 9 | Stand up the VPS and Cloudflare | PAN-542 | 🖐 |
+| 9 | Point DNS at tucker, install the nginx block | PAN-542, PAN-593 | 🖐⚙️ |
 | 10 | Deploy the testnet service | PAN-569 | ⚙️ |
 | 11 | Paid smoke call to the live box | PAN-569, PAN-546 | ⚙️ |
 | 12 | Turn on Try a check | PAN-591 | ⚙️🖐 |
@@ -62,50 +67,54 @@ All commands run from the repo root.
 
 ---
 
-## 1. Link Infisical, install dependencies 🖐⚙️
+## 1. Create the env file, install dependencies ⚙️
 
-- **What.** Link the repo to the Infisical project, then install the repo's packages.
-- **Why.** PAN-543 keeps every key in the secrets manager. Every queued deploy command uses
-  `infisical run --env=prod`, but the repo has no `.infisical.json`, so those commands fail
-  until it is linked.
+- **What.** Create `~/.config/preflight/testnet.env` and `mainnet.env` with every variable name
+  blank, mode 600, then install the repo's packages.
+- **Why.** PAN-543 keeps every key off the repo and off the screen. The files hold every value
+  the steps below need; most names stay blank, and the service keeps its defaults.
 - **Do.**
   ```sh
-  infisical login          # browser
-  infisical init           # pick the Preflight project
+  scripts/go-live.sh init      # prints the names still empty
   git pull --ff-only origin main && pnpm install --frozen-lockfile
   ```
-- **Verify.** `infisical run --env=prod -- true` exits 0; `node_modules/` exists.
+- **Verify.** `testnet.env` exists with mode 600; `node_modules/` exists.
 
-## 2. Create the five testnet accounts 🖐
+## 2. Create the testnet accounts 🖐⚙️
 
-- **What.** Five Hedera testnet accounts at [portal.hedera.com](https://portal.hedera.com),
-  ECDSA keys, each funded with testnet HBAR by the portal. Store each ID and DER private key in
-  Infisical `prod`:
+- **What.** 🖐 ONE account at [portal.hedera.com](https://portal.hedera.com): the agent, ECDSA,
+  funded with testnet HBAR by the portal. Put its ID and DER private key in `testnet.env` as
+  `PREFLIGHT_ACCOUNT_ID` and `PREFLIGHT_PRIVATE_KEY`. ⚙️ The script makes the other four from
+  it (`pnpm accounts:create`: a fresh ECDSA key with its EVM alias and a little HBAR) and writes
+  each ID and key into the file:
 
-  | Account | ID variable | Key variable | Used by |
-  |---|---|---|---|
-  | Agent (receives payments, pays sellers) | `PREFLIGHT_ACCOUNT_ID` | `PREFLIGHT_PRIVATE_KEY` | service, `pnpm buy`, `usdc:associate` |
-  | Smoke buyer | `SMOKE_PAYER_ACCOUNT_ID` | `SMOKE_PAYER_PRIVATE_KEY` | `pnpm smoke`, demo agent |
-  | Demo buyer (Try a check) | `DEMO_ACCOUNT_ID` | `DEMO_PRIVATE_KEY` | the testnet container |
-  | HCS operator (pays topic fees) | `HCS_OPERATOR_ID` | `HCS_OPERATOR_KEY` | the container |
-  | ERC-8004 owner (identity, HOL login) | `ERC8004_OWNER_ACCOUNT_ID` | `ERC8004_OWNER_PRIVATE_KEY` | `identity:register`, `directory:register` |
+  | Account | ID variable | Key variable | HBAR | Used by |
+  |---|---|---|---|---|
+  | Agent (receives payments, pays sellers) | `PREFLIGHT_ACCOUNT_ID` | `PREFLIGHT_PRIVATE_KEY` | portal | service, `pnpm buy`, `usdc:associate` |
+  | Smoke buyer | `SMOKE_PAYER_ACCOUNT_ID` | `SMOKE_PAYER_PRIVATE_KEY` | 10 | `pnpm smoke`, demo agent |
+  | Demo buyer (Try a check) | `DEMO_ACCOUNT_ID` | `DEMO_PRIVATE_KEY` | 10 | the testnet container |
+  | HCS operator (pays topic fees) | `HCS_OPERATOR_ID` | `HCS_OPERATOR_KEY` | 10 | the container |
+  | ERC-8004 owner (identity, HOL login) | `ERC8004_OWNER_ACCOUNT_ID` | `ERC8004_OWNER_PRIVATE_KEY` | 25 | `identity:register`, `directory:register` |
 
-  Write IDs canonically (`0.0.N`, no leading zeros): the ledger matches payers by exact string.
+  Write the agent's ID canonically (`0.0.N`, no leading zeros): the ledger matches payers by
+  exact string. The script writes the others that way.
 - **Why.** PAN-543 AC1 and AC3. The service refuses to boot when the demo buyer, the HCS
   operator or the signing key reuses the agent's account or paying key (PAN-581, PAN-585,
   PAN-586), and `docs/deploy.md` asks for a demo key used nowhere else. So the demo buyer gets
   its own account rather than sharing the smoke buyer's.
+- **Do.** `scripts/go-live.sh accounts --apply` (the same as `--apply --step 2`). An account
+  whose ID is already set is skipped.
 - **Verify.** `scripts/go-live.sh status` step 2: all ten variables set, and each account
   exists on the testnet mirror node.
 
 ## 3. Generate the response-signing key ⚙️
 
-- **What.** A fresh Ed25519 key, DER hex, written straight into Infisical as
+- **What.** A fresh Ed25519 key, DER hex, written straight into `testnet.env` as
   `SIGNING_PRIVATE_KEY`, with its public half as `PREFLIGHT_SIGNING_PUBLIC_KEY`.
 - **Why.** PAN-543 AC3. Without it, testnet signs with a per-boot key and receipts stop
   verifying after each deploy.
 - **Do.** `scripts/go-live.sh --apply --step 3` (runs `openssl genpkey -algorithm ed25519` and
-  `infisical secrets set`; the value never reaches the screen).
+  writes the env file; the value never reaches the screen).
 - **Verify.** Both variables set.
 
 ## 4. Store the DeepInfra and Anthropic keys 🖐
@@ -117,24 +126,15 @@ All commands run from the repo root.
 - **Verify.** Both set. After step 10, one Standard check from Try a check returns a verdict.
 - **Closes.** PAN-544.
 
-## 5. Create the public HCS topic 🖐
+## 5. Create the public HCS topic ⚙️
 
-- **What.** One testnet topic, paid by `HCS_OPERATOR_ID`, with a submit key. Store
-  `HCS_TOPIC_ID`; set `HCS_SUBMIT_KEY` only if the submit key is not `HCS_OPERATOR_KEY`.
+- **What.** One testnet topic, paid by `HCS_OPERATOR_ID`. Its submit key is `HCS_OPERATOR_KEY`,
+  so only Preflight posts and `HCS_SUBMIT_KEY` stays empty; it has no admin key, so nobody can
+  change or delete it. The script stores `HCS_TOPIC_ID`.
 - **Why.** PAN-543 AC3 and PAN-555: ledger rows, the label-set hash and receipt roots post
   here. Until it exists they queue in the outbox.
-- **Do.** No repo command creates a topic. Any Hedera tool works. A one-off with the repo's SDK
-  (not a repo command, untested):
-  ```sh
-  id=$(infisical run --env=prod -- node --input-type=module -e '
-  import { Client, PrivateKey, TopicCreateTransaction } from "@hiero-ledger/sdk";
-  const key = PrivateKey.fromStringDer(process.env.HCS_OPERATOR_KEY);
-  const c = Client.forTestnet().setOperator(process.env.HCS_OPERATOR_ID, key);
-  const tx = await new TopicCreateTransaction().setSubmitKey(key.publicKey).setTopicMemo("Preflight books").execute(c);
-  console.log("HCS_TOPIC_ID=" + (await tx.getReceipt(c)).topicId); c.close();' | sed -n 's/^HCS_TOPIC_ID=//p')
-  echo "topic $id" && infisical secrets set --env=prod "HCS_TOPIC_ID=$id" >/dev/null
-  ```
-  The submit key here is the operator's own key, so `HCS_SUBMIT_KEY` stays empty.
+- **Do.** `scripts/go-live.sh --apply --step 5` (runs `pnpm hcs:create-topic`, which refuses an
+  operator key that is the paying or signing key).
 - **Verify.** The topic answers on `https://testnet.mirrornode.hedera.com/api/v1/topics/$HCS_TOPIC_ID`.
 
 ## 6. Set the derived config values ⚙️
@@ -168,49 +168,44 @@ All commands run from the repo root.
 - **Verify.** All three hold testnet USDC on the mirror node.
 - **Closes.** PAN-543, once steps 2, 3, 5, 6, 7 and 8 pass.
 
-## 9. Stand up the VPS and Cloudflare 🖐
+## 9. Point DNS at tucker, install the nginx block 🖐⚙️
 
-- **What.** A small dedicated VPS (Ubuntu LTS, 1–2 vCPU, 2–4 GB), hardened, with Docker, behind
-  Cloudflare.
-- **Why.** PAN-542. The box holds a hot key, so it shares nothing with other hosts.
+- **What.** Preflight runs on tucker, a Panmoni server already paid for, beside its other
+  sites. tucker's nginx (a podman container on host networking) owns ports 80 and 443, so
+  kamal-proxy listens on `127.0.0.1:8480` only, and `deploy/nginx/preflight.conf` serves
+  `preflight.panmoni.com` (testnet) and `preflight-mainnet.panmoni.com` (mainnet) with a
+  Cloudflare origin certificate, proxying to it. The apps publish no ports.
+- **Why.** PAN-542, PAN-593. One box, no new bill: the hosting cost books as a $5 monthly share
+  of tucker by default (`HOSTING_*` in `config/deploy.yml`; set all three to book another
+  figure). nginx takes the client IP from `CF-Connecting-IP` on Cloudflare's ranges only and
+  replaces `X-Forwarded-For` with it, so the per-IP rate limit cannot be fooled.
 - **Do.**
-  1. Provider dashboard: create the VPS with your SSH key. Note the monthly price.
-  2. On the box, as root:
-     ```sh
-     apt-get update && apt-get install -y unattended-upgrades fail2ban ufw sqlite3 docker.io
-     adduser --disabled-password --gecos "" deploy && usermod -aG docker deploy
-     install -d -m 700 -o deploy -g deploy ~deploy/.ssh
-     install -m 600 -o deploy -g deploy /root/.ssh/authorized_keys ~deploy/.ssh/
-     sed -i -E 's/^#?PermitRootLogin.*/PermitRootLogin no/; s/^#?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
-     systemctl restart ssh
-     ufw default deny incoming && ufw allow 22/tcp && ufw --force enable
-     ```
-  3. **Ports 80 and 443 from Cloudflare only.** Docker publishes kamal-proxy's ports past UFW,
-     so a UFW rule alone does not lock them. Use the provider's cloud firewall: allow 22 from
-     anywhere, and 80/443 only from the ranges at <https://www.cloudflare.com/ips-v4> and
-     <https://www.cloudflare.com/ips-v6>. The per-IP rate limit trusts `X-Forwarded-For`, so a
-     direct hit could forge it (`docs/deploy.md`).
-  4. Daily off-box backup, in root's crontab, to an rclone remote you configure with
-     `rclone config` and name `offbox`:
-     ```sh
-     15 3 * * * for v in preflight_data preflight_mainnet_data; do f=/var/lib/docker/volumes/$v/_data/preflight.sqlite; [ -f "$f" ] && sqlite3 "$f" ".backup /var/backups/$v-$(date +\%F).sqlite"; done; rclone copy /var/backups offbox:preflight-backups
-     ```
-  5. Cloudflare dashboard: a proxied A record for the hostname; SSL/TLS mode **Full (strict)**;
-     SSL/TLS > Origin Server > Create certificate covering the testnet and mainnet hostnames.
-  6. Store in Infisical `prod`: `PREFLIGHT_VPS_HOST`, `PREFLIGHT_HOSTNAME`,
-     `CLOUDFLARE_ORIGIN_CERT_PEM`, `CLOUDFLARE_ORIGIN_KEY_PEM` (paste the full PEMs in the
-     dashboard), `HOSTING_USD_PER_MONTH`, `HOSTING_PROVIDER`, `HOSTING_INVOICE_LINE` (plan and
-     month only; they are public on `/v1/ledger`). `PREFLIGHT_SSH_USER` defaults to `deploy`.
-- **Verify.** `ssh deploy@$PREFLIGHT_VPS_HOST docker info` works without a password.
+  1. 🖐 Cloudflare dashboard, `panmoni.com`: proxied A records `preflight` and
+     `preflight-mainnet` pointing at tucker; SSL/TLS mode **Full (strict)**; SSL/TLS > Origin
+     Server > Create Certificate for both names. Paste both PEMs into `testnet.env` in double
+     quotes: `CLOUDFLARE_ORIGIN_CERT_PEM="-----BEGIN ..."`, `CLOUDFLARE_ORIGIN_KEY_PEM="..."`.
+  2. `scripts/go-live.sh --apply --step 9`: installs the certificate under
+     `/etc/letsencrypt/preflight-origin/` (the one certificate path the nginx container
+     mounts; the key root-only), copies the block into tucker's nginx conf.d, runs `nginx -t`,
+     and reloads nginx only when it passes. A failing test restores the previous block.
+  3. Backups: tucker's existing backup must also copy `preflight_data` and
+     `preflight_mainnet_data` with SQLite's online backup (`docs/deploy.md`, Data and backups).
+- **Defaults.** SSH host, user and port come from the `tucker` host alias when
+  `PREFLIGHT_VPS_HOST` is unset; `PREFLIGHT_HOSTNAME` defaults to `preflight.panmoni.com`.
+- **Verify.** `ssh tucker docker info` works; the certificate and the current block are on the
+  host; `https://$PREFLIGHT_HOSTNAME/` answers through Cloudflare.
 - **Closes.** PAN-542.
 
 ## 10. Deploy the testnet service ⚙️
 
-- **What.** `kamal setup` on a fresh box (boots kamal-proxy and the app), `kamal deploy` after.
+- **What.** On the first deploy, `kamal proxy boot_config set --publish-host-ip 127.0.0.1
+  --http-port 8480 --https-port 8443` (so kamal-proxy never takes tucker's ports 80 and 443),
+  then `kamal setup`; `kamal deploy` after.
 - **Why.** PAN-569; PAN-574 AC1 (the agent card goes live at
   `https://$PREFLIGHT_HOSTNAME/.well-known/agent-card.json`).
-- **Do.** `scripts/go-live.sh --apply --step 10`, or by hand: `infisical run --env=prod -- kamal setup`
-- **Verify.** `curl -fsS https://$PREFLIGHT_HOSTNAME/health` answers 200.
+- **Do.** `scripts/go-live.sh --apply --step 10`
+- **Verify.** `curl -fsS https://$PREFLIGHT_HOSTNAME/health` answers 200, and `docker port
+  kamal-proxy` on tucker shows `127.0.0.1` only.
 
 ## 11. Paid smoke call to the live box ⚙️
 
@@ -270,7 +265,7 @@ All commands run from the repo root.
 - **Why.** PAN-574 AC2 (moved there from PAN-554). The ENS record in step 17 needs the ID.
 - **Do.** `scripts/go-live.sh --apply --step 14`: a dry run, then
   `PUBLIC_BASE_URL="https://$PREFLIGHT_HOSTNAME" pnpm identity:register --send`, then
-  `infisical secrets set ERC8004_AGENT_ID=…` from the output, then `kamal deploy`. If `--send`
+  stores `ERC8004_AGENT_ID` from the output in the env file, then `kamal deploy`. If `--send`
   fails, do not rerun it: check HashScan first, as the script says.
 - **Verify.** The live agent card shows `identity.erc8004.agentId`.
 
@@ -300,12 +295,11 @@ All commands run from the repo root.
      `GUARD_VENDOR_ADDRESSES`. Make the keys with `cast wallet new`, one per role; keep the
      recovery key offline. Owner, agent and recovery must differ.
   3. 🖐 Fund the owner (about 0.02 Sepolia ETH) and the agent (about 0.01) from a Sepolia faucet.
-  4. `scripts/go-live.sh --apply --step 16`: runs `pnpm guard deploy` and stores the four
-     public `GUARD_*` values in Infisical.
-- **Verify.** `GUARD_ACCOUNT_ADDRESS` and `GUARD_CONTRACT_ADDRESS` set; the deploy output links
-  each payment and refusal on Sepolia Etherscan.
-- **Gap.** `config/deploy.yml` does not pass `GUARD_*` to the container, so the live
-  `/v1/ledger` keeps `treasuryGuard: null` until it does (see [Gaps](#gaps)).
+  4. `scripts/go-live.sh --apply --step 16`: runs `pnpm guard deploy`, stores the four
+     public `GUARD_*` values in `testnet.env`, and redeploys. `config/deploy.yml` passes
+     `GUARD_RPC_URL` as a secret and the other three in the clear; mainnet leaves them empty.
+- **Verify.** The deploy output links each payment and refusal on Sepolia Etherscan, and the
+  live `/v1/ledger` shows `treasuryGuard` with its cap, today's spend and the balance.
 - **Closes.** PAN-572, once the prize page is read.
 
 ## 17. Register `preflight.eth` and its records 🖐⚙️
@@ -320,11 +314,12 @@ All commands run from the repo root.
      prints the records (`scripts/go-live.sh --apply --step 17` runs it).
   3. 🖐 [sepolia.app.ens.domains](https://sepolia.app.ens.domains): register `preflight` (pays
      Sepolia MockUSDC), then Records > Edit and add each printed record.
-  4. Store `ENS_NAME=preflight.eth` in Infisical.
+  4. `scripts/go-live.sh --apply --step 17` again: once the records match, it stores
+     `ENS_NAME=preflight.eth` in `testnet.env` and redeploys, so the card's `ENS` service and
+     the `X-Agent-ENS` header carry the name (PAN-577 AC4). Mainnet leaves `ENS_NAME` empty.
 - **Verify.** `ENS_NAME=preflight.eth ENS_SEPOLIA_RPC_URL=https://ethereum-sepolia-rpc.publicnode.com PUBLIC_BASE_URL="https://$PREFLIGHT_HOSTNAME" pnpm ens:records --check`
-  ends with `All 4 records on preflight.eth match the agent card.`
-- **Gap.** `config/deploy.yml` does not pass `ENS_NAME`, so the live card and `X-Agent-ENS` stay
-  without the name (PAN-577 AC4).
+  ends with `All 4 records on preflight.eth match the agent card.`, and the live card lists
+  `preflight.eth`.
 - **Closes.** PAN-577.
 
 ## 18. Publish `preflight-agent` to npm ⚙️
@@ -341,9 +336,9 @@ All commands run from the repo root.
 ## 19. Create the mainnet account and keys 🖐⚙️
 
 - **What.** 🖐 A mainnet account with its own ECDSA key and a few HBAR (HashPack or another
-  wallet): store `PREFLIGHT_MAINNET_ACCOUNT_ID` and `PREFLIGHT_MAINNET_PRIVATE_KEY`. 🖐 A
-  proxied Cloudflare record for `PREFLIGHT_MAINNET_HOSTNAME`, covered by the origin
-  certificate. ⚙️ The script generates `MAINNET_SIGNING_PRIVATE_KEY` and
+  wallet): store `PREFLIGHT_MAINNET_ACCOUNT_ID` and `PREFLIGHT_MAINNET_PRIVATE_KEY` in
+  `mainnet.env`, with `PREFLIGHT_MAINNET_HOSTNAME=preflight-mainnet.panmoni.com` (step 9 made
+  its DNS record, certificate and nginx block). ⚙️ The script generates `MAINNET_SIGNING_PRIVATE_KEY` and
   `MAINNET_SIGNING_PUBLIC_KEY`.
 - **Why.** PAN-552 (R17). Mainnet refuses to boot without its own signing key.
 - **Optional mainnet values.** `MAINNET_BUILDER_ACCOUNT_IDS` (set before any builder payment),
@@ -433,20 +428,14 @@ All commands run from the repo root.
 
 Found while compiling this list; each needs a decision or a small change.
 
-- **The deploy does not pass `ENS_NAME`, `ENS_RPC_URL`, `GUARD_*`, `BOOKS_PEER_URLS` or
-  `BOOKS_PUBLIC_PAYERS`.** `config/deploy.yml` lists neither, so the live card has no ENS name,
-  `/v1/ledger` has no treasury guard, the address check has no ENS lookup and the books page
-  shows no peer network or named payers. Both partner prizes demo from these.
-- **No `.infisical.json`.** Every `infisical run --env=prod` command fails until step 1 links
-  the repo.
-- **No command creates the HCS topic** (step 5).
 - **PAN-576 and PAN-592 hold the same purchase.** PAN-547 moved its criteria to PAN-592;
   PAN-576 was opened earlier with the same ones. Step 13 closes both.
 - **Demo buyer.** PAN-543's comment makes the demo agent pay from the test buyer; PAN-591's
   `docs/deploy.md` asks for a demo key used nowhere else. Step 2 gives it its own account.
-- **Label set version.** The README shows v1; `docs/submission.md` uses v2, the current
-  default.
 - **Done issues with live steps left.** PAN-569 (exit check: step 11), PAN-552 (steps 19–21),
   PAN-553 (step 18).
-- **ENS as evidence.** No paid check calls `ensEvidence` yet (PAN-589), so the submission
-  should not claim it runs live.
+- **ENS as evidence.** No paid check calls `ensEvidence` yet (PAN-589). `docs/submission.md`
+  says so; the deploy passes `ENS_RPC_URL` so it works once one does.
+- **Books peers.** `BOOKS_PEER_URLS` defaults to both hostnames once
+  `PREFLIGHT_MAINNET_HOSTNAME` is set, so testnet's `/books` shows mainnet's column before
+  step 20 deploys it; that column reads "Could not load these books" until then.
