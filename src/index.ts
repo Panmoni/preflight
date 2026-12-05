@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { HTTPFacilitatorClient } from "@x402/core/server";
 import { getDefaultAsset } from "@x402/hedera";
 import { createAgentRegistry } from "./agentRegistry.js";
-import { createAgentPaymentClient } from "./buyer.js";
+import { createAgentPaymentClient, createBuyer } from "./buyer.js";
 import { createApp, createDefaultPolicy } from "./app.js";
 import { createBalanceMonitor, loadBalanceAlertConfig, ntfyNotifier } from "./balanceAlert.js";
 import { createAddressCheck, pastVerdictsFromDb, type LabelSet } from "./checks/address.js";
@@ -21,6 +21,7 @@ import { assertHcsKeysNotPayingKey, assertSigningKeyNotPayingKey, parsePrivateKe
 import { accrueHosting } from "./hosting.js";
 import { anthropicWriter, capWriter, deepInfraWriter, type LlmUsage, type ReasonWriter, type WriteOutcome } from "./llm.js";
 import { createMirrorNode, createTxReader, DEFAULT_MIRROR_URLS } from "./mirrorNode.js";
+import { createBuyHolders } from "./paidHolders.js";
 import { createSigner } from "./signing.js";
 import { createSpendCap } from "./spendCap.js";
 import { queueLabelSetHash } from "./labels/publish.js";
@@ -168,7 +169,26 @@ const llmHooks = {
 };
 
 // The token check reads no label set, so its answers say "none".
-const tokenCheck = createTokenCheck({ network: config.network, mirror, writers, labelSetVersion: "none", ...llmHooks });
+// R4 (PAN-592): with PREFLIGHT_PRIVATE_KEY on testnet, Standard token checks buy their holder
+// balances over x402 from the agent's own account. Every seller is on testnet, so mainnet never buys.
+// A buy waits for spend-cap room for itself plus the Standard LLM call that follows it.
+const LLM_HEADROOM_USD_MICRO = 50_000;
+const buyHolders =
+  payingKey && config.network === "hedera:testnet"
+    ? createBuyHolders(
+        createBuyer({
+          db,
+          spendCap,
+          network: config.network,
+          payer: config.payTo,
+          http: createAgentPaymentClient(config.network, config.payTo, payingKey, config.maxPurchaseUsdMicro),
+          maxPurchaseUsdMicro: config.maxPurchaseUsdMicro,
+        }),
+        { hasRoom: () => spendCap.status().remainingUsdMicro >= config.maxPurchaseUsdMicro + LLM_HEADROOM_USD_MICRO },
+      )
+    : undefined;
+log("info", { event: "x402_data_buying", enabled: buyHolders !== undefined, network: config.network });
+const tokenCheck = createTokenCheck({ network: config.network, mirror, writers, labelSetVersion: "none", buyHolders, ...llmHooks });
 // The frozen label set: a set.csv whose hash differs from its manifest stops startup. Its hash is
 // queued for HCS once per version. LABEL_SET_VERSION=none runs without one, and address answers say so.
 let labels: LabelSet | null = null;
