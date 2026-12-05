@@ -104,7 +104,8 @@ async function run(s: Setup): Promise<{ account: Address; guard: Address }> {
   // Printed before the demo, so a failure below never loses where the money went.
   log(`GUARD_ACCOUNT_ADDRESS=${account}`);
   log(`GUARD_CONTRACT_ADDRESS=${guard}`);
-  const funded = await owner.sendTransaction({ account: owner.account!, chain: s.chain, to: account, value: s.fundWei });
+  // Explicit gas: a stale RPC backend would estimate under Sepolia's repriced receive() (25.5k).
+  const funded = await owner.sendTransaction({ account: owner.account!, chain: s.chain, to: account, value: s.fundWei, gas: 100_000n });
   if ((await pub.waitForTransactionReceipt({ hash: funded })).status !== "success") throw new Error(`funding reverted in ${funded}`);
   log(`treasury funded with ${formatEther(s.fundWei)}`);
 

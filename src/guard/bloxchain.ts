@@ -98,18 +98,48 @@ const SET_VENDOR_SELECTOR = toFunctionSelector(SET_VENDOR_SIGNATURE);
 export const SET_DAILY_CAP_SELECTOR = toFunctionSelector(SET_DAILY_CAP_SIGNATURE);
 const NATIVE_TRANSFER_OPERATION = keccak256(toHex("NATIVE_TRANSFER"));
 
-/** Gas the account forwards into guard.pay: one SSTORE, one value call, one event. */
-const PAY_INNER_GAS = 120_000n;
-/** Gas forwarded on a native withdrawal; enough for a contract recipient's receive(). */
-const WITHDRAW_INNER_GAS = 100_000n;
-/** Outer gas for agentPay (about 512k used on anvil). Explicit: estimation undershoots. */
-const PAY_OUTER_GAS = 800_000n;
 /**
- * Setup batches register three functions and add eight grants: several times the SDK's
- * GAS_ENVELOPE, which assumes one or two actions. Explicit, as estimation undershoots.
+ * Explicit gas limits, as estimation undershoots Bloxchain's nested calls (a call that runs
+ * short of inner gas records FAILED instead of reverting). Two profiles:
+ *
+ *   capped   measured on anvil, for chains under the EIP-7825 per-transaction cap.
+ *            agentPay used about 512k; the setup batches register three functions and add
+ *            eight grants, several times the SDK's GAS_ENVELOPE (one or two actions).
+ *   raised   Sepolia since its gas repricing (Glamsterdam): storage writes cost several
+ *            times more, so every limit is sized from simulations of this flow there.
+ *
+ * Which applies follows Bloxchain's own declaration: a chain with a raised clone limit.
  */
-const CONFIG_INNER_GAS = 3_000_000n;
-const CONFIG_OUTER_GAS = 8_000_000n;
+interface GasProfile {
+  /** Deploying a contract (the guard; locally also the Bloxchain stack). */
+  deploy: bigint;
+  /** Forwarded into guard.pay: one SSTORE, one value call, one event. */
+  payInner: bigint;
+  payOuter: bigint;
+  /** Forwarded on a native withdrawal; enough for a contract recipient's receive(). */
+  withdrawInner: bigint;
+  configInner: bigint;
+  configOuter: bigint;
+}
+const CAPPED_GAS: GasProfile = {
+  deploy: 16_000_000n,
+  payInner: 120_000n,
+  payOuter: 800_000n,
+  withdrawInner: 100_000n,
+  configInner: 3_000_000n,
+  configOuter: 8_000_000n,
+};
+// Simulated on Sepolia (Dec 5): guard deploy 3.24M, guard batch 12.46M, role batch 15.0M,
+// agentPay 1.82M paid and 1.52M refused. About twice that, so a base-fee spike can't price
+// the broadcaster's balance out of the limit.
+const RAISED_GAS: GasProfile = {
+  deploy: 8_000_000n,
+  payInner: 1_000_000n,
+  payOuter: 4_000_000n,
+  withdrawInner: 1_000_000n,
+  configInner: 20_000_000n,
+  configOuter: 30_000_000n,
+};
 const META_TX_TTL_SEC = 600;
 // The SDK's batch encoders ignore the definitions address (they encode locally).
 const UNUSED_DEFINITIONS = zeroAddress;
@@ -125,7 +155,7 @@ const addressOf = (w: WalletClient): Address => {
 };
 
 async function deploy(publicClient: PublicClient, deployer: WalletClient, abi: Abi, bytecode: Hex, args: unknown[] = []): Promise<Address> {
-  const hash = await deployer.deployContract({ abi, bytecode, args, account: deployer.account!, chain: chainOf(deployer), gas: 16_000_000n });
+  const hash = await deployer.deployContract({ abi, bytecode, args, account: deployer.account!, chain: chainOf(deployer), gas: gasFor(deployer).deploy });
   const receipt = await publicClient.waitForTransactionReceipt({ hash });
   if (receipt.status !== "success" || !receipt.contractAddress) throw new Error(`deploy failed in ${hash}`);
   return receipt.contractAddress;
@@ -186,6 +216,9 @@ export function cloneSendGasLimit(chainId: number): bigint {
   return network ? basicFactorySendGasLimit(network) : GAS_ENVELOPE.cloneSendGasLimit;
 }
 
+const gasFor = (w: WalletClient): GasProfile =>
+  cloneSendGasLimit(chainOf(w).id) > GAS_ENVELOPE.cloneSendGasLimit ? RAISED_GAS : CAPPED_GAS;
+
 /** Clone a BasicAccount; the owner sends the clone transaction. Returns the account address. */
 export async function createTreasury(args: {
   publicClient: PublicClient;
@@ -198,10 +231,22 @@ export async function createTreasury(args: {
   const { publicClient, owner } = args;
   const chain = chainOf(owner);
   const factory = new BasicFactory(publicClient, owner, args.factory, chain, cloneSendGasLimit(chain.id));
-  const result = await factory.cloneBlox(
-    { initialOwner: addressOf(owner), broadcaster: args.broadcaster, recovery: args.recovery, timeLockPeriodSec: args.timeLockPeriodSec },
-    { from: addressOf(owner) },
-  );
+  const result = await factory
+    .cloneBlox(
+      { initialOwner: addressOf(owner), broadcaster: args.broadcaster, recovery: args.recovery, timeLockPeriodSec: args.timeLockPeriodSec },
+      { from: addressOf(owner) },
+    )
+    .catch((err: unknown) => {
+      // The SDK simulates before it sends, so this costs nothing. On Sepolia it means the
+      // RPC ran the clone short of gas: some public backends cap eth_call gas or still price
+      // gas the pre-repricing way (publicnode answered both ways on Dec 5, 2026).
+      const raised = cloneSendGasLimit(chain.id) > GAS_ENVELOPE.cloneSendGasLimit;
+      if (!raised || !/OperationFailed|0x0364eed2/.test(String((err as Error).message))) throw err;
+      throw new Error(
+        `cloneBlox reverted OperationFailed in simulation; nothing was sent. initialize ran out of gas: the clone needs about 77M on Sepolia and this sends ${cloneSendGasLimit(chain.id)}. Retry, or point GUARD_RPC_URL at another Sepolia RPC (https://sepolia.gateway.tenderly.co worked).`,
+        { cause: err },
+      );
+    });
   const clone = factory.cloneAddressFromReceipt(await result.wait());
   if (!clone) throw new Error(`no clone in ${result.hash}`);
   return clone;
@@ -270,6 +315,7 @@ export async function configureAgentRole(args: {
 }): Promise<void> {
   const { publicClient, account, guard, owner, broadcaster } = args;
   const chain = chainOf(broadcaster);
+  const gas = gasFor(broadcaster);
 
   const timelocked = [TxAction.EXECUTE_TIME_DELAY_REQUEST, TxAction.EXECUTE_TIME_DELAY_APPROVE, TxAction.EXECUTE_TIME_DELAY_CANCEL];
   const reg = (signature: string, operation: string, actions: TxAction[]) => ({
@@ -291,14 +337,14 @@ export async function configureAgentRole(args: {
   const guardBatch = await signNew(publicClient, account, owner, GC_SEL.GUARD_CONFIG_BATCH_META_SELECTOR, {
     target: account,
     value: 0n,
-    gasLimit: CONFIG_INNER_GAS,
+    gasLimit: gas.configInner,
     operationType: GC_OP.CONTROLLER_CONFIG_BATCH,
     executionSelector: GC_SEL.GUARD_CONFIG_BATCH_EXECUTE_SELECTOR,
     executionParams: guardConfigBatchExecutionParams(publicClient, UNUSED_DEFINITIONS, guardActions),
   });
   const sentGuard = await new GuardController(publicClient, broadcaster, account, chain).guardConfigBatchRequestAndApprove(guardBatch, {
     from: addressOf(broadcaster),
-    gas: CONFIG_OUTER_GAS,
+    gas: gas.configOuter,
   });
   assertApplied(await sentGuard.wait(), account);
 
@@ -322,14 +368,14 @@ export async function configureAgentRole(args: {
   const roleBatch = await signNew(publicClient, account, owner, RBAC_SEL.ROLE_CONFIG_BATCH_META_SELECTOR, {
     target: account,
     value: 0n,
-    gasLimit: CONFIG_INNER_GAS,
+    gasLimit: gas.configInner,
     operationType: RBAC_OP.ROLE_CONFIG_BATCH,
     executionSelector: RBAC_SEL.ROLE_CONFIG_BATCH_EXECUTE_SELECTOR,
     executionParams: roleConfigBatchExecutionParams(publicClient, UNUSED_DEFINITIONS, roleActions),
   });
   const sentRole = await new RuntimeRBAC(publicClient, broadcaster, account, chain).roleConfigBatchRequestAndApprove(roleBatch, {
     from: addressOf(broadcaster),
-    gas: CONFIG_OUTER_GAS,
+    gas: gas.configOuter,
   });
   assertApplied(await sentRole.wait(), account);
 }
@@ -359,17 +405,18 @@ export async function agentPay(args: {
   broadcaster: WalletClient;
 }): Promise<AgentPayResult> {
   const { publicClient, account, broadcaster } = args;
+  const gas = gasFor(broadcaster);
   const signed = await signNew(publicClient, account, args.agent, GC_SEL.REQUEST_AND_APPROVE_EXECUTION_SELECTOR, {
     target: args.guard,
     value: args.amountWei,
-    gasLimit: PAY_INNER_GAS,
+    gasLimit: gas.payInner,
     operationType: keccak256(toHex(PAY_OPERATION)),
     executionSelector: PAY_SELECTOR,
     executionParams: encodeAbiParameters([{ type: "address" }], [args.vendor]),
   });
   const sent = await new GuardController(publicClient, broadcaster, account, chainOf(broadcaster)).requestAndApproveExecution(signed, {
     from: addressOf(broadcaster),
-    gas: PAY_OUTER_GAS,
+    gas: gas.payOuter,
   });
   const receipt = await sent.wait();
   return { hash: sent.hash, ...innerResult(receipt, account), gasUsed: receipt.gasUsed };
@@ -409,7 +456,7 @@ export async function requestWithdrawal(args: {
     args.amountWei,
     EngineBlox.NATIVE_TRANSFER_SELECTOR,
     "0x",
-    WITHDRAW_INNER_GAS,
+    gasFor(owner).withdrawInner,
     NATIVE_TRANSFER_OPERATION,
     { from: addressOf(owner) },
   );
