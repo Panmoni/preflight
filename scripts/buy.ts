@@ -1,7 +1,10 @@
 // One x402 data purchase from the agent's own account, booked in the agent's ledger (R4).
 //
 //   pnpm buy                          # hbar402 token-snapshot of testnet USDC
-//   pnpm buy whale-watch 0.0.5864587  # hbar402 whale-watch of an account
+//   pnpm buy token-snapshot 0.0.5001  # hbar402 token-snapshot of another token
+//
+// The service makes these purchases itself on Standard token checks (PAN-592); this script
+// is for testing a seller by hand.
 //
 // Needs PREFLIGHT_ACCOUNT_ID and PREFLIGHT_PRIVATE_KEY for the agent's account, with
 // USDC associated and funded, and the same DATABASE_PATH the service uses. Debits the

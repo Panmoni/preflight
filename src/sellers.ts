@@ -35,7 +35,7 @@ const HBAR402 = "https://hbar402.vercel.app/api/v1";
 /** hbar402's payee in its live 402 terms, Dec 2-3, 2026. */
 const HBAR402_PAY_TO = "0.0.9841120";
 
-/** hbar402, testnet: supply, treasury, freeze/KYC posture and top holders of an HTS token. */
+/** hbar402, testnet: supply, treasury and top holders of an HTS token. The token check's holder-concentration rule reads the top holders. */
 export const HBAR402_TOKEN_SNAPSHOT: DataProduct = {
   id: "hbar402:token-snapshot",
   seller: "hbar402",
@@ -45,14 +45,6 @@ export const HBAR402_TOKEN_SNAPSHOT: DataProduct = {
   url: subjectUrl(`${HBAR402}/token-snapshot`, "tokenId"),
 };
 
-/** hbar402, testnet: recent large transfers touching an account, with counterparties. */
-export const HBAR402_WHALE_WATCH: DataProduct = {
-  id: "hbar402:whale-watch",
-  seller: "hbar402",
-  network: "hedera:testnet",
-  feeds: "address",
-  payTo: HBAR402_PAY_TO,
-  url: subjectUrl(`${HBAR402}/whale-watch`, "accountId"),
-};
-
-export const DATA_PRODUCTS: readonly DataProduct[] = [HBAR402_TOKEN_SNAPSHOT, HBAR402_WHALE_WATCH];
+// hbar402's whale-watch (large transfers of an account) is left out until the address check
+// reads it: buying it today would be a circular buy (PAN-592).
+export const DATA_PRODUCTS: readonly DataProduct[] = [HBAR402_TOKEN_SNAPSHOT];
