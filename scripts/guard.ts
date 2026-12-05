@@ -232,6 +232,8 @@ if (!main) {
 }
 main().catch((err) => {
   // shortMessage: viem's full message can carry the RPC URL, and with it a provider key.
-  console.error((err as { shortMessage?: string }).shortMessage ?? (err instanceof Error ? err.message : String(err)));
+  const msg = (err as { shortMessage?: string }).shortMessage ?? (err instanceof Error ? err.message : undefined);
+  // A non-Error throw (an RPC or ABI library object) would print as "[object Object]".
+  console.error(msg ?? JSON.stringify(err, (_k, v) => (typeof v === "bigint" ? v.toString() : v), 2));
   process.exit(1);
 });
