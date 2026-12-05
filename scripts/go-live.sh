@@ -151,7 +151,11 @@ usdc_state() {
 }
 usdc_funded() { local s; s=$(usdc_state "$1" "$2"); [[ "$s" =~ ^[0-9]+$ ]] && [ "$s" -gt 0 ]; }
 base() { echo "https://${PREFLIGHT_HOSTNAME:?}"; }
-ledger() { http_json "$(base)/v1/ledger"; }
+# fresh <url>: an edge-cache-busting read. Cloudflare served /v1/ledger and the agent card
+# hours stale on Dec 5 (PAN-594), so a check reads past any copy it holds.
+fresh() { http_json "$1?fresh=$(date +%s%N)"; }
+ledger() { fresh "$(base)/v1/ledger"; }
+card() { fresh "$(base)/.well-known/agent-card.json"; }
 host_ssh() { ssh -o BatchMode=yes -o ConnectTimeout=8 -p "${PREFLIGHT_SSH_PORT:-22}" "${PREFLIGHT_SSH_USER:-deploy}@${PREFLIGHT_VPS_HOST:-unset}" "$@"; }
 
 # act "<description>" "<command>": prints the command (variable names, never values) and,
@@ -358,7 +362,7 @@ r13() {
 TITLE[14]="Register ERC-8004 identity (testnet)";   ISSUE[14]="PAN-574"; KIND[14]=script; BLOCK[14]=1
 v14() {
   need ERC8004_AGENT_ID PREFLIGHT_HOSTNAME || return 1
-  http_json "$(base)/.well-known/agent-card.json" | jq -e --arg id "$ERC8004_AGENT_ID" '(.identity.erc8004.agentId|tostring) == $id' >/dev/null 2>&1 || { WHY="live agent card does not show agent $ERC8004_AGENT_ID (redeploy)"; return 1; }
+  card | jq -e --arg id "$ERC8004_AGENT_ID" '(.identity.erc8004.agentId|tostring) == $id' >/dev/null 2>&1 || { WHY="live agent card does not show agent $ERC8004_AGENT_ID (redeploy)"; return 1; }
 }
 r14() {
   if ! has ERC8004_AGENT_ID; then
@@ -366,7 +370,7 @@ r14() {
     act "submits once, stores the printed agent ID in the env file" \
       'PUBLIC_BASE_URL="https://$PREFLIGHT_HOSTNAME" pnpm identity:register --send | tee "$LOG_DIR/erc8004.log"; ERC8004_AGENT_ID=$(sed -nE "s/^  agentId +([0-9]+).*/\1/p" "$LOG_DIR/erc8004.log" | tail -1); test -n "$ERC8004_AGENT_ID"; eset "ERC8004_AGENT_ID=$ERC8004_AGENT_ID"; export ERC8004_AGENT_ID'
   fi
-  act "the card and every response carry the agent ID" 'kamal deploy'
+  act "the card and every response carry the agent ID" 'load_env_file "$ENV_FILE" && kamal deploy'
 }
 
 TITLE[15]="List Preflight in the HOL directory";    ISSUE[15]="PAN-574"; KIND[15]=script; BLOCK[15]=0
@@ -392,7 +396,7 @@ r16() {
     act "clones the treasury, deploys the guard, runs one paid and two refused payments; stores the four public GUARD_* values in the env file" \
       'pnpm guard deploy | tee "$LOG_DIR/guard.log"; a=$(grep -oE "^GUARD_ACCOUNT_ADDRESS=0x[0-9a-fA-F]{40}" "$LOG_DIR/guard.log" | tail -1 | cut -d= -f2); g=$(grep -oE "^GUARD_CONTRACT_ADDRESS=0x[0-9a-fA-F]{40}" "$LOG_DIR/guard.log" | tail -1 | cut -d= -f2); test -n "$a"; test -n "$g"; eset "GUARD_RPC_URL='"$SEPOLIA_RPC_DEFAULT"'" GUARD_CHAIN_ID=11155111 "GUARD_ACCOUNT_ADDRESS=$a" "GUARD_CONTRACT_ADDRESS=$g"'
   fi
-  act "the deploy carries GUARD_*, so /v1/ledger shows the guard's cap, spend and balance" 'kamal deploy'
+  act "the deploy carries GUARD_*, so /v1/ledger shows the guard's cap, spend and balance" 'load_env_file "$ENV_FILE" && kamal deploy'
 }
 
 TITLE[17]="Register preflight.eth and its records"; ISSUE[17]="PAN-577"; KIND[17]=mixed; BLOCK[17]=0
@@ -403,7 +407,7 @@ ens_records_ok() {
 v17() {
   need ERC8004_AGENT_ID PREFLIGHT_HOSTNAME || return 1
   ens_records_ok || { WHY="ens:records --check does not pass"; return 1; }
-  http_json "$(base)/.well-known/agent-card.json" | jq -e '[.services[]? | select(.name == "ENS" and .endpoint == "preflight.eth")] | length > 0' >/dev/null 2>&1 \
+  card | jq -e '[.services[]? | select(.name == "ENS" and .endpoint == "preflight.eth")] | length > 0' >/dev/null 2>&1 \
     || { WHY="live agent card does not list preflight.eth (redeploy)"; return 1; }
 }
 r17() {
@@ -413,7 +417,7 @@ r17() {
     return 0
   fi
   has ENS_NAME || act "the records match the card: store the name" 'eset ENS_NAME=preflight.eth'
-  act "the card's ENS service and the X-Agent-ENS header carry the name" 'kamal deploy'
+  act "the card's ENS service and the X-Agent-ENS header carry the name" 'load_env_file "$ENV_FILE" && kamal deploy'
 }
 
 TITLE[18]="Publish preflight-agent to npm";         ISSUE[18]="PAN-553"; KIND[18]=script; BLOCK[18]=0
@@ -437,7 +441,7 @@ r19() {
 TITLE[20]="Associate, deploy mainnet, set UAID";    ISSUE[20]="PAN-552"; KIND[20]=script; BLOCK[20]=1
 v20() {
   need PREFLIGHT_MAINNET_HOSTNAME HCS14_UAID || return 1
-  http_json "https://$PREFLIGHT_MAINNET_HOSTNAME/v1/ledger" | jq -e '.network == "hedera:mainnet"' >/dev/null 2>&1 || { WHY="mainnet /v1/ledger not answering hedera:mainnet"; return 1; }
+  fresh "https://$PREFLIGHT_MAINNET_HOSTNAME/v1/ledger" | jq -e '.network == "hedera:mainnet"' >/dev/null 2>&1 || { WHY="mainnet /v1/ledger not answering hedera:mainnet"; return 1; }
 }
 r20() {
   if [ "$(usdc_state "${PREFLIGHT_MAINNET_ACCOUNT_ID:-0.0.0}" mainnet)" = none ]; then
@@ -447,11 +451,11 @@ r20() {
   has HCS14_UAID || act "derives the mainnet UAID (no transaction) and stores it" \
     'u=$(pnpm -s identity:uaid | sed -n "s/^HCS14_UAID=//p"); test -n "$u"; eset "HCS14_UAID=$u"; export HCS14_UAID="$u"'
   if http_json "https://${PREFLIGHT_MAINNET_HOSTNAME:-unset}/health" >/dev/null; then
-    act "" 'kamal deploy -d mainnet'
+    act "" 'load_env_file "$MAINNET_ENV_FILE" && kamal deploy -d mainnet'
   else
     act "first mainnet deploy, beside testnet" 'kamal setup -d mainnet'
   fi
-  act "testnet card picks up HCS14_UAID too" 'kamal deploy'
+  act "testnet card picks up HCS14_UAID too" 'load_env_file "$ENV_FILE" && kamal deploy'
 }
 
 TITLE[21]="Test alerts, fund the mainnet float";    ISSUE[21]="PAN-552"; KIND[21]=mixed; BLOCK[21]=0
