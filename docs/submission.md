@@ -57,7 +57,7 @@ cost row, with HashScan links for on-chain rows. Ledger rows and Merkle roots of
 receipts post to a public HCS topic ([`0.0.11750054`](https://hashscan.io/testnet/topic/0.0.11750054)), so anyone can prove a
 verdict was published and audit the totals without trusting the service.
 
-**Live numbers** (from [`GET /v1/ledger`](https://preflight.panmoni.com/v1/ledger) at 2026-12-05 20:34 UTC). No outside
+**Live numbers** (from [`GET /v1/ledger`](https://preflight.panmoni.com/v1/ledger) at 2026-12-05 22:06 UTC). No outside
 agent has paid yet, so outside revenue is $0. The only revenue is the builder's own test
 payments, shown below and not counted. Mainnet is not launched: this submission is
 testnet-only.
@@ -67,9 +67,9 @@ testnet-only.
 | Paid checks from outside payers | 0 | not launched |
 | Distinct outside payers | 0 | not launched |
 | Outside revenue (USD) | 0.000000 | not launched |
-| Costs (USD) | 0.496331 | not launched |
-| Net (USD) | -0.496331 | not launched |
-| Builder revenue, not counted (USD) | 0.025000 | not launched |
+| Costs (USD) | 0.499507 | not launched |
+| Net (USD) | -0.499507 | not launched |
+| Builder revenue, not counted (USD) | 0.055000 | not launched |
 
 Fill the table from each instance's ledger:
 
