@@ -98,6 +98,9 @@ env:
     - HCS_SUBMIT_KEY
     # Try a check's demo buyer pays from this key (testnet only); empty with DEMO_ACCOUNT_ID.
     - DEMO_PRIVATE_KEY
+    # The testnet agent account's key (R4, PAN-592): Standard token checks buy their holder data
+    # over x402 with it. Empty turns buying off. Mainnet never buys and keeps it empty.
+    - PREFLIGHT_PRIVATE_KEY
 
 logging:
   driver: journald

@@ -21,6 +21,7 @@ The secrets manager supplies these when you run Kamal (for example
 | `NTFY_TOKEN` | ntfy access token, if the topic needs one (may be empty) |
 | `HCS_OPERATOR_KEY` | Key of `HCS_OPERATOR_ID`, which pays HCS fees; empty until the topic exists. Never the signing key: the service refuses to boot if it or `HCS_SUBMIT_KEY` is |
 | `HCS_SUBMIT_KEY` | The topic's submit key, if it has one (may be empty) |
+| `PREFLIGHT_PRIVATE_KEY` | Key of the testnet `PREFLIGHT_ACCOUNT_ID`. Standard token checks buy their holder data over x402 with it (R4, PAN-592); empty turns buying off. Mainnet keeps it empty (`.kamal/secrets.mainnet`) |
 | `DEMO_PRIVATE_KEY` | Key of the demo buyer that pays for Try a check (PAN-588), testnet only; empty keeps the form off |
 | `CLOUDFLARE_ORIGIN_CERT_PEM` | Cloudflare Origin CA certificate for the hostname, full PEM |
 | `CLOUDFLARE_ORIGIN_KEY_PEM` | Its private key, full PEM |
