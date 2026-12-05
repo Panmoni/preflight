@@ -108,7 +108,8 @@ const NATIVE_TRANSFER_OPERATION = keccak256(toHex("NATIVE_TRANSFER"));
  *   raised   Sepolia since its gas repricing (Glamsterdam): storage writes cost several
  *            times more, so every limit is sized from simulations of this flow there.
  *
- * Which applies follows Bloxchain's own declaration: a chain with a raised clone limit.
+ * Raised applies to Sepolia only, the chain it was measured on. Other raised-gas networks
+ * Bloxchain declares cap a transaction at 20M or 25M, under the raised config limits.
  */
 export interface GasProfile {
   /** Deploying a contract (the guard; locally also the Bloxchain stack). */
@@ -130,8 +131,9 @@ const CAPPED_GAS: GasProfile = {
   configOuter: 8_000_000n,
 };
 // Simulated on Sepolia (Dec 5): guard deploy 3.24M, guard batch 12.46M, role batch 15.0M,
-// agentPay 1.82M paid and 1.52M refused. About twice that, so a base-fee spike can't price
-// the broadcaster's balance out of the limit.
+// agentPay 1.82M paid and 1.52M refused. About twice that, as headroom for state the
+// simulation didn't see. Unused gas is refunded, but a node wants gasLimit × maxFeePerGas
+// in the sender's balance up front, so raising these raises what each key must hold.
 const RAISED_GAS: GasProfile = {
   deploy: 8_000_000n,
   payInner: 1_000_000n,
@@ -216,22 +218,26 @@ export function cloneSendGasLimit(chainId: number): bigint {
   return network ? basicFactorySendGasLimit(network) : GAS_ENVELOPE.cloneSendGasLimit;
 }
 
-/** The gas profile for a chain: raised where Bloxchain declares a raised clone limit. */
+const SEPOLIA_CHAIN_ID = 11_155_111;
+
+/** The gas profile for a chain: raised on Sepolia, capped everywhere else. */
 export function gasProfileFor(chainId: number): GasProfile {
-  return cloneSendGasLimit(chainId) > GAS_ENVELOPE.cloneSendGasLimit ? RAISED_GAS : CAPPED_GAS;
+  return chainId === SEPOLIA_CHAIN_ID ? RAISED_GAS : CAPPED_GAS;
 }
 const gasFor = (w: WalletClient): GasProfile => gasProfileFor(chainOf(w).id);
 
 /**
- * A clone the SDK's pre-send simulation refused. On a raised-gas chain, OperationFailed
+ * A clone the SDK's pre-send simulation refused. On Sepolia, OperationFailed most likely
  * means the RPC ran the clone short of gas: some public backends cap eth_call gas or still
- * price gas the pre-repricing way (publicnode answered both ways on Dec 5, 2026). Any other
- * error, or any chain under the cap, passes through unchanged.
+ * price gas the pre-repricing way (publicnode answered both ways on Dec 5, 2026). The
+ * factory's OperationFailed wraps any initialize failure, so the original error is kept in
+ * the message. Any other error, or any other chain, passes through unchanged.
  */
 export function explainCloneFailure(chainId: number, err: unknown): unknown {
+  const original = (err as { shortMessage?: string; message?: string } | undefined)?.shortMessage ?? (err as Error | undefined)?.message;
   if (gasProfileFor(chainId) !== RAISED_GAS || !/OperationFailed|0x0364eed2/.test(String((err as Error)?.message))) return err;
   return new Error(
-    `cloneBlox reverted OperationFailed in simulation; nothing was sent. initialize ran out of gas: the clone needs about 77M on Sepolia and this sends ${cloneSendGasLimit(chainId)}. Retry, or point GUARD_RPC_URL at another Sepolia RPC (https://sepolia.gateway.tenderly.co worked).`,
+    `cloneBlox reverted OperationFailed in simulation; nothing was sent. Most likely the RPC ran initialize short of gas: the clone needs about 77M on Sepolia and this sends ${cloneSendGasLimit(chainId)}. Retry, or point GUARD_RPC_URL at another Sepolia RPC (https://sepolia.gateway.tenderly.co worked). Original error: ${original}`,
     { cause: err },
   );
 }

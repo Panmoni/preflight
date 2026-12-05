@@ -32,16 +32,21 @@ import { mnemonicToAccount, privateKeyToAccount } from "viem/accounts";
 import { foundry, sepolia } from "viem/chains";
 import {
   agentPay,
+  cloneSendGasLimit,
   configureAgentRole,
   createTreasury,
   deployBloxchainStack,
   deployGuard,
+  gasProfileFor,
   officialBloxchainFactory,
   readGuardStatus,
 } from "../src/guard/bloxchain.js";
 
 const STRANGER: Address = "0x000000000000000000000000000000000000dEaD";
 const EXPLORERS: Record<number, string> = { 11155111: "https://sepolia.etherscan.io/tx/" };
+/** Funding the treasury: its receive() used 25.5k on Sepolia. Explicit, so a stale RPC
+ * backend's estimate can't undershoot it. */
+const FUND_GAS = 100_000n;
 
 interface Setup {
   pub: PublicClient;
@@ -104,8 +109,7 @@ async function run(s: Setup): Promise<{ account: Address; guard: Address }> {
   // Printed before the demo, so a failure below never loses where the money went.
   log(`GUARD_ACCOUNT_ADDRESS=${account}`);
   log(`GUARD_CONTRACT_ADDRESS=${guard}`);
-  // Explicit gas: a stale RPC backend would estimate under Sepolia's repriced receive() (25.5k).
-  const funded = await owner.sendTransaction({ account: owner.account!, chain: s.chain, to: account, value: s.fundWei, gas: 100_000n });
+  const funded = await owner.sendTransaction({ account: owner.account!, chain: s.chain, to: account, value: s.fundWei, gas: FUND_GAS });
   if ((await pub.waitForTransactionReceipt({ hash: funded })).status !== "success") throw new Error(`funding reverted in ${funded}`);
   log(`treasury funded with ${formatEther(s.fundWei)}`);
 
@@ -190,6 +194,26 @@ function assertKeysSeparate(s: Setup): void {
   if (bad) throw new Error(`vendor ${bad} is one of the guard's own keys`);
 }
 
+/**
+ * A node wants gasLimit × maxFeePerGas up front, and a run that dies after the clone leaves a
+ * stray account behind. So refuse to start unless each sender covers every limit it will
+ * send at the current fee: the owner clones, deploys and funds; the broadcaster sends the
+ * two config batches and the demo's three payments.
+ */
+async function assertFunded(s: Setup): Promise<void> {
+  const gas = gasProfileFor(s.chain.id);
+  const { maxFeePerGas } = await s.pub.estimateFeesPerGas();
+  const senders = [
+    ["owner", s.owner, (cloneSendGasLimit(s.chain.id) + gas.deploy + FUND_GAS) * maxFeePerGas + s.fundWei],
+    ["broadcaster", s.broadcaster, (2n * gas.configOuter + 3n * gas.payOuter) * maxFeePerGas],
+  ] as const;
+  for (const [role, wallet, need] of senders) {
+    const address = wallet.account!.address;
+    const have = await s.pub.getBalance({ address });
+    if (have < need) throw new Error(`${role} ${address} holds ${formatEther(have)} ETH, needs ${formatEther(need)} at the current fee`);
+  }
+}
+
 async function deploy(): Promise<void> {
   const chainId = Number(env("GUARD_CHAIN_ID"));
   if (chainId !== sepolia.id) throw new Error(`GUARD_CHAIN_ID ${chainId} is not supported; use ${sepolia.id} (Sepolia)`);
@@ -217,6 +241,7 @@ async function deploy(): Promise<void> {
     timeLockSec: timeLockSeconds(),
   };
   assertKeysSeparate(setup);
+  await assertFunded(setup);
   const { account, guard } = await run(setup);
   log("\nAdd to the service's .env (GUARD_RPC_URL: the same URL as in .env.guard):");
   log("GUARD_RPC_URL=<your Sepolia RPC URL>");

@@ -37,6 +37,7 @@ describe("explainCloneFailure", () => {
     const out = explainCloneFailure(sepolia.id, opFailed) as Error;
     expect(out.message).toMatch(/nothing was sent/);
     expect(out.message).toMatch(/100000000/);
+    expect(out.message).toMatch(/Original error: .*OperationFailed/);
     expect(out.cause).toBe(opFailed);
   });
 
