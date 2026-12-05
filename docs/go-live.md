@@ -184,10 +184,15 @@ All commands run from the repo root.
      `preflight-mainnet` pointing at tucker; SSL/TLS mode **Full (strict)**; SSL/TLS > Origin
      Server > Create Certificate for both names. Paste both PEMs into `testnet.env` in double
      quotes: `CLOUDFLARE_ORIGIN_CERT_PEM="-----BEGIN ..."`, `CLOUDFLARE_ORIGIN_KEY_PEM="..."`.
-     Caching > Configuration: Browser Cache TTL **Respect Existing Headers**. The service marks
-     its books `no-store` and its card 60 s; the zone's 12-hour default made Cloudflare serve
-     the ledger and the card hours stale on Dec 5 (PAN-594). After a deploy that fixes a stale
-     page, Caching > Configuration > Purge Cache > Custom Purge the two hostnames once.
+     Caching > Cache Rules: the rule that matches the two hostnames must set Edge TTL to
+     **Use cache-control header if present, bypass cache if not** and Browser TTL to **Respect
+     origin TTL**; Caching > Configuration: Browser Cache TTL **Respect Existing Headers**. The
+     service marks its books `no-store` and its card 60 s. On Dec 5 the zone ignored those
+     headers, cached `/v1/ledger` and the card at the edge for 12 hours (`max-age=43200`) and
+     served them stale (PAN-594). After changing it, Caching > Configuration > Purge Cache >
+     Custom Purge `https://preflight.panmoni.com/` and `https://preflight-mainnet.panmoni.com/`.
+     Verify: `curl -sI https://preflight.panmoni.com/v1/ledger` shows `cache-control: no-store`
+     and `cf-cache-status` is `BYPASS` or `DYNAMIC`.
   2. `scripts/go-live.sh --apply --step 9`: installs the certificate under
      `/etc/letsencrypt/preflight-origin/` (the one certificate path the nginx container
      mounts; the key root-only), copies the block into tucker's nginx conf.d, runs `nginx -t`,
