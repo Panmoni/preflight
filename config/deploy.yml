@@ -24,8 +24,9 @@ registry:
 builder:
   arch: amd64
 
-# kamal-proxy terminates TLS with a Cloudflare Origin CA certificate. Cloudflare serves
-# the public certificate; the box only accepts web traffic from Cloudflare IPs (PAN-542).
+# The host is tucker, where host nginx owns ports 80 and 443 and terminates TLS with a
+# Cloudflare Origin CA certificate (deploy/nginx/preflight.conf). kamal-proxy publishes on
+# 127.0.0.1:8480 only (go-live step 10 sets its boot config) and serves plain HTTP to nginx.
 proxy:
   host: <%= ENV.fetch("PREFLIGHT_HOSTNAME") %>
   app_port: 8402
@@ -35,9 +36,6 @@ proxy:
   # Try a check (PAN-588) makes two loopback calls of up to 60s each; kamal-proxy's 30s default
   # would cut the visitor off while the demo agent still pays.
   response_timeout: 130
-  ssl:
-    certificate_pem: CLOUDFLARE_ORIGIN_CERT_PEM
-    private_key_pem: CLOUDFLARE_ORIGIN_KEY_PEM
   healthcheck:
     path: /health
     interval: 5
@@ -51,9 +49,9 @@ volumes:
 env:
   clear:
     PORT: 8402
-    # Two proxy hops: Cloudflare, then kamal-proxy. Express takes the client IP that
-    # Cloudflare appended, so a spoofed X-Forwarded-For prefix is ignored. This holds only
-    # while ports 80/443 accept Cloudflare IPs alone (PAN-542); a direct hit could spoof it.
+    # Two proxy hops: host nginx, then kamal-proxy. nginx replaces X-Forwarded-For with the
+    # client IP it read from CF-Connecting-IP (trusted from Cloudflare's ranges only), so a
+    # spoofed header never reaches Express, even on a request that bypasses Cloudflare.
     TRUST_PROXY_HOPS: 2
     HEDERA_NETWORK: hedera:testnet
     FACILITATOR_URLS: https://x402.org/facilitator,https://api.testnet.blocky402.com
@@ -66,9 +64,11 @@ env:
     ERC8004_AGENT_ID: <%= ENV.fetch("ERC8004_AGENT_ID", "").to_json %>
     HCS14_UAID: <%= ENV.fetch("HCS14_UAID", "").to_json %>
     PREFLIGHT_SIGNING_PUBLIC_KEY: <%= ENV.fetch("PREFLIGHT_SIGNING_PUBLIC_KEY", "").to_json %>
-    HOSTING_USD_PER_MONTH: <%= ENV.fetch("HOSTING_USD_PER_MONTH", "").to_json %>
-    HOSTING_PROVIDER: <%= ENV.fetch("HOSTING_PROVIDER", "").to_json %>
-    HOSTING_INVOICE_LINE: <%= ENV.fetch("HOSTING_INVOICE_LINE", "").to_json %>
+    # tucker is already paid for, so the hosting cost is Preflight's share of it: $5 a month
+    # by default, about a small VPS. Set all three to book a different figure.
+    HOSTING_USD_PER_MONTH: <%= ENV.fetch("HOSTING_USD_PER_MONTH", "5.00").to_json %>
+    HOSTING_PROVIDER: <%= ENV.fetch("HOSTING_PROVIDER", "Panmoni shared server").to_json %>
+    HOSTING_INVOICE_LINE: <%= ENV.fetch("HOSTING_INVOICE_LINE", "Preflight's share of an existing server, from Dec 2026").to_json %>
     HCS_TOPIC_ID: <%= ENV.fetch("HCS_TOPIC_ID", "").to_json %>
     HCS_OPERATOR_ID: <%= ENV.fetch("HCS_OPERATOR_ID", "").to_json %>
     # Try a check (PAN-588): the demo buyer's testnet account. With DEMO_PRIVATE_KEY it turns the

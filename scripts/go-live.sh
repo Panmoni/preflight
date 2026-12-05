@@ -250,20 +250,50 @@ v8() {
 }
 r8() { manual "faucet.circle.com > Hedera testnet: one request each for PREFLIGHT_ACCOUNT_ID, SMOKE_PAYER_ACCOUNT_ID and DEMO_ACCOUNT_ID (one request per address per 24h)."; }
 
-TITLE[9]="Stand up the VPS and Cloudflare";         ISSUE[9]="PAN-542"; KIND[9]=manual; BLOCK[9]=1
+TITLE[9]="Point DNS at tucker, install nginx block"; ISSUE[9]="PAN-542 PAN-593"; KIND[9]=mixed; BLOCK[9]=1
+# tucker's nginx runs in a podman container that mounts this directory (relative to the SSH
+# user's home) at /etc/nginx/conf.d, and /etc/letsencrypt read-only.
+NGINX_CONF_DIR=repos/server-config/nginx/conf.d
+ORIGIN_DIR=/etc/letsencrypt/preflight-origin
 v9() {
-  need PREFLIGHT_VPS_HOST PREFLIGHT_HOSTNAME CLOUDFLARE_ORIGIN_CERT_PEM CLOUDFLARE_ORIGIN_KEY_PEM HOSTING_USD_PER_MONTH HOSTING_PROVIDER HOSTING_INVOICE_LINE || return 1
-  ssh -o BatchMode=yes -o ConnectTimeout=8 -p "${PREFLIGHT_SSH_PORT:-22}" "${PREFLIGHT_SSH_USER:-deploy}@$PREFLIGHT_VPS_HOST" docker info >/dev/null 2>&1 \
-    || { WHY="ssh ${PREFLIGHT_SSH_USER:-deploy}@VPS docker info failed"; return 1; }
+  need PREFLIGHT_VPS_HOST PREFLIGHT_HOSTNAME CLOUDFLARE_ORIGIN_CERT_PEM CLOUDFLARE_ORIGIN_KEY_PEM || return 1
+  host_ssh docker info >/dev/null 2>&1 || { WHY="ssh ${PREFLIGHT_SSH_USER:-?}@$PREFLIGHT_VPS_HOST docker info failed"; return 1; }
+  host_ssh "sudo -n test -s $ORIGIN_DIR/cert.pem && sudo -n test -s $ORIGIN_DIR/key.pem" 2>/dev/null || { WHY="origin certificate not installed on the host"; return 1; }
+  host_ssh "cat $NGINX_CONF_DIR/preflight.conf" 2>/dev/null | cmp -s - deploy/nginx/preflight.conf || { WHY="host nginx lacks the current deploy/nginx/preflight.conf"; return 1; }
+  curl -sI --max-time 10 "https://$PREFLIGHT_HOSTNAME/" 2>/dev/null | grep -qi '^server: cloudflare' || { WHY="$PREFLIGHT_HOSTNAME does not answer through Cloudflare yet"; return 1; }
 }
-r9() { manual "provider dashboard + Cloudflare dashboard, then the hardening commands in docs/go-live.md step 9; store PREFLIGHT_VPS_HOST, PREFLIGHT_HOSTNAME, CLOUDFLARE_ORIGIN_CERT_PEM, CLOUDFLARE_ORIGIN_KEY_PEM and the three HOSTING_* values in $ENV_FILE."; }
+# The PEMs travel over SSH on stdin, never on a command line; the key lands root-only.
+install_origin_cert() {
+  printf '%s\n' "$CLOUDFLARE_ORIGIN_CERT_PEM" | host_ssh "sudo install -d -m 755 $ORIGIN_DIR && sudo tee $ORIGIN_DIR/cert.pem >/dev/null"
+  printf '%s\n' "$CLOUDFLARE_ORIGIN_KEY_PEM" | host_ssh "sudo sh -c 'umask 077; cat > $ORIGIN_DIR/key.pem'"
+}
+# Swaps the block in, keeps the previous one until nginx -t passes, and reloads only then.
+install_nginx_conf() {
+  host_ssh "cat > $NGINX_CONF_DIR/preflight.conf.new" < deploy/nginx/preflight.conf
+  host_ssh "cd $NGINX_CONF_DIR && { [ ! -f preflight.conf ] || cp preflight.conf preflight.conf.bak; } && mv preflight.conf.new preflight.conf && if sudo podman exec nginx nginx -t; then sudo podman exec nginx nginx -s reload; else if [ -f preflight.conf.bak ]; then mv preflight.conf.bak preflight.conf; else rm preflight.conf; fi; echo 'nginx -t failed: previous preflight.conf restored, nginx not reloaded' >&2; exit 1; fi"
+}
+r9() {
+  if ! has CLOUDFLARE_ORIGIN_CERT_PEM || ! has CLOUDFLARE_ORIGIN_KEY_PEM; then
+    manual "Cloudflare dashboard, panmoni.com: add proxied A records preflight and preflight-mainnet pointing at $PREFLIGHT_VPS_HOST; SSL/TLS > Origin Server > Create Certificate for preflight.panmoni.com and preflight-mainnet.panmoni.com; paste both PEMs into $ENV_FILE as CLOUDFLARE_ORIGIN_CERT_PEM=\"...\" and CLOUDFLARE_ORIGIN_KEY_PEM=\"...\" (double quotes keep the newlines). Then rerun this step."
+    return 0
+  fi
+  act "the origin certificate goes under $ORIGIN_DIR, the one certificate path the nginx container mounts" 'install_origin_cert'
+  act "copies deploy/nginx/preflight.conf to the host, runs nginx -t, reloads nginx only when it passes" 'install_nginx_conf'
+}
 
 TITLE[10]="Deploy the testnet service";             ISSUE[10]="PAN-569"; KIND[10]=script; BLOCK[10]=1
-v10() { need PREFLIGHT_HOSTNAME || return 1; http_json "$(base)/health" >/dev/null || { WHY="$(base)/health does not answer 200"; return 1; }; }
+v10() {
+  need PREFLIGHT_HOSTNAME || return 1
+  http_json "$(base)/health" >/dev/null || { WHY="$(base)/health does not answer 200"; return 1; }
+  # Host nginx owns ports 80 and 443; kamal-proxy must publish on loopback only.
+  ! host_ssh 'docker port kamal-proxy' 2>/dev/null | grep -qv -- '-> 127\.0\.0\.1:' || { WHY="kamal-proxy publishes a port beyond 127.0.0.1"; return 1; }
+}
 r10() {
-  if ssh -o BatchMode=yes -o ConnectTimeout=8 -p "${PREFLIGHT_SSH_PORT:-22}" "${PREFLIGHT_SSH_USER:-deploy}@${PREFLIGHT_VPS_HOST:-unset}" 'docker ps --format "{{.Names}}"' 2>/dev/null | grep -q '^kamal-proxy$'; then
+  if host_ssh 'docker ps --format "{{.Names}}"' 2>/dev/null | grep -q '^kamal-proxy$'; then
     act "kamal-proxy already runs: a normal release" 'kamal deploy'
   else
+    act "kamal-proxy publishes on 127.0.0.1:8480 only, so host nginx keeps ports 80 and 443" \
+      'kamal proxy boot_config set --publish-host-ip 127.0.0.1 --http-port 8480 --https-port 8443'
     act "first deploy: boots kamal-proxy and the app" 'kamal setup'
   fi
   act "" 'curl -fsS "https://$PREFLIGHT_HOSTNAME/health"; echo'

@@ -1,7 +1,7 @@
 # Deploy
 
-Preflight runs as two containers on its own VPS (PAN-542), deployed with Kamal behind
-Cloudflare: the testnet service (`config/deploy.yml`) and the mainnet service
+Preflight runs as two containers on tucker, a Panmoni server it shares with other sites,
+deployed with Kamal behind Cloudflare: the testnet service (`config/deploy.yml`) and the mainnet service
 (`config/deploy.mainnet.yml`, see [Mainnet](#mainnet)). Nothing secret is in the repo or the
 image.
 
@@ -13,10 +13,8 @@ creates it), and `scripts/go-live.sh` loads it before it runs Kamal. By hand:
 
 | Variable | What it is |
 |---|---|
-| `PREFLIGHT_VPS_HOST` | The VPS IP address or SSH host |
-| `PREFLIGHT_SSH_USER` | SSH user with Docker access (default `deploy`) |
-| `PREFLIGHT_SSH_PORT` | SSH port (default `22`) |
-| `PREFLIGHT_HOSTNAME` | Public hostname, proxied by Cloudflare |
+| `PREFLIGHT_VPS_HOST`, `PREFLIGHT_SSH_USER`, `PREFLIGHT_SSH_PORT` | tucker's SSH address, user (in the `docker` group, with passwordless sudo) and port; `scripts/go-live.sh` fills unset ones from the `tucker` host alias |
+| `PREFLIGHT_HOSTNAME` | Public hostname, proxied by Cloudflare (`scripts/go-live.sh` default: `preflight.panmoni.com`) |
 | `PREFLIGHT_ACCOUNT_ID` | The agent's Hedera account (PAN-543) |
 | `NTFY_TOPIC` | ntfy topic for balance alerts (on public ntfy.sh the name is the secret); required, the service will not boot without it |
 | `NTFY_TOKEN` | ntfy access token, if the topic needs one (may be empty) |
@@ -24,14 +22,19 @@ creates it), and `scripts/go-live.sh` loads it before it runs Kamal. By hand:
 | `HCS_SUBMIT_KEY` | The topic's submit key, if it has one (may be empty) |
 | `PREFLIGHT_PRIVATE_KEY` | Key of the testnet `PREFLIGHT_ACCOUNT_ID`. Standard token checks buy their holder data over x402 with it (R4, PAN-592); empty turns buying off. Mainnet keeps it empty (`.kamal/secrets.mainnet`) |
 | `DEMO_PRIVATE_KEY` | Key of the demo buyer that pays for Try a check (PAN-588), testnet only; empty keeps the form off |
-| `CLOUDFLARE_ORIGIN_CERT_PEM` | Cloudflare Origin CA certificate for the hostname, full PEM |
+| `CLOUDFLARE_ORIGIN_CERT_PEM` | Cloudflare Origin CA certificate for both hostnames, full PEM. Host nginx serves it; go-live step 9 installs it, and Kamal never reads it |
 | `CLOUDFLARE_ORIGIN_KEY_PEM` | Its private key, full PEM |
 
 These per-deploy values are public, and each is optional until it exists: `BUILDER_ACCOUNT_IDS`,
-`ERC8004_AGENT_ID`, `HCS14_UAID`, `PREFLIGHT_SIGNING_PUBLIC_KEY`, `HOSTING_USD_PER_MONTH`,
-`HOSTING_PROVIDER`, `HOSTING_INVOICE_LINE`, `HCS_TOPIC_ID` and `HCS_OPERATOR_ID` (see
-`env.example`). `PUBLIC_BASE_URL` is set
-from `PREFLIGHT_HOSTNAME`.
+`ERC8004_AGENT_ID`, `HCS14_UAID`, `PREFLIGHT_SIGNING_PUBLIC_KEY`, `HCS_TOPIC_ID`,
+`HCS_OPERATOR_ID`, `ENS_NAME`, `ENS_NETWORK`, `GUARD_CHAIN_ID`, `GUARD_ACCOUNT_ADDRESS`,
+`GUARD_CONTRACT_ADDRESS`, `BOOKS_PUBLIC_PAYERS` and `BOOKS_PEER_URLS` (see `env.example`).
+`ENS_RPC_URL` and `GUARD_RPC_URL` go as secrets, since a hosted RPC URL carries a key.
+`BOOKS_PEER_URLS` defaults to both hostnames once `PREFLIGHT_MAINNET_HOSTNAME` is set; each
+instance drops its own origin. `PUBLIC_BASE_URL` is set from `PREFLIGHT_HOSTNAME`.
+
+`HOSTING_USD_PER_MONTH`, `HOSTING_PROVIDER` and `HOSTING_INVOICE_LINE` default to $5 a month,
+Preflight's share of tucker, which is already paid for. Set all three to book another figure.
 
 Try a check (PAN-588) also reads `DEMO_ACCOUNT_ID`, `TRY_DAILY_CAP_USD` and
 `TRY_PER_IP_PER_HOUR`, all public. It turns on when `DEMO_ACCOUNT_ID` and `DEMO_PRIVATE_KEY`
@@ -47,16 +50,28 @@ least a day's budget in it. After a deploy, `GET /v1/try` reports `"enabled": tr
 mainnet service never carries a demo buyer: `config/deploy.mainnet.yml` and
 `.kamal/secrets.mainnet` pin both values empty.
 
+## Host: tucker
+
+tucker's own nginx (a podman container on host networking) owns ports 80 and 443 for every
+site on the box, so kamal-proxy publishes on `127.0.0.1:8480` only (`kamal proxy boot_config
+set --publish-host-ip 127.0.0.1 --http-port 8480 --https-port 8443`, go-live step 10). The
+apps publish no ports at all. `deploy/nginx/preflight.conf` serves both hostnames with the
+Cloudflare Origin CA certificate and proxies to kamal-proxy, which routes by `Host`. Go-live
+step 9 installs it into the conf.d directory the nginx container mounts, runs `nginx -t` and
+reloads only when that passes.
+
 Set the Cloudflare zone's SSL mode to **Full (strict)**, so Cloudflare checks the origin
 certificate.
 
-The host firewall must accept ports 80 and 443 from Cloudflare's IP ranges only (PAN-542).
-The per-IP rate limit reads the client IP from `X-Forwarded-For` two hops back, and a
-request that reaches the box directly could forge it.
+The per-IP rate limit reads the client IP two hops back (`TRUST_PROXY_HOPS=2`: nginx, then
+kamal-proxy). nginx takes it from `CF-Connecting-IP` only on connections from Cloudflare's
+ranges, and replaces `X-Forwarded-For` with it, so a forged header never reaches the service,
+even on a request that bypasses Cloudflare.
 
 ## First deploy
 
 ```sh
+kamal proxy boot_config set --publish-host-ip 127.0.0.1 --http-port 8480 --https-port 8443
 kamal setup      # boots kamal-proxy and the app on a fresh box
 ```
 
@@ -101,7 +116,7 @@ On top of the testnet list, the deployer's environment must hold:
 
 | Variable | What it is |
 |---|---|
-| `PREFLIGHT_MAINNET_HOSTNAME` | Public mainnet hostname, proxied by Cloudflare; the origin certificate must cover it |
+| `PREFLIGHT_MAINNET_HOSTNAME` | Public mainnet hostname, `preflight-mainnet.panmoni.com` (the nginx block and the origin certificate cover it) |
 | `PREFLIGHT_MAINNET_ACCOUNT_ID` | The mainnet agent account (its own keys, never the testnet ones) |
 | `MAINNET_SIGNING_PRIVATE_KEY` | Mainnet response-signing key, Ed25519 DER hex; required, mainnet will not boot without it |
 | `MAINNET_SIGNING_PUBLIC_KEY` | Its public half (optional; shown on the agent card) |
@@ -109,7 +124,8 @@ On top of the testnet list, the deployer's environment must hold:
 | `MAINNET_HCS_TOPIC_ID`, `MAINNET_HCS_OPERATOR_ID` | Mainnet's own public HCS topic and fee account (empty keeps HCS off; messages queue) |
 | `MAINNET_HCS_OPERATOR_KEY`, `MAINNET_HCS_SUBMIT_KEY` | Their keys, mainnet-only, never the testnet ones |
 
-`NTFY_TOPIC`, `NTFY_TOKEN`, the LLM keys and the Cloudflare certificate are shared. Every alert
+`NTFY_TOPIC`, `NTFY_TOKEN`, the LLM keys and the Cloudflare certificate are shared. Mainnet
+leaves `ENS_NAME` and the treasury guard empty: both belong to the testnet agent. Every alert
 title names its network (`[hedera:mainnet]`), so the two services stay apart on one topic.
 
 Both services accrue the full VPS cost from the inherited `HOSTING_*` values, so neither
