@@ -1079,7 +1079,16 @@ describe("agent identity in responses", () => {
     expect(res.headers["access-control-allow-origin"]).toBe("*");
     expect(res.body.registrations).toEqual([{ agentRegistry: "eip155:296:0x8004A818BFB912233c491871b3d84c89A494BD9e", agentId: 42 }]);
     expect(res.body.endpoints[0].url).toBe("https://preflight.example/v1/check/token");
-    expect(res.headers["cache-control"]).toBe("public, max-age=300");
+    expect(res.headers["cache-control"]).toBe("public, max-age=60");
+  });
+
+  it("marks every other response no-store, so Cloudflare never serves stale books or a cached 402", async () => {
+    const app = make();
+    for (const path of ["/v1/ledger", "/v1/books", "/v1/policy", "/health", "/v1/receipts/nope"]) {
+      expect((await request(app).get(path)).headers["cache-control"], path).toBe("no-store");
+    }
+    expect((await request(app).post("/v1/check/token").send(TOKEN)).headers["cache-control"]).toBe("no-store");
+    expect((await request(app).get("/books")).headers["cache-control"]).toBe("public, max-age=60");
   });
 
   it("advertises the same price, payTo and network that the paywall charges", async () => {

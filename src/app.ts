@@ -174,9 +174,11 @@ export function createApp(deps: AppDeps): Express {
   app.disable("x-powered-by");
   app.set("trust proxy", config.trustProxyHops);
 
-  // Every response, 402s and errors included, names the agent that sent it.
+  // Every response, 402s and errors included, names the agent that sent it. Nothing is cached
+  // unless its route says so: Cloudflare caches a response with no Cache-Control at the edge,
+  // and served the Dec 5 ledger hours stale, without the revenue booked since (PAN-594).
   const identity = agentIdentity(config);
-  const headers = identityHeaders(identity);
+  const headers = { ...identityHeaders(identity), "Cache-Control": "no-store" };
   app.use((_req, res, next) => {
     res.set(headers);
     next();
@@ -241,10 +243,11 @@ export function createApp(deps: AppDeps): Express {
     res.type("html").send(BOOKS_PAGE_HTML);
   });
 
-  // The card advertises the key that actually signs responses.
+  // The card advertises the key that actually signs responses. Cached for a minute only: the
+  // go-live steps that register the agent (ERC-8004, ENS, UAID) redeploy to change it.
   const agentCard = buildAgentCard({ ...config, signingPublicKey: signer.publicKey });
   app.get(AGENT_CARD_PATH, (_req, res) => {
-    res.set({ "Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=300" });
+    res.set({ "Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=60" });
     res.json(agentCard);
   });
 
