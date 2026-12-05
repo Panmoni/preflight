@@ -110,7 +110,7 @@ const NATIVE_TRANSFER_OPERATION = keccak256(toHex("NATIVE_TRANSFER"));
  *
  * Which applies follows Bloxchain's own declaration: a chain with a raised clone limit.
  */
-interface GasProfile {
+export interface GasProfile {
   /** Deploying a contract (the guard; locally also the Bloxchain stack). */
   deploy: bigint;
   /** Forwarded into guard.pay: one SSTORE, one value call, one event. */
@@ -216,8 +216,25 @@ export function cloneSendGasLimit(chainId: number): bigint {
   return network ? basicFactorySendGasLimit(network) : GAS_ENVELOPE.cloneSendGasLimit;
 }
 
-const gasFor = (w: WalletClient): GasProfile =>
-  cloneSendGasLimit(chainOf(w).id) > GAS_ENVELOPE.cloneSendGasLimit ? RAISED_GAS : CAPPED_GAS;
+/** The gas profile for a chain: raised where Bloxchain declares a raised clone limit. */
+export function gasProfileFor(chainId: number): GasProfile {
+  return cloneSendGasLimit(chainId) > GAS_ENVELOPE.cloneSendGasLimit ? RAISED_GAS : CAPPED_GAS;
+}
+const gasFor = (w: WalletClient): GasProfile => gasProfileFor(chainOf(w).id);
+
+/**
+ * A clone the SDK's pre-send simulation refused. On a raised-gas chain, OperationFailed
+ * means the RPC ran the clone short of gas: some public backends cap eth_call gas or still
+ * price gas the pre-repricing way (publicnode answered both ways on Dec 5, 2026). Any other
+ * error, or any chain under the cap, passes through unchanged.
+ */
+export function explainCloneFailure(chainId: number, err: unknown): unknown {
+  if (gasProfileFor(chainId) !== RAISED_GAS || !/OperationFailed|0x0364eed2/.test(String((err as Error)?.message))) return err;
+  return new Error(
+    `cloneBlox reverted OperationFailed in simulation; nothing was sent. initialize ran out of gas: the clone needs about 77M on Sepolia and this sends ${cloneSendGasLimit(chainId)}. Retry, or point GUARD_RPC_URL at another Sepolia RPC (https://sepolia.gateway.tenderly.co worked).`,
+    { cause: err },
+  );
+}
 
 /** Clone a BasicAccount; the owner sends the clone transaction. Returns the account address. */
 export async function createTreasury(args: {
@@ -237,15 +254,7 @@ export async function createTreasury(args: {
       { from: addressOf(owner) },
     )
     .catch((err: unknown) => {
-      // The SDK simulates before it sends, so this costs nothing. On Sepolia it means the
-      // RPC ran the clone short of gas: some public backends cap eth_call gas or still price
-      // gas the pre-repricing way (publicnode answered both ways on Dec 5, 2026).
-      const raised = cloneSendGasLimit(chain.id) > GAS_ENVELOPE.cloneSendGasLimit;
-      if (!raised || !/OperationFailed|0x0364eed2/.test(String((err as Error).message))) throw err;
-      throw new Error(
-        `cloneBlox reverted OperationFailed in simulation; nothing was sent. initialize ran out of gas: the clone needs about 77M on Sepolia and this sends ${cloneSendGasLimit(chain.id)}. Retry, or point GUARD_RPC_URL at another Sepolia RPC (https://sepolia.gateway.tenderly.co worked).`,
-        { cause: err },
-      );
+      throw explainCloneFailure(chain.id, err);
     });
   const clone = factory.cloneAddressFromReceipt(await result.wait());
   if (!clone) throw new Error(`no clone in ${result.hash}`);
