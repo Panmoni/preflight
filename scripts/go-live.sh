@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
 # Take Preflight live: the scriptable go-live steps, in dependency order (docs/go-live.md).
 #
+#   scripts/go-live.sh init            # creates the env files below, every name blank, mode 600
 #   scripts/go-live.sh                 # dry run: says what each step would do, changes nothing
 #   scripts/go-live.sh status          # runs only the verify checks, prints a ✅/⏳ table
 #   scripts/go-live.sh --apply         # runs every step whose check does not pass yet
 #   scripts/go-live.sh --apply --step 11      # one step
 #   scripts/go-live.sh --apply --from 10      # step 10 onwards
 #   scripts/go-live.sh --apply --step 10 --force   # run even though its check passes
+#   scripts/go-live.sh accounts --apply       # step 2: the four testnet accounts
 #
-# Secrets come from Infisical: when the repo is linked (`infisical init`), the script re-runs
-# itself under `infisical run --env=$GO_LIVE_ENV` (default prod). It never prints a secret
-# value; commands are shown with their variable names. Browser-only steps print what to do
-# and, under --apply, stop the run until their check passes.
+# Every value lives in one local file, ~/.config/preflight/testnet.env (PREFLIGHT_ENV_FILE
+# overrides it), plus mainnet.env beside it for the PREFLIGHT_MAINNET_* and MAINNET_* values.
+# Both are mode 600 and never committed; the script sources them as bash, and Kamal reads the
+# same environment (.kamal/secrets). Steps that make a value write it there. The script never
+# prints a secret value; commands are shown with their variable names. Browser-only steps
+# print what to do and, under --apply, stop the run until their check passes.
 #
 # Each step calls the repo's own commands (kamal, pnpm smoke, pnpm identity:register,
 # pnpm directory:register, pnpm guard deploy, pnpm ens:records, pnpm usdc:associate, ...).
@@ -20,46 +24,108 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
 SELF="$REPO/scripts/go-live.sh"
-IENV="${GO_LIVE_ENV:-prod}"
+ENV_FILE="${PREFLIGHT_ENV_FILE:-$HOME/.config/preflight/testnet.env}"
+MAINNET_ENV_FILE="${PREFLIGHT_MAINNET_ENV_FILE:-$(dirname "$ENV_FILE")/mainnet.env}"
 
-ARGS=("$@")
-MODE=dry      # dry | apply | status
+MODE=dry      # dry | apply | status | init
 FROM=1
 ONLY=""
 FORCE=0
 while [ $# -gt 0 ]; do
   case "$1" in
+    init) MODE=init ;;
     status) MODE=status ;;
     --apply) MODE=apply ;;
     --step) ONLY="${2:?--step needs a number}"; shift ;;
     --from) FROM="${2:?--from needs a number}"; shift ;;
     --force) FORCE=1 ;;
+    accounts) ONLY=2 ;;
     # Subcommands from the first PAN-592 version of this script.
     --run) MODE=apply ;;
     usdc-associate) ONLY=7 ;;
     deploy) ONLY=10; FORCE=1 ;;
     first-purchase) ONLY=13 ;;
-    -h|--help) sed -n '2,17p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,22p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
 done
 
-# --- Load secrets once, by re-running under Infisical --------------------------------------
-ENV_NOTE=""
-if [ -z "${GO_LIVE_ENV_LOADED:-}" ]; then
-  if [ -n "${GO_LIVE_NO_INFISICAL:-}" ]; then
-    ENV_NOTE="GO_LIVE_NO_INFISICAL set: using the current shell's environment only"
-  elif ! command -v infisical >/dev/null; then
-    ENV_NOTE="infisical CLI not installed: using the current shell's environment only"
-  elif [ ! -f .infisical.json ]; then
-    ENV_NOTE="repo not linked to Infisical (no .infisical.json; step 1): using the current shell's environment only"
-  elif ! infisical run --env="$IENV" --silent -- true >/dev/null 2>&1; then
-    ENV_NOTE="infisical run --env=$IENV failed (run \`infisical login\`): using the current shell's environment only"
-  else
-    GO_LIVE_ENV_LOADED=1 exec infisical run --env="$IENV" --silent -- "$SELF" ${ARGS[@]+"${ARGS[@]}"}
-  fi
+# --- The env files ----------------------------------------------------------------------------
+is_mainnet_var() { [[ "$1" =~ ^(PREFLIGHT_MAINNET_|MAINNET_) ]]; }
+# Names the deploy reads that env.example (the service and its scripts) does not list.
+DEPLOY_VARS="PREFLIGHT_VPS_HOST PREFLIGHT_SSH_USER PREFLIGHT_SSH_PORT PREFLIGHT_HOSTNAME CLOUDFLARE_ORIGIN_CERT_PEM CLOUDFLARE_ORIGIN_KEY_PEM"
+MAINNET_VARS="PREFLIGHT_MAINNET_ACCOUNT_ID PREFLIGHT_MAINNET_PRIVATE_KEY PREFLIGHT_MAINNET_HOSTNAME MAINNET_SIGNING_PRIVATE_KEY MAINNET_SIGNING_PUBLIC_KEY MAINNET_BUILDER_ACCOUNT_IDS MAINNET_HCS_TOPIC_ID MAINNET_HCS_OPERATOR_ID MAINNET_HCS_OPERATOR_KEY MAINNET_HCS_SUBMIT_KEY"
+# The guard's deploy-only values belong in .env.guard, offline: the service refuses to boot
+# with GUARD_OWNER_PRIVATE_KEY set, so they never go in the deploy's env file.
+GUARD_ONLY='^GUARD_(OWNER_PRIVATE_KEY|AGENT_PRIVATE_KEY|BROADCASTER_PRIVATE_KEY|RECOVERY_ADDRESS|VENDOR_ADDRESSES|DAILY_CAP_ETH|FUND_ETH|TIMELOCK_SECONDS)$'
+
+testnet_names() {
+  { grep -oE '^[A-Z][A-Z0-9_]*=' env.example | tr -d =; printf '%s\n' $DEPLOY_VARS; } \
+    | awk '!seen[$0]++' | grep -vE "$GUARD_ONLY" | grep -vE '^(PREFLIGHT_MAINNET_|MAINNET_)'
+}
+file_names() { grep -oE '^[A-Z_][A-Z0-9_]*=' "$1" | tr -d =; }
+mode_of() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+
+load_env_file() {
+  local f=$1 n
+  [ -f "$f" ] || return 0
+  [ "$(mode_of "$f")" = 600 ] || echo "warning: $f is not mode 600 (chmod 600 $f)" >&2
+  set -a; . "$f"; set +a
+  # A blank value means unset, so Kamal and the service keep their defaults.
+  for n in $(file_names "$f"); do [ -n "${!n:-}" ] || unset "$n"; done
+}
+
+# eset KEY=VALUE ...: writes each value to its env file (mainnet names to mainnet.env),
+# replacing the key's line, and exports it for the rest of the run. Never prints a value.
+eset() {
+  local kv k v f tmp
+  for kv in "$@"; do
+    k=${kv%%=*}; v=${kv#*=}
+    if is_mainnet_var "$k"; then f=$MAINNET_ENV_FILE; else f=$ENV_FILE; fi
+    [ -f "$f" ] || { echo "  $f missing: run scripts/go-live.sh init" >&2; return 1; }
+    tmp=$(mktemp "$f.XXXXXX")
+    grep -v "^$k=" "$f" > "$tmp" || true
+    printf '%s=%q\n' "$k" "$v" >> "$tmp"
+    chmod 600 "$tmp"; mv "$tmp" "$f"
+    export "$k=$v"
+  done
+}
+
+init_file() {
+  local f=$1 n added=0; shift
+  install -d -m 700 "$(dirname "$f")"
+  [ -f "$f" ] || printf '# Preflight go-live values. Never commit this file. scripts/go-live.sh sources it as\n# bash: quote a value with spaces or newlines, e.g. CLOUDFLARE_ORIGIN_KEY_PEM="-----BEGIN ...".\n' > "$f"
+  chmod 600 "$f"
+  for n in "$@"; do grep -q "^$n=" "$f" || { echo "$n=" >> "$f"; added=$((added + 1)); }; done
+  echo "$f (mode 600): $added name(s) added"
+}
+
+if [ "$MODE" = init ]; then
+  init_file "$ENV_FILE" $(testnet_names)
+  init_file "$MAINNET_ENV_FILE" $MAINNET_VARS
+  for f in "$ENV_FILE" "$MAINNET_ENV_FILE"; do
+    load_env_file "$f"
+    empty=""; for n in $(file_names "$f"); do [ -n "${!n:-}" ] || empty="$empty $n"; done
+    echo; echo "Empty in $f:"; echo "${empty# }" | fold -s -w 100 | sed 's/^/  /'
+  done
+  echo; echo "Most stay empty (the service keeps its defaults). scripts/go-live.sh status names the ones each step needs."
+  exit 0
 fi
+
+ENV_NOTE=""
+[ -f "$ENV_FILE" ] || ENV_NOTE="no $ENV_FILE yet: run scripts/go-live.sh init (step 1)"
+load_env_file "$ENV_FILE"
+load_env_file "$MAINNET_ENV_FILE"
+
+# The host is tucker. Unset SSH values come from the `tucker` host alias (`ssh -G tucker`).
+if [ -z "${PREFLIGHT_VPS_HOST:-}" ]; then
+  PREFLIGHT_VPS_HOST=$(ssh -G tucker 2>/dev/null | awk '$1 == "hostname" { print $2 }')
+  : "${PREFLIGHT_SSH_USER:=$(ssh -G tucker 2>/dev/null | awk '$1 == "user" { print $2 }')}"
+  : "${PREFLIGHT_SSH_PORT:=$(ssh -G tucker 2>/dev/null | awk '$1 == "port" { print $2 }')}"
+fi
+: "${PREFLIGHT_HOSTNAME:=preflight.panmoni.com}"
+export PREFLIGHT_VPS_HOST PREFLIGHT_SSH_USER PREFLIGHT_SSH_PORT PREFLIGHT_HOSTNAME
 
 # --- Helpers ------------------------------------------------------------------------------
 USDC_TESTNET=0.0.429274
@@ -84,7 +150,7 @@ usdc_state() {
 usdc_funded() { local s; s=$(usdc_state "$1" "$2"); [[ "$s" =~ ^[0-9]+$ ]] && [ "$s" -gt 0 ]; }
 base() { echo "https://${PREFLIGHT_HOSTNAME:?}"; }
 ledger() { http_json "$(base)/v1/ledger"; }
-iset() { infisical secrets set --env="$IENV" --silent "$@" >/dev/null; }
+host_ssh() { ssh -o BatchMode=yes -o ConnectTimeout=8 -p "${PREFLIGHT_SSH_PORT:-22}" "${PREFLIGHT_SSH_USER:-deploy}@${PREFLIGHT_VPS_HOST:-unset}" "$@"; }
 
 # act "<description>" "<command>": prints the command (variable names, never values) and,
 # under --apply, runs it.
@@ -104,13 +170,14 @@ manual() { echo "  MANUAL (browser/dashboard, cannot be scripted): $*"; }
 # steps depend on it), vN (verify: return 0 when done; may set WHY) and rN (run).
 declare -A TITLE ISSUE KIND BLOCK
 
-TITLE[1]="Link Infisical, install dependencies";   ISSUE[1]="PAN-543"; KIND[1]=mixed; BLOCK[1]=1
+TITLE[1]="Create the env file, install deps";      ISSUE[1]="PAN-543"; KIND[1]=script; BLOCK[1]=1
 v1() {
-  [ -n "${GO_LIVE_ENV_LOADED:-}" ] || { WHY="$ENV_NOTE"; return 1; }
+  [ -f "$ENV_FILE" ] || { WHY="$ENV_NOTE"; return 1; }
+  [ "$(mode_of "$ENV_FILE")" = 600 ] || { WHY="$ENV_FILE is not mode 600"; return 1; }
   [ -d node_modules ] || { WHY="node_modules missing: pnpm install not run"; return 1; }
 }
 r1() {
-  [ -n "${GO_LIVE_ENV_LOADED:-}" ] || manual "in $REPO run \`infisical login\`, then \`infisical init\` and pick the Preflight project; every secret below goes in its $IENV environment."
+  [ -f "$ENV_FILE" ] || act "the env files, every name blank, mode 600; every value below goes there" '"$SELF" init'
   [ -d node_modules ] || act "the repo's pnpm scripts need it" 'git pull --ff-only origin main && pnpm install --frozen-lockfile'
   return 0
 }
@@ -123,22 +190,22 @@ v2() {
     account_exists "${!a}" testnet || { WHY="$a not found on the testnet mirror node"; return 1; }
   done
 }
-r2() { manual "portal.hedera.com: create five ECDSA testnet accounts (agent, smoke buyer, demo buyer, HCS operator, ERC-8004 owner) and store each ID and DER key in Infisical $IENV as: $S2_VARS. See docs/go-live.md step 2."; }
+r2() { manual "portal.hedera.com: create five ECDSA testnet accounts (agent, smoke buyer, demo buyer, HCS operator, ERC-8004 owner) and store each ID and DER key in $ENV_FILE as: $S2_VARS. See docs/go-live.md step 2."; }
 
 TITLE[3]="Generate the response-signing key";       ISSUE[3]="PAN-543"; KIND[3]=script; BLOCK[3]=1
 v3() { need SIGNING_PRIVATE_KEY PREFLIGHT_SIGNING_PUBLIC_KEY; }
 r3() {
-  act "fresh Ed25519 key, DER hex; the value goes straight into Infisical, never to the screen" \
-    'k=$(mktemp); openssl genpkey -algorithm ed25519 -out "$k"; iset "SIGNING_PRIVATE_KEY=$(openssl pkey -in "$k" -outform DER | xxd -p -c 256)" "PREFLIGHT_SIGNING_PUBLIC_KEY=$(openssl pkey -in "$k" -pubout -outform DER | xxd -p -c 256)"; shred -u "$k"'
+  act "fresh Ed25519 key, DER hex; the value goes straight into the env file, never to the screen" \
+    'k=$(mktemp); openssl genpkey -algorithm ed25519 -out "$k"; eset "SIGNING_PRIVATE_KEY=$(openssl pkey -in "$k" -outform DER | xxd -p -c 256)" "PREFLIGHT_SIGNING_PUBLIC_KEY=$(openssl pkey -in "$k" -pubout -outform DER | xxd -p -c 256)"; shred -u "$k"'
 }
 
 TITLE[4]="Store the DeepInfra and Anthropic keys";  ISSUE[4]="PAN-544"; KIND[4]=manual; BLOCK[4]=0
 v4() { need DEEPINFRA_API_KEY ANTHROPIC_API_KEY; }
-r4() { manual "deepinfra.com > API keys, console.anthropic.com > API keys; store them as DEEPINFRA_API_KEY and ANTHROPIC_API_KEY in Infisical $IENV."; }
+r4() { manual "deepinfra.com > API keys, console.anthropic.com > API keys; store them as DEEPINFRA_API_KEY and ANTHROPIC_API_KEY in $ENV_FILE."; }
 
 TITLE[5]="Create the public HCS topic";             ISSUE[5]="PAN-543"; KIND[5]=manual; BLOCK[5]=0
 v5() { need HCS_TOPIC_ID || return 1; http_json "$(mirror)/api/v1/topics/$HCS_TOPIC_ID" | jq -e '.topic_id' >/dev/null 2>&1 || { WHY="topic $HCS_TOPIC_ID not on the testnet mirror node"; return 1; }; }
-r5() { manual "no repo command creates the topic. Create one on testnet paid by HCS_OPERATOR_ID, with a submit key that is not PREFLIGHT_PRIVATE_KEY or SIGNING_PRIVATE_KEY; store HCS_TOPIC_ID (and HCS_SUBMIT_KEY if it differs from HCS_OPERATOR_KEY) in Infisical $IENV."; }
+r5() { manual "no repo command creates the topic. Create one on testnet paid by HCS_OPERATOR_ID, with a submit key that is not PREFLIGHT_PRIVATE_KEY or SIGNING_PRIVATE_KEY; store HCS_TOPIC_ID (and HCS_SUBMIT_KEY if it differs from HCS_OPERATOR_KEY) in $ENV_FILE."; }
 
 TITLE[6]="Set the derived config values";           ISSUE[6]="PAN-591"; KIND[6]=script; BLOCK[6]=1
 v6() {
@@ -150,9 +217,9 @@ v6() {
 r6() {
   need SMOKE_PAYER_ACCOUNT_ID DEMO_ACCOUNT_ID || { echo "  blocked: $WHY (step 2)"; return 0; }
   act "builder accounts: their payments book as revenue_builder, never outside revenue" \
-    'iset "BUILDER_ACCOUNT_IDS=$SMOKE_PAYER_ACCOUNT_ID,$DEMO_ACCOUNT_ID"'
+    'eset "BUILDER_ACCOUNT_IDS=$SMOKE_PAYER_ACCOUNT_ID,$DEMO_ACCOUNT_ID"'
   has NTFY_TOPIC || act "a random ntfy.sh topic; subscribe to it in the ntfy app" \
-    'iset "NTFY_TOPIC=preflight-$(openssl rand -hex 12)"'
+    'eset "NTFY_TOPIC=preflight-$(openssl rand -hex 12)"'
 }
 
 TITLE[7]="Associate testnet USDC (3 accounts)";     ISSUE[7]="PAN-543"; KIND[7]=script; BLOCK[7]=1
@@ -189,7 +256,7 @@ v9() {
   ssh -o BatchMode=yes -o ConnectTimeout=8 -p "${PREFLIGHT_SSH_PORT:-22}" "${PREFLIGHT_SSH_USER:-deploy}@$PREFLIGHT_VPS_HOST" docker info >/dev/null 2>&1 \
     || { WHY="ssh ${PREFLIGHT_SSH_USER:-deploy}@VPS docker info failed"; return 1; }
 }
-r9() { manual "provider dashboard + Cloudflare dashboard, then the hardening commands in docs/go-live.md step 9; store PREFLIGHT_VPS_HOST, PREFLIGHT_HOSTNAME, CLOUDFLARE_ORIGIN_CERT_PEM, CLOUDFLARE_ORIGIN_KEY_PEM and the three HOSTING_* values in Infisical $IENV."; }
+r9() { manual "provider dashboard + Cloudflare dashboard, then the hardening commands in docs/go-live.md step 9; store PREFLIGHT_VPS_HOST, PREFLIGHT_HOSTNAME, CLOUDFLARE_ORIGIN_CERT_PEM, CLOUDFLARE_ORIGIN_KEY_PEM and the three HOSTING_* values in $ENV_FILE."; }
 
 TITLE[10]="Deploy the testnet service";             ISSUE[10]="PAN-569"; KIND[10]=script; BLOCK[10]=1
 v10() { need PREFLIGHT_HOSTNAME || return 1; http_json "$(base)/health" >/dev/null || { WHY="$(base)/health does not answer 200"; return 1; }; }
@@ -233,8 +300,8 @@ v14() {
 r14() {
   if ! has ERC8004_AGENT_ID; then
     act "dry run against the live registry and the live card" 'PUBLIC_BASE_URL="https://$PREFLIGHT_HOSTNAME" pnpm identity:register'
-    act "submits once, stores the printed agent ID in Infisical" \
-      'PUBLIC_BASE_URL="https://$PREFLIGHT_HOSTNAME" pnpm identity:register --send | tee "$LOG_DIR/erc8004.log"; ERC8004_AGENT_ID=$(sed -nE "s/^  agentId +([0-9]+).*/\1/p" "$LOG_DIR/erc8004.log" | tail -1); test -n "$ERC8004_AGENT_ID"; iset "ERC8004_AGENT_ID=$ERC8004_AGENT_ID"; export ERC8004_AGENT_ID'
+    act "submits once, stores the printed agent ID in the env file" \
+      'PUBLIC_BASE_URL="https://$PREFLIGHT_HOSTNAME" pnpm identity:register --send | tee "$LOG_DIR/erc8004.log"; ERC8004_AGENT_ID=$(sed -nE "s/^  agentId +([0-9]+).*/\1/p" "$LOG_DIR/erc8004.log" | tail -1); test -n "$ERC8004_AGENT_ID"; eset "ERC8004_AGENT_ID=$ERC8004_AGENT_ID"; export ERC8004_AGENT_ID'
   fi
   act "the card and every response carry the agent ID" 'kamal deploy'
 }
@@ -255,8 +322,8 @@ TITLE[16]="Deploy the Bloxchain guard (Sepolia)";   ISSUE[16]="PAN-572"; KIND[16
 v16() { need GUARD_CONTRACT_ADDRESS GUARD_ACCOUNT_ADDRESS; }
 r16() {
   [ -f .env.guard ] || { echo "  blocked: .env.guard missing. Create it as docs/go-live.md step 16 says (fresh keys from \`cast wallet new\`), fund the owner and agent addresses from a Sepolia faucet, then rerun this step."; return 0; }
-  act "clones the treasury, deploys the guard, runs one paid and two refused payments; stores the four public GUARD_* values in Infisical" \
-    'pnpm guard deploy | tee "$LOG_DIR/guard.log"; a=$(grep -oE "^GUARD_ACCOUNT_ADDRESS=0x[0-9a-fA-F]{40}" "$LOG_DIR/guard.log" | tail -1 | cut -d= -f2); g=$(grep -oE "^GUARD_CONTRACT_ADDRESS=0x[0-9a-fA-F]{40}" "$LOG_DIR/guard.log" | tail -1 | cut -d= -f2); test -n "$a"; test -n "$g"; iset "GUARD_RPC_URL='"$SEPOLIA_RPC_DEFAULT"'" GUARD_CHAIN_ID=11155111 "GUARD_ACCOUNT_ADDRESS=$a" "GUARD_CONTRACT_ADDRESS=$g"'
+  act "clones the treasury, deploys the guard, runs one paid and two refused payments; stores the four public GUARD_* values in the env file" \
+    'pnpm guard deploy | tee "$LOG_DIR/guard.log"; a=$(grep -oE "^GUARD_ACCOUNT_ADDRESS=0x[0-9a-fA-F]{40}" "$LOG_DIR/guard.log" | tail -1 | cut -d= -f2); g=$(grep -oE "^GUARD_CONTRACT_ADDRESS=0x[0-9a-fA-F]{40}" "$LOG_DIR/guard.log" | tail -1 | cut -d= -f2); test -n "$a"; test -n "$g"; eset "GUARD_RPC_URL='"$SEPOLIA_RPC_DEFAULT"'" GUARD_CHAIN_ID=11155111 "GUARD_ACCOUNT_ADDRESS=$a" "GUARD_CONTRACT_ADDRESS=$g"'
 }
 
 TITLE[17]="Register preflight.eth and its records"; ISSUE[17]="PAN-577"; KIND[17]=mixed; BLOCK[17]=0
@@ -267,7 +334,7 @@ v17() {
 }
 r17() {
   act "prints the four text records to set" 'ENS_NAME=preflight.eth PUBLIC_BASE_URL="https://$PREFLIGHT_HOSTNAME" pnpm ens:records'
-  manual "sepolia.app.ens.domains: register preflight (pays Sepolia MockUSDC), Records > Edit, add each printed record; then store ENS_NAME=preflight.eth in Infisical $IENV. Rerun \`scripts/go-live.sh status\` to check."
+  manual "sepolia.app.ens.domains: register preflight (pays Sepolia MockUSDC), Records > Edit, add each printed record; then store ENS_NAME=preflight.eth in $ENV_FILE. Rerun \`scripts/go-live.sh status\` to check."
 }
 
 TITLE[18]="Publish preflight-agent to npm";         ISSUE[18]="PAN-553"; KIND[18]=script; BLOCK[18]=0
@@ -283,9 +350,9 @@ v19() {
   account_exists "$PREFLIGHT_MAINNET_ACCOUNT_ID" mainnet || { WHY="mainnet account not on the mirror node"; return 1; }
 }
 r19() {
-  has PREFLIGHT_MAINNET_ACCOUNT_ID || manual "create a mainnet account with its own ECDSA key (HashPack or another wallet), send it a few HBAR; store PREFLIGHT_MAINNET_ACCOUNT_ID and PREFLIGHT_MAINNET_PRIVATE_KEY in Infisical $IENV. Add a proxied Cloudflare DNS record and store PREFLIGHT_MAINNET_HOSTNAME; the origin certificate must cover it."
-  has MAINNET_SIGNING_PRIVATE_KEY || act "mainnet's own Ed25519 response-signing key, straight into Infisical" \
-    'k=$(mktemp); openssl genpkey -algorithm ed25519 -out "$k"; iset "MAINNET_SIGNING_PRIVATE_KEY=$(openssl pkey -in "$k" -outform DER | xxd -p -c 256)" "MAINNET_SIGNING_PUBLIC_KEY=$(openssl pkey -in "$k" -pubout -outform DER | xxd -p -c 256)"; shred -u "$k"'
+  has PREFLIGHT_MAINNET_ACCOUNT_ID || manual "create a mainnet account with its own ECDSA key (HashPack or another wallet), send it a few HBAR; store PREFLIGHT_MAINNET_ACCOUNT_ID and PREFLIGHT_MAINNET_PRIVATE_KEY in $MAINNET_ENV_FILE. Set PREFLIGHT_MAINNET_HOSTNAME=preflight-mainnet.panmoni.com there; its proxied DNS record and the origin certificate come from step 9."
+  has MAINNET_SIGNING_PRIVATE_KEY || act "mainnet's own Ed25519 response-signing key, straight into the env file" \
+    'k=$(mktemp); openssl genpkey -algorithm ed25519 -out "$k"; eset "MAINNET_SIGNING_PRIVATE_KEY=$(openssl pkey -in "$k" -outform DER | xxd -p -c 256)" "MAINNET_SIGNING_PUBLIC_KEY=$(openssl pkey -in "$k" -pubout -outform DER | xxd -p -c 256)"; shred -u "$k"'
 }
 
 TITLE[20]="Associate, deploy mainnet, set UAID";    ISSUE[20]="PAN-552"; KIND[20]=script; BLOCK[20]=1
@@ -299,7 +366,7 @@ r20() {
       'HEDERA_NETWORK=hedera:mainnet PREFLIGHT_ACCOUNT_ID="$PREFLIGHT_MAINNET_ACCOUNT_ID" PREFLIGHT_PRIVATE_KEY="$PREFLIGHT_MAINNET_PRIVATE_KEY" pnpm usdc:associate --send'
   fi
   has HCS14_UAID || act "derives the mainnet UAID (no transaction) and stores it" \
-    'u=$(pnpm -s identity:uaid | sed -n "s/^HCS14_UAID=//p"); test -n "$u"; iset "HCS14_UAID=$u"; export HCS14_UAID="$u"'
+    'u=$(pnpm -s identity:uaid | sed -n "s/^HCS14_UAID=//p"); test -n "$u"; eset "HCS14_UAID=$u"; export HCS14_UAID="$u"'
   if http_json "https://${PREFLIGHT_MAINNET_HOSTNAME:-unset}/health" >/dev/null; then
     act "" 'kamal deploy -d mainnet'
   else

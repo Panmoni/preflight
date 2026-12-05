@@ -7,8 +7,9 @@ image.
 
 ## What the deployer's environment must hold
 
-The secrets manager supplies these when you run Kamal (for example
-`infisical run --env=prod -- kamal deploy`).
+They live in `~/.config/preflight/testnet.env` (mode 600, never committed; `scripts/go-live.sh init`
+creates it), and `scripts/go-live.sh` loads it before it runs Kamal. By hand:
+`set -a; . ~/.config/preflight/testnet.env; set +a; kamal deploy`.
 
 | Variable | What it is |
 |---|---|
@@ -119,14 +120,15 @@ testnet facilitator, so the spend cap (`SPEND_CAP_USD_PER_HOUR`, inherited) and 
 alert are live before the float lands. Launch order:
 
 1. Create the mainnet agent account with its own key, and fund it with a few HBAR for fees.
-   Store the key in the secrets manager as `PREFLIGHT_MAINNET_PRIVATE_KEY`; it never goes on
-   the server.
+   Store the key in `~/.config/preflight/mainnet.env` as `PREFLIGHT_MAINNET_PRIVATE_KEY`; it
+   never goes on the server.
 2. Associate it with mainnet USDC. The dry run reads the mirror node and sends nothing. The
-   single quotes keep the key out of shell history; the secrets manager fills it in:
+   single quotes keep the key out of shell history; the env file fills it in
+   (`scripts/go-live.sh --apply --step 20` runs the same):
 
    ```sh
-   infisical run --env=prod -- sh -c 'HEDERA_NETWORK=hedera:mainnet PREFLIGHT_ACCOUNT_ID=$PREFLIGHT_MAINNET_ACCOUNT_ID pnpm usdc:associate'
-   infisical run --env=prod -- sh -c 'HEDERA_NETWORK=hedera:mainnet PREFLIGHT_ACCOUNT_ID=$PREFLIGHT_MAINNET_ACCOUNT_ID PREFLIGHT_PRIVATE_KEY=$PREFLIGHT_MAINNET_PRIVATE_KEY pnpm usdc:associate --send'
+   sh -c 'set -a; . ~/.config/preflight/mainnet.env; HEDERA_NETWORK=hedera:mainnet PREFLIGHT_ACCOUNT_ID=$PREFLIGHT_MAINNET_ACCOUNT_ID pnpm usdc:associate'
+   sh -c 'set -a; . ~/.config/preflight/mainnet.env; HEDERA_NETWORK=hedera:mainnet PREFLIGHT_ACCOUNT_ID=$PREFLIGHT_MAINNET_ACCOUNT_ID PREFLIGHT_PRIVATE_KEY=$PREFLIGHT_MAINNET_PRIVATE_KEY pnpm usdc:associate --send'
    ```
 
 3. Deploy: `kamal deploy -d mainnet` (the first time, `kamal setup -d mainnet`), then check

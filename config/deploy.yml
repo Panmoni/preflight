@@ -2,7 +2,7 @@
 #
 # Nothing secret lives here. Host details come from the deployer's environment, and
 # every value under env.secret is resolved by .kamal/secrets from that same environment,
-# which the secrets manager fills (for example `infisical run -- kamal deploy`).
+# which scripts/go-live.sh loads from ~/.config/preflight/testnet.env (docs/go-live.md).
 
 service: preflight
 image: preflight
