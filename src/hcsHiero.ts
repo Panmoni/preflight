@@ -73,7 +73,8 @@ export type PayingKeyCheck = { checked: true } | { checked: false; reason: strin
 
 /**
  * Refuses an HCS key (PAN-581) or the response-signing key (PAN-585) that is the paying key. The
- * service never holds PREFLIGHT_PRIVATE_KEY, so it reads the paying account's key from the mirror
+ * service may not hold PREFLIGHT_PRIVATE_KEY (mainnet never does; the testnet deploy does since
+ * PAN-592, and index.ts compares it directly), so it reads the paying account's key from the mirror
  * node and looks for each key's public key in it, as Ed25519 and as ECDSA: a seed reused under the other
  * curve is still the paying secret, and a key list arrives protobuf-encoded with each member's
  * raw bytes inside. Throws on a match, and on any definite mirror answer that leaves the check
