@@ -9,6 +9,7 @@ COPY tsconfig.json ./
 COPY src ./src
 COPY scripts ./scripts
 COPY test ./test
+COPY contracts ./contracts
 RUN pnpm build && pnpm prune --prod
 
 FROM node:24-slim
