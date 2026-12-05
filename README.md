@@ -7,6 +7,10 @@ counterparty, it asks Preflight for a risk verdict and pays a fraction of a cent
 
 Built for ETHGlobal Agentic Markets (Dec 3–6, 2026), From Scratch track.
 
+- **Live:** [preflight.panmoni.com](https://preflight.panmoni.com) (Hedera testnet), with a free Try a check at [/books](https://preflight.panmoni.com/books)
+- **Agent Kit plugin on npm:** [`preflight-agent`](https://www.npmjs.com/package/preflight-agent): `npm i preflight-agent@0.1.0`
+- **ENS:** [`preflight.eth`](https://sepolia.app.ens.domains/preflight.eth) (Sepolia)
+
 ## Use it
 
 Copy-paste for a buyer agent on Hedera testnet (`@x402/core`, `@x402/hedera`):

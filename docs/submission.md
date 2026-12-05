@@ -3,8 +3,8 @@
 Paste-ready text for the Agentic Markets dashboard form. Each heading below names the form
 field it fills.
 
-- **Pending values** read `⟨PENDING: …⟩` and name what produces them. Fill each one before
-  pasting, or cut the sentence that holds it.
+- **Live values** are filled from the testnet deploy of Dec 5. Re-fetch the live numbers from
+  `/v1/ledger` just before pasting: hosting adds a cost row each day.
 - **Not live by freeze** marks a feature that is built and tested but not running in the paid
   service. Keep the marker in the pasted text unless the feature goes live first.
 - **Only claims the code backs.** Every file named here exists on `main`. If a claim stops
@@ -183,8 +183,8 @@ The agent card points back: it lists the name as an `ENS` service, and every res
 `X-Agent-ENS`. `pnpm ens:records --check` reads each record back through the Universal
 Resolver and fails if the name and the card disagree.
 
-Registration status: ⟨PENDING: `preflight.eth` registered and records set; link to the name in
-the Sepolia ENS app⟩.
+Registration status: `preflight.eth` is registered on Sepolia (ENSv2) with its `url`,
+`agent-card`, `x402` and `agent-registration` records set: [Sepolia ENS app](https://sepolia.app.ens.domains/preflight.eth).
 
 **2. Evidence about a counterparty (not live by freeze).** `lookupPrimaryName` asks the ENS
 Universal Resolver for an address's primary name, and the resolver checks that the name
@@ -200,7 +200,7 @@ hand and tested against vectors from viem.
 | What | Files | On-chain artifact |
 | --- | --- | --- |
 | Primary-name lookup, ENSIP-25 key, verdict evidence | `src/ens.ts`, `test/ens.test.ts` | — |
-| Text records built from the agent card; `ENS` service on the card | `src/identity.ts` (`ensTextRecords`) | `preflight.eth`: ⟨PENDING⟩ |
+| Text records built from the agent card; `ENS` service on the card | `src/identity.ts` (`ensTextRecords`) | [`preflight.eth`](https://sepolia.app.ens.domains/preflight.eth) (Sepolia) |
 | Print and check the records | `scripts/ens-records.ts` | — |
 
 ### Feedback for ENS
@@ -257,14 +257,14 @@ contract, changing the cap or the vendors) is refused by the treasury before it 
   and `BasicAccount` has no ERC-1271 `isValidSignature`. So today the guard governs the
   treasury's Sepolia ETH, not Preflight's USDC spending on Hedera. The books show the guard as
   its own section, never mixed into the Hedera totals.
-- **Deployment status:** ⟨PENDING: deployed on Sepolia by `pnpm guard deploy`; if not by
-  freeze, say "runs locally with `pnpm guard local` and in the anvil test, not deployed"⟩.
+- **Deployment status:** deployed on Sepolia by `pnpm guard deploy`. The public books show
+  its cap, today's spend and balance under `treasuryGuard`.
 
 | What | Files | On-chain artifact (Sepolia) |
 | --- | --- | --- |
-| Vendor allowlist and daily cap, callable only by the treasury | `contracts/AgentSpendGuard.sol` | Guard: ⟨PENDING: address⟩ |
-| Treasury, roles, guard registration, agent payments by meta-transaction | `src/guard/bloxchain.ts`, `scripts/guard.ts` | Treasury: ⟨PENDING: address⟩ |
-| A paid listed vendor, an unlisted vendor refused, an over-cap payment refused | `scripts/guard.ts` (`pnpm guard local`, `pnpm guard deploy`) | ⟨PENDING: one link each⟩ |
+| Vendor allowlist and daily cap, callable only by the treasury | `contracts/AgentSpendGuard.sol` | Guard: [`0x6b29ba71bf71c816d692a1a44b6e8af2350ce939`](https://sepolia.etherscan.io/address/0x6b29ba71bf71c816d692a1a44b6e8af2350ce939) |
+| Treasury, roles, guard registration, agent payments by meta-transaction | `src/guard/bloxchain.ts`, `scripts/guard.ts` | Treasury: [`0x4DAbfb1267b0FAf819e3Bf758063E7798BBC16a1`](https://sepolia.etherscan.io/address/0x4DAbfb1267b0FAf819e3Bf758063E7798BBC16a1) |
+| A paid listed vendor, an unlisted vendor refused, an over-cap payment refused | `scripts/guard.ts` (`pnpm guard local`, `pnpm guard deploy`) | [Paid](https://sepolia.etherscan.io/tx/0xedda3a8e4f50abda8035ecdf4df35ce6c8e2d991270287976e8bf80205280ec5); [refused, `VendorNotListed`](https://sepolia.etherscan.io/tx/0x3fa43487ee2f7f855a2c80312335f57bd82bc960682db239f235473cf31ed550); [refused, `DailyCapExceeded`](https://sepolia.etherscan.io/tx/0x81e6f719c1ae5b3afe1c6938837ef366cb151fcc034ede56c8dd9e4b5cc9d631) |
 | Both refusals, a direct transfer, a cap change by the agent, a timelocked withdrawal | `test/bloxGuard.test.ts` | — |
 | The guard's cap, today's spend and balance in the public books | `src/guard/status.ts`, `src/app.ts` (`treasuryGuard` in `/v1/ledger`) | — |
 
@@ -351,9 +351,9 @@ Save each to the path given, then upload it to the form. Each names what must be
 
 | Shot | Path | What it shows |
 | --- | --- | --- |
-| Books dashboard | `docs/submission/screenshots/books-dashboard.png` | `/books` with mainnet and testnet side by side: outside revenue, cost, net, runway, paying agents |
-| Try a check | `docs/submission/screenshots/try-a-check.png` | The no-wallet "Try a check" button and its result. ⟨PENDING: the button is not built yet; cut this shot if it is not live by freeze⟩ |
-| HashScan payment | `docs/submission/screenshots/hashscan-payment.png` | An outside agent's x402 USDC payment to the agent account on HashScan |
+| Books dashboard | `docs/submission/screenshots/books-dashboard.png` | `/books` on testnet (mainnet is not launched): outside revenue, cost, net, runway, paying agents |
+| Try a check | `docs/submission/screenshots/try-a-check.png` | The no-wallet "Try a check" button on `/books` and its result |
+| HashScan payment | `docs/submission/screenshots/hashscan-payment.png` | An x402 USDC payment to the agent account on HashScan (a builder payment: no outside payer yet) |
 | HCS topic | `docs/submission/screenshots/hcs-topic.png` | The HCS topic on HashScan, with a `preflight.ledger` and a `preflight.receipts` message |
-| ENS name | `docs/submission/screenshots/ens-records.png` | `preflight.eth` in the Sepolia ENS app with its text records. ⟨PENDING: registration⟩ |
-| Treasury guard refusal | `docs/submission/screenshots/guard-refusal.png` | A refused over-cap or unlisted-vendor payment on the Sepolia explorer, or `pnpm guard local` output if not deployed |
+| ENS name | `docs/submission/screenshots/ens-records.png` | `preflight.eth` in the Sepolia ENS app with its text records |
+| Treasury guard refusal | `docs/submission/screenshots/guard-refusal.png` | A refused over-cap or unlisted-vendor payment on the Sepolia explorer |
