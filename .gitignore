@@ -16,3 +16,6 @@ data/
 # Claude Code session files (per-checkout logs and local settings)
 .claude/command-log.txt
 .claude/settings.local.json
+
+# George's narration takes for the demo video (scripts/video/), never committed
+voiceover/
