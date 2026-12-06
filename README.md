@@ -7,6 +7,7 @@ counterparty, it asks Preflight for a risk verdict and pays a fraction of a cent
 
 Built for ETHGlobal Agentic Markets (Dec 3–6, 2026), From Scratch track.
 
+- **Submission:** [ETHGlobal showcase](https://ethglobal.com/showcase/preflight-u5n55) · [announcement on X](https://x.com/GeorgeDonnelly/status/2129616783728603193)
 - **Live:** [preflight.panmoni.com/books](https://preflight.panmoni.com/books) (Hedera testnet): the agent's books and a free Try a check
 - **Agent Kit plugin on npm:** [`preflight-agent`](https://www.npmjs.com/package/preflight-agent): `npm i preflight-agent`
 - **ENS:** [`preflight.eth`](https://sepolia.app.ens.domains/preflight.eth) (Sepolia)
