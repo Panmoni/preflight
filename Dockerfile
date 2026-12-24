@@ -1,6 +1,6 @@
 # Preflight service image. No secrets and no .env go in here: Kamal injects them at run time.
 
-FROM node:24-slim AS build
+FROM node:26-slim AS build
 WORKDIR /app
 RUN corepack enable && corepack prepare pnpm@10.34.6 --activate
 COPY package.json pnpm-lock.yaml ./
@@ -12,7 +12,7 @@ COPY test ./test
 COPY contracts ./contracts
 RUN pnpm build && pnpm prune --prod
 
-FROM node:24-slim
+FROM node:26-slim
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build /app/package.json ./
