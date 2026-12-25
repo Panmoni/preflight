@@ -21,7 +21,7 @@ jobs:
         id: window
         run: |
           if [ "$(date -u +%F)" \> "2026-12-09" ]; then echo "run=false" >> "$GITHUB_OUTPUT"; else echo "run=true" >> "$GITHUB_OUTPUT"; fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.window.outputs.run == 'true'
       - uses: actions/setup-node@v4
         if: steps.window.outputs.run == 'true'
