@@ -33,23 +33,23 @@
     "hcs:create-topic": "node --env-file-if-exists=.env --import tsx scripts/create-hcs-topic.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "1.17.0",
+    "@anthropic-ai/sdk": "1.25.0",
     "@bloxchain/contracts": "2.0.0",
-    "@bloxchain/sdk": "2.0.2",
-    "@hiero-ledger/sdk": "2.90.1",
-    "@x402/core": "2.33.0",
-    "@x402/express": "2.33.0",
-    "@x402/hedera": "2.33.0",
+    "@bloxchain/sdk": "2.1.0",
+    "@hiero-ledger/sdk": "2.91.0",
+    "@x402/core": "2.35.0",
+    "@x402/express": "2.35.0",
+    "@x402/hedera": "2.35.0",
     "express": "^5.3.0",
-    "viem": "2.58.10"
+    "viem": "2.58.15"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@types/supertest": "^7.2.1",
     "supertest": "^7.3.2",
-    "tsx": "^4.23.15",
-    "typescript": "^7.0.2",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   },
   "pnpm": {
